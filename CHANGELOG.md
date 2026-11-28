@@ -2,6 +2,12 @@
 
 ## 2026-11-29
 
+### LiteRT / Qualcomm DSP diagnostic hardening
+- Move QNN delegate construction inside the guarded execution path and persist stage breadcrumbs before native QNN/TFLite boundaries; native SIGABRT/SIGSEGV remain process-fatal and are not misreported as catchable exceptions.
+- Add an app-private, synchronously flushed diagnostic journal with device ABI/SDK metadata, native-library directory inventory, full Java stack traces, and a copyable report that survives Activity recreation/process restart.
+- Guard the complete background-task lifecycle with a single finally path so busy controls are restored after catchable failures.
+- Record tensor metadata and per-model execution stages; preserve strict DSP-only behavior and explicitly keep operator placement NOT_VERIFIED.
+
 ### LiteRT / Qualcomm DSP diagnostic
 - Add an isolated `litert-dsp-probe` APK using TensorFlow Lite Interpreter 2.16.1 and QNN 2.34.0; keep legacy QNN dependencies out of the main Play-services LiteRT app.
 - Add integrity-pinned, explicit-download Qualcomm Hand Detector and Hand Landmark models with size and SHA-256 verification.
