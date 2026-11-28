@@ -63,8 +63,14 @@ class ProbeJournal(context: Context) {
     }
 
     private fun appendLocked(line: String) {
-        val old = runCatching { if (file.isFile) file.readText() else "" }.getOrDefault("")
-        writeLocked(old + line + "\n")
+        val parent = file.parentFile ?: return
+        if (!parent.exists() && !parent.mkdirs()) return
+        runCatching {
+            FileOutputStream(file, true).use { output ->
+                output.write((line + "\n").toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+        }
     }
 
     private fun writeLocked(value: String) {
