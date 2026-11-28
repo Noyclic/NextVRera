@@ -3,17 +3,12 @@ package com.noyclic.literdsp
 import android.content.Context
 import android.os.Build
 import java.io.File
+import java.io.FileOutputStream
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.time.Instant
-import java.util.Locale
 
-/**
- * Crash-resilient breadcrumbs for the isolated DSP probe.
- *
- * The journal is app-private and is synchronously flushed before every native QNN/TFLite
- * boundary. It cannot catch SIGSEGV/SIGABRT; it preserves the last stage reached before them.
- */
+/** App-private, synchronously flushed breadcrumbs for native DSP diagnostics. */
 class ProbeJournal(context: Context) {
     private val file = File(context.applicationContext.noBackupFilesDir, FILE_NAME)
     private val lock = Any()
@@ -63,12 +58,12 @@ class ProbeJournal(context: Context) {
     }
 
     fun snapshot(): String = synchronized(lock) {
-        runCatching { file.takeIf(File::isFile)?.readText() }.getOrNull()
+        runCatching { if (file.isFile) file.readText() else null }.getOrNull()
             ?: "No diagnostic report has been written yet."
     }
 
     private fun appendLocked(line: String) {
-        val old = runCatching { file.takeIf(File::isFile)?.readText().orEmpty() }.getOrDefault("")
+        val old = runCatching { if (file.isFile) file.readText() else "" }.getOrDefault("")
         writeLocked(old + line + "\n")
     }
 
@@ -77,10 +72,15 @@ class ProbeJournal(context: Context) {
         if (!parent.exists() && !parent.mkdirs()) return
         val temp = File(parent, "${file.name}.tmp")
         runCatching {
-            temp.writeText(value)
-            temp.outputStream().use { it.fd.sync() }
+            FileOutputStream(temp, false).use { output ->
+                output.write(value.toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
             if (!temp.renameTo(file)) {
-                file.writeText(value)
+                FileOutputStream(file, false).use { output ->
+                    output.write(value.toByteArray(Charsets.UTF_8))
+                    output.fd.sync()
+                }
                 temp.delete()
             }
         }
