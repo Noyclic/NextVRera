@@ -11,7 +11,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import java.time.Instant
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -140,12 +139,11 @@ class ProbeActivity : Activity() {
         setBusy(true)
         updateStatus(initialStatus)
         worker.execute {
-            var activeStage = stage
             try {
-                journal.stage(activeStage)
+                journal.stage(stage)
                 operation()
             } catch (error: Throwable) {
-                journal.failure(activeStage, error)
+                journal.failure(stage, error)
                 updateStatus(journal.snapshot() + "\n\nFAILED: ${error.javaClass.simpleName}: ${error.message}")
             } finally {
                 busy.set(false)
