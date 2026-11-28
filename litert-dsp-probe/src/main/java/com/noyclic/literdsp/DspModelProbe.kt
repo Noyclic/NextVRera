@@ -129,7 +129,7 @@ class DspModelProbe(
 
             fun invoke(label: String): Long {
                 input.clear()
-                outputBuffers.values.forEach(ByteBuffer::clear)
+                outputBuffers.values.forEach { it.clear() }
                 journal.stage(label)
                 val started = SystemClock.elapsedRealtimeNanos()
                 active.runForMultipleInputsOutputs(arrayOf(input), outputs)
