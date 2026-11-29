@@ -966,11 +966,12 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
             )
-            handMeshPaletteButton = controlButton(handMeshPaletteButtonLabel()) {
+            val paletteButton = controlButton(handMeshPaletteButtonLabel()) {
                 showHandMeshPaletteDialog()
             }
+            handMeshPaletteButton = paletteButton
             addView(
-                handMeshPaletteButton,
+                paletteButton,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT

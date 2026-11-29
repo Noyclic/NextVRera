@@ -93,7 +93,7 @@ class SandboxRenderer : GLSurfaceView.Renderer {
     }
 
     /** Changes only the rendered hand material; tracking landmarks and input stay untouched. */
-    fun setHandPalette(palette: HandMeshPalette) {
+    internal fun setHandPalette(palette: HandMeshPalette) {
         handPalette = palette
     }
 
