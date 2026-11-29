@@ -65,6 +65,19 @@ class DspModelProbe(
             stage = ProbeStage.QNN_OPTIONS_PREPARING
             machine.advance(stage, "backend=DSP_BACKEND; NNAPI=false; XNNPACK=false; threads=1")
             val nativeDir = appContext.applicationInfo.nativeLibraryDir
+            val nativeDirectory = File(nativeDir)
+            val dspHostLibrary = File(nativeDirectory, "libQnnDsp.so")
+            val dspSkeleton = File(nativeDirectory, "libQnnDspV66Skel.so")
+            val hostElf = ElfHeaderInspector.inspect(dspHostLibrary)
+            val skeletonElf = ElfHeaderInspector.inspect(dspSkeleton)
+            journal.info("qnn.hostLibrary", "${dspHostLibrary.name} exists=${dspHostLibrary.isFile} ${hostElf.asLine()}")
+            journal.info("qnn.dspSkeleton", "${dspSkeleton.name} exists=${dspSkeleton.isFile} ${skeletonElf.asLine()}")
+            check(hostElf.isElf && hostElf.machine == ElfMachine.AARCH64) {
+                "QNN DSP host library is missing or not an AArch64 ELF in nativeLibraryDir: ${dspHostLibrary.absolutePath}. Check APK native-library extraction and qnn-runtime packaging."
+            }
+            check(skeletonElf.isElf && skeletonElf.machine == ElfMachine.HEXAGON) {
+                "Required Hexagon v66 DSP skeleton is missing or has the wrong ELF machine in nativeLibraryDir: ${dspSkeleton.absolutePath}. Check APK native-library extraction and QNN AAR contents before starting the native delegate."
+            }
             val qnnOptions = QnnDelegate.Options().apply {
                 setBackendType(QnnDelegate.Options.BackendType.DSP_BACKEND)
                 // This mirrors the current QNN delegate integration while the new ELF inventory
