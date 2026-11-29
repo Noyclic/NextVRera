@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-11-29
+
+### NextVRera / Sandbox hand appearance
+- Add a low-cost inverted-hull silhouette outline around the existing batched 3D hand mesh, keeping the filled shaded surface and one batched pass per hand layer.
+- Add nine selectable hand-fill color presets with persistent preference storage; palette changes affect rendering only and do not modify MediaPipe, LiteRT, landmarks, gestures, or OpenXR input.
+- Add geometry regression coverage for the outline expansion range.
+
 ## 2026-11-28
 
 ### NextVRera / emulator smoke coverage
