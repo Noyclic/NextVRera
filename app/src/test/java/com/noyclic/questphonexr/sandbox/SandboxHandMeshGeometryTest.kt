@@ -17,6 +17,7 @@ class SandboxHandMeshGeometryTest {
             0.0001f
         )
         assertTrue(SandboxHandMeshGeometry.VISUAL_SCALE in 0.70f..0.90f)
+        assertTrue(SandboxHandMeshGeometry.OUTLINE_SCALE in 1.05f..1.20f)
     }
 
     @Test

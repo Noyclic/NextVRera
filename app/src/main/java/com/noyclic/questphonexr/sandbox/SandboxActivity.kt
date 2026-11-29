@@ -143,6 +143,9 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
     private lateinit var handCalibrationStore: SandboxHandCalibrationStore
     private lateinit var adaptivePerformance: AdaptivePerformanceController
     private lateinit var handTrackingPresetStore: HandTrackingPresetStore
+    private lateinit var handMeshPaletteStore: HandMeshPaletteStore
+    private var handMeshPalette = HandMeshPalette.CYAN
+    private var handMeshPaletteButton: Button? = null
     private var handTrackingPreset = HandTrackingPreset.BALANCED
     private var handTrackingDelegatePreference = HandTrackingDelegatePreference.GPU_PREFERRED
     private var adaptivePerformanceState = AdaptivePerformanceState(30, 66L, 0)
@@ -337,6 +340,8 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             AndroidDeviceProfiler.read(this)
         )
         handTrackingPresetStore = HandTrackingPresetStore(this)
+        handMeshPaletteStore = HandMeshPaletteStore(this)
+        handMeshPalette = handMeshPaletteStore.load()
         handTrackingPreset = handTrackingPresetStore.load(
             HandTrackingPreset.recommend(performancePreset.tier)
         )
@@ -360,6 +365,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
 
         renderer = SandboxRenderer().apply {
             applyViewerProfile(viewerProfile)
+            setHandPalette(handMeshPalette)
             updateScene(simulation.snapshot())
         }
         glView = GLSurfaceView(this).apply {
@@ -955,6 +961,17 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             )
             addView(
                 controlButton("Калибровка рук") { showHandCalibrationDialog() },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            val paletteButton = controlButton(handMeshPaletteButtonLabel()) {
+                showHandMeshPaletteDialog()
+            }
+            handMeshPaletteButton = paletteButton
+            addView(
+                paletteButton,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -2680,6 +2697,64 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             applyNextVreraStyle(nextVreraToneFor(label))
             setOnClickListener { action() }
         }
+
+    private fun handMeshPaletteButtonLabel(): String =
+        "Цвет 3D-рук · ${handMeshPalette.label}"
+
+    /** Visual-only palette: changes both tracked hands immediately and survives app restarts. */
+    private fun showHandMeshPaletteDialog() {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        lateinit var paletteDialog: AlertDialog
+        HandMeshPalette.entries.chunked(3).forEach { rowPalettes ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            rowPalettes.forEach { palette ->
+                val luminance = 0.2126f * android.graphics.Color.red(palette.colorArgb) +
+                    0.7152f * android.graphics.Color.green(palette.colorArgb) +
+                    0.0722f * android.graphics.Color.blue(palette.colorArgb)
+                val swatch = Button(this).apply {
+                    text = if (palette == handMeshPalette) "✓ ${palette.label}" else palette.label
+                    textSize = 12f
+                    minHeight = dp(48)
+                    setPadding(dp(3), dp(4), dp(3), dp(4))
+                    backgroundTintList = android.content.res.ColorStateList.valueOf(palette.colorArgb)
+                    setTextColor(if (luminance > 150f) Color.BLACK else Color.WHITE)
+                    contentDescription = "Цвет 3D-рук: ${palette.label}"
+                    setOnClickListener {
+                        handMeshPalette = palette
+                        handMeshPaletteStore.save(palette)
+                        handMeshPaletteButton?.text = handMeshPaletteButtonLabel()
+                        renderer.setHandPalette(palette)
+                        glView.requestRender()
+                        paletteDialog.dismiss()
+                    }
+                }
+                row.addView(
+                    swatch,
+                    LinearLayout.LayoutParams(0, dp(52), 1f).apply {
+                        setMargins(dp(3), dp(3), dp(3), dp(3))
+                    }
+                )
+            }
+            content.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        paletteDialog = AlertDialog.Builder(this)
+            .setTitle("Цвет заливки 3D-рук")
+            .setView(content)
+            .setNegativeButton("Закрыть", null)
+            .create()
+        paletteDialog.show()
+    }
 
     override fun onResume() {
         super.onResume()

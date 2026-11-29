@@ -44,7 +44,10 @@ class SandboxRenderer : GLSurfaceView.Renderer {
     private lateinit var pinchAccentMesh: Mesh
     /** Reused interleaved world-space vertex buffer for both hands and both stereo eyes. */
     private lateinit var handBatchBuffer: FloatBuffer
+    private lateinit var handOutlineBatchBuffer: FloatBuffer
     private var handBatchVertexCount = 0
+    private var handOutlineBatchVertexCount = 0
+    @Volatile private var handPalette = HandMeshPalette.CYAN
     // Per-hand render-only pivot. This never feeds back into tracking or interaction.
     private var handVisualCenterX = 0f
     private var handVisualCenterY = 0f
@@ -87,6 +90,11 @@ class SandboxRenderer : GLSurfaceView.Renderer {
 
     fun updateScene(snapshot: SandboxSceneSnapshot) {
         scene = snapshot
+    }
+
+    /** Changes only the rendered hand material; tracking landmarks and input stay untouched. */
+    internal fun setHandPalette(palette: HandMeshPalette) {
+        handPalette = palette
     }
 
     fun setBrowserVisible(visible: Boolean) {
@@ -155,6 +163,9 @@ class SandboxRenderer : GLSurfaceView.Renderer {
         val handVertexCapacity = MAX_TRACKED_HANDS * MAX_HAND_PRIMITIVES *
             leftHandMesh.vertexCount * FLOATS_PER_VERTEX
         handBatchBuffer = ByteBuffer.allocateDirect(handVertexCapacity * BYTES_PER_FLOAT)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+        handOutlineBatchBuffer = ByteBuffer.allocateDirect(handVertexCapacity * BYTES_PER_FLOAT)
             .order(ByteOrder.nativeOrder())
             .asFloatBuffer()
         startedAtNanos = System.nanoTime()
@@ -425,22 +436,27 @@ class SandboxRenderer : GLSurfaceView.Renderer {
      */
     private fun buildHandBatch(snapshot: SandboxSceneSnapshot) {
         handBatchBuffer.clear()
+        handOutlineBatchBuffer.clear()
+        val palette = handPalette
         val left = snapshot.leftHand
         if (left.cameraTracked && left.landmarks.size >= HAND_LANDMARK_COUNT) {
-            appendHandGeometry(left.landmarks, leftHandMesh, left.grabbing)
+            appendHandGeometry(left.landmarks, leftHandMesh, left.grabbing, palette)
         }
         val right = snapshot.rightHand
         if (right.cameraTracked && right.landmarks.size >= HAND_LANDMARK_COUNT) {
-            appendHandGeometry(right.landmarks, rightHandMesh, right.grabbing)
+            appendHandGeometry(right.landmarks, rightHandMesh, right.grabbing, palette)
         }
         handBatchVertexCount = handBatchBuffer.position() / FLOATS_PER_VERTEX
+        handOutlineBatchVertexCount = handOutlineBatchBuffer.position() / FLOATS_PER_VERTEX
         handBatchBuffer.flip()
+        handOutlineBatchBuffer.flip()
     }
 
     private fun appendHandGeometry(
         points: List<SandboxVector3>,
         handMesh: Mesh,
-        isPinching: Boolean
+        isPinching: Boolean,
+        fillColor: HandMeshPalette
     ) {
         val palmWidth = distance(points[5], points[17]).coerceIn(0.12f, 0.62f)
         val palmLength = distance(points[0], points[9]).coerceIn(0.10f, 0.62f)
@@ -469,14 +485,15 @@ class SandboxRenderer : GLSurfaceView.Renderer {
             0f, 0f, 1f,
             palmWidth * 0.56f,
             palmLength * 0.48f,
-            (palmWidth * 0.18f).coerceIn(0.035f, 0.075f)
+            (palmWidth * 0.18f).coerceIn(0.035f, 0.075f),
+            fillColor
         )
 
         val palmLinkRadius = SandboxHandMeshGeometry.palmLinkRadius(palmWidth)
         for (link in SandboxHandMeshGeometry.PALM_LINKS) {
             val start = points[link[0]]
             val end = points[link[1]]
-            appendBone(handMesh, start, end, palmLinkRadius)
+            appendBone(handMesh, start, end, palmLinkRadius, fillColor)
         }
 
         // The thumb web is a common visual gap in landmark-driven hands. A short rounded
@@ -485,7 +502,8 @@ class SandboxRenderer : GLSurfaceView.Renderer {
             handMesh,
             points[SandboxHandMeshGeometry.THUMB_WEB[0]],
             points[SandboxHandMeshGeometry.THUMB_WEB[1]],
-            (palmLinkRadius * 0.82f).coerceAtLeast(0.012f)
+            (palmLinkRadius * 0.82f).coerceAtLeast(0.012f),
+            fillColor
         )
 
         val chains = SandboxHandMeshGeometry.FINGER_CHAINS
@@ -499,7 +517,8 @@ class SandboxRenderer : GLSurfaceView.Renderer {
                     handMesh,
                     points[chain[segmentIndex]],
                     points[chain[segmentIndex + 1]],
-                    radius
+                    radius,
+                    fillColor
                 )
             }
         }
@@ -513,13 +532,15 @@ class SandboxRenderer : GLSurfaceView.Renderer {
                 pinchAccentMesh,
                 points[4].x, points[4].y, points[4].z,
                 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f,
-                accentRadius, accentRadius, accentRadius
+                accentRadius, accentRadius, accentRadius,
+                fillColor
             )
             appendEllipsoid(
                 pinchAccentMesh,
                 points[8].x, points[8].y, points[8].z,
                 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f,
-                accentRadius, accentRadius, accentRadius
+                accentRadius, accentRadius, accentRadius,
+                fillColor
             )
         }
     }
@@ -529,7 +550,8 @@ class SandboxRenderer : GLSurfaceView.Renderer {
         mesh: Mesh,
         start: SandboxVector3,
         end: SandboxVector3,
-        radius: Float
+        radius: Float,
+        fillColor: HandMeshPalette
     ) {
         val dx = end.x - start.x
         val dy = end.y - start.y
@@ -574,7 +596,8 @@ class SandboxRenderer : GLSurfaceView.Renderer {
             axisZx, axisZy, axisZz,
             radius,
             length * 0.5f + radius,
-            radius
+            radius,
+            fillColor
         )
     }
 
@@ -593,7 +616,8 @@ class SandboxRenderer : GLSurfaceView.Renderer {
         axisZx: Float, axisZy: Float, axisZz: Float,
         radiusX: Float,
         radiusY: Float,
-        radiusZ: Float
+        radiusZ: Float,
+        fillColor: HandMeshPalette
     ) {
         val source = mesh.vertices
         val safeRadiusX = radiusX.coerceAtLeast(MIN_ELLIPSOID_RADIUS)
@@ -629,31 +653,56 @@ class SandboxRenderer : GLSurfaceView.Renderer {
                 .coerceIn(AMBIENT_LIGHT, 1f)
 
             // Shrink only the rendered hand mesh around its palm centre. The original
-            // MediaPipe landmarks remain untouched for pinch, grabbing and browser touch.
-            handBatchBuffer.put(
-                SandboxHandMeshGeometry.scaleVisualCoordinate(worldX, handVisualCenterX)
+            // landmarks remain untouched for pinch, grabbing and browser touch.
+            val visualX = SandboxHandMeshGeometry.scaleVisualCoordinate(worldX, handVisualCenterX)
+            val visualY = SandboxHandMeshGeometry.scaleVisualCoordinate(worldY, handVisualCenterY)
+            val visualZ = SandboxHandMeshGeometry.scaleVisualCoordinate(worldZ, handVisualCenterZ)
+
+            // Inverted-hull pass: a slightly expanded copy is drawn first with front faces
+            // culled. This produces a stable silhouette outline without per-bone draw calls.
+            handOutlineBatchBuffer.put(
+                handVisualCenterX + (visualX - handVisualCenterX) * SandboxHandMeshGeometry.OUTLINE_SCALE
             )
-            handBatchBuffer.put(
-                SandboxHandMeshGeometry.scaleVisualCoordinate(worldY, handVisualCenterY)
+            handOutlineBatchBuffer.put(
+                handVisualCenterY + (visualY - handVisualCenterY) * SandboxHandMeshGeometry.OUTLINE_SCALE
             )
-            handBatchBuffer.put(
-                SandboxHandMeshGeometry.scaleVisualCoordinate(worldZ, handVisualCenterZ)
+            handOutlineBatchBuffer.put(
+                handVisualCenterZ + (visualZ - handVisualCenterZ) * SandboxHandMeshGeometry.OUTLINE_SCALE
             )
-            handBatchBuffer.put(source.get(offset + 3) * shade)
-            handBatchBuffer.put(source.get(offset + 4) * shade)
-            handBatchBuffer.put(source.get(offset + 5) * shade)
+            handOutlineBatchBuffer.put(OUTLINE_COLOR_R)
+            handOutlineBatchBuffer.put(OUTLINE_COLOR_G)
+            handOutlineBatchBuffer.put(OUTLINE_COLOR_B)
+
+            handBatchBuffer.put(visualX)
+            handBatchBuffer.put(visualY)
+            handBatchBuffer.put(visualZ)
+            handBatchBuffer.put(fillColor.red * shade)
+            handBatchBuffer.put(fillColor.green * shade)
+            handBatchBuffer.put(fillColor.blue * shade)
         }
     }
 
-    /** One GLES draw call per eye for both complete hands. */
+    /** Two batched passes per eye: dark silhouette first, colored shaded hand second. */
     private fun drawHandBatch() {
         if (handBatchVertexCount <= 0) return
         Matrix.multiplyMM(mvp, 0, projection, 0, view, 0)
         GLES20.glUseProgram(program)
         GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
 
-        val batch = handBatchBuffer
-        val floatCount = handBatchVertexCount * FLOATS_PER_VERTEX
+        // The sphere mesh uses outward CCW winding. Drawing only its back faces creates
+        // the expanded silhouette; the normal filled pass then covers the interior.
+        GLES20.glEnable(GLES20.GL_CULL_FACE)
+        GLES20.glFrontFace(GLES20.GL_CCW)
+        GLES20.glCullFace(GLES20.GL_FRONT)
+        drawHandBatchBuffer(handOutlineBatchBuffer, handOutlineBatchVertexCount)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        GLES20.glCullFace(GLES20.GL_BACK)
+        drawHandBatchBuffer(handBatchBuffer, handBatchVertexCount)
+    }
+
+    private fun drawHandBatchBuffer(batch: FloatBuffer, vertexCount: Int) {
+        if (vertexCount <= 0) return
+        val floatCount = vertexCount * FLOATS_PER_VERTEX
         batch.position(0)
         batch.limit(floatCount)
         GLES20.glEnableVertexAttribArray(positionHandle)
@@ -667,7 +716,7 @@ class SandboxRenderer : GLSurfaceView.Renderer {
             colorHandle, 3, GLES20.GL_FLOAT, false,
             FLOATS_PER_VERTEX * BYTES_PER_FLOAT, batch
         )
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, handBatchVertexCount)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertexCount)
         GLES20.glDisableVertexAttribArray(positionHandle)
         GLES20.glDisableVertexAttribArray(colorHandle)
         batch.clear()
@@ -885,6 +934,9 @@ class SandboxRenderer : GLSurfaceView.Renderer {
         private const val HAND_SPHERE_LONGITUDE_SEGMENTS = 12
         private const val MIN_BONE_LENGTH = 0.0001f
         private const val MIN_ELLIPSOID_RADIUS = 0.0001f
+        private const val OUTLINE_COLOR_R = 0.012f
+        private const val OUTLINE_COLOR_G = 0.020f
+        private const val OUTLINE_COLOR_B = 0.034f
         private const val LIGHT_DIRECTION_X = -0.32f
         private const val LIGHT_DIRECTION_Y = 0.76f
         private const val LIGHT_DIRECTION_Z = 0.57f

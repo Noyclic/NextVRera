@@ -10,6 +10,8 @@ package com.noyclic.questphonexr.sandbox
 internal object SandboxHandMeshGeometry {
     /** Visual-only shrink factor; tracking and interaction landmarks remain untouched. */
     const val VISUAL_SCALE = 0.78f
+    /** Slight expansion used by the renderer's inverted-hull outline pass. */
+    const val OUTLINE_SCALE = 1.13f
 
     fun scaleVisualCoordinate(value: Float, center: Float): Float =
         center + (value - center) * VISUAL_SCALE
