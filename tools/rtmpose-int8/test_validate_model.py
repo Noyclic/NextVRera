@@ -8,27 +8,17 @@ import validate_model as validator
 
 def tensor(name, shape, dtype="int8", scales=(0.02,), zero_points=(0,),
            quantized_dimension=0, index=0):
-    return {
+    return validator.tensor_record({
         "name": name,
         "index": index,
-        "shape": list(shape),
+        "shape": shape,
         "dtype": dtype,
-        "scales": list(scales),
-        "zero_points": list(zero_points),
-        "quantized_dimension": quantized_dimension,
-        "has_valid_affine_quantization": validator.tensor_record({
-            "name": name,
-            "index": index,
-            "shape": shape,
-            "dtype": type(dtype, (), {}) if False else dtype,
-            "quantization_parameters": {
-                "scales": scales,
-                "zero_points": zero_points,
-                "quantized_dimension": quantized_dimension,
-            },
-        })["has_valid_affine_quantization"],
-    }
-
+        "quantization_parameters": {
+            "scales": scales,
+            "zero_points": zero_points,
+            "quantized_dimension": quantized_dimension,
+        },
+    })
 
 class TensorRecordTests(unittest.TestCase):
     def make_detail(self, dtype="int8", scales=(0.02,), zero_points=(0,),
