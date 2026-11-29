@@ -2,6 +2,12 @@
 
 ## 2026-11-29
 
+### Restore the known-working Qualcomm DSP skeleton loading path
+- Stop passing Android `nativeLibraryDir` to QNN as the Hexagon skeleton search directory. Keep that directory for ARM64 host libraries such as `libQnnDsp.so`.
+- Extract packaged `libQnn*Skel.so` images from the APK (including split APKs) into app-private `noBackupFilesDir/qnn-dsp-skeletons`, validate little-endian ELF32 / Hexagon machine 164, and pass that directory to `setSkelLibraryDir()`.
+- Align Interpreter options with the previous working DSP integration: explicitly disable NNAPI and XNNPACK, but do not impose a new single-thread setting.
+- Keep strict DSP-only behavior and `operatorPlacement=NOT_VERIFIED`; this fixes a concrete skeleton-directory mismatch but does not claim that FastRPC or DSP execution is now proven.
+
 ### Android CI compile fix
 - Replace the inaccessible ScrollView.LayoutParams reference with the public ViewGroup.LayoutParams API when attaching the diagnostic page to the scroll container.
 - Fixes the three Kotlin unresolved-reference errors reported at ProbeActivity.kt lines 121–123; no runtime behavior or DSP backend selection changes.

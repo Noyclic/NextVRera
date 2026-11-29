@@ -38,13 +38,13 @@ Reference: [Android ApplicationExitInfo](https://developer.android.com/reference
 
 ## Native library packaging and preflight
 
-The isolated probe enables Android native-library extraction because the Qualcomm delegate is configured with the app's `nativeLibraryDir` as its DSP skeleton search directory. Before it constructs the delegate, the probe verifies:
-- `libQnnDsp.so` is present and is an AArch64 ELF;
-- `libQnnDspV66Skel.so` is present and is a Hexagon ELF.
+The ARM64 QNN host library and Hexagon DSP skeleton are handled as different payload types:
+- `libQnnDsp.so` is checked in Android's `nativeLibraryDir` as an AArch64 ELF host library.
+- Hexagon skeleton images (including `libQnnDspV66Skel.so`) are extracted directly from the APK's `lib/arm64-v8a/` entries into `noBackupFilesDir/qnn-dsp-skeletons/`.
+- The extracted directory, not `nativeLibraryDir`, is passed to `QnnDelegate.Options.setSkelLibraryDir()`.
+- Each extracted skeleton is checked as little-endian ELF32 / machine 164 (Hexagon) before the delegate is constructed.
 
-If either file is missing or has the wrong ELF machine, the test stops with a readable preflight error instead of entering the native Interpreter constructor. CI also checks both payloads in the arm64 APK.
-
-Passing this preflight does not prove that the phone's FastRPC loader accepts the skeleton or that the OEM firmware allows DSP execution. A device can still reject an otherwise correctly packaged v66 skeleton.
+This restores the directory handling used by the previously working Qualcomm DSP integration. Passing this preflight still does not prove that the phone's FastRPC loader accepts the skeleton, that the OEM firmware allows DSP execution, or that model operators are placed on DSP.
 
 ## Native library inventory
 

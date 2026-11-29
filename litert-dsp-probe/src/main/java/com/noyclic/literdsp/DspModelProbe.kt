@@ -67,28 +67,33 @@ class DspModelProbe(
             val nativeDir = appContext.applicationInfo.nativeLibraryDir
             val nativeDirectory = File(nativeDir)
             val dspHostLibrary = File(nativeDirectory, "libQnnDsp.so")
-            val dspSkeleton = File(nativeDirectory, "libQnnDspV66Skel.so")
             val hostElf = ElfHeaderInspector.inspect(dspHostLibrary)
-            val skeletonElf = ElfHeaderInspector.inspect(dspSkeleton)
             journal.info("qnn.hostLibrary", "${dspHostLibrary.name} exists=${dspHostLibrary.isFile} ${hostElf.asLine()}")
-            journal.info("qnn.dspSkeleton", "${dspSkeleton.name} exists=${dspSkeleton.isFile} ${skeletonElf.asLine()}")
             check(hostElf.isElf && hostElf.machine == ElfMachine.AARCH64) {
                 "QNN DSP host library is missing or not an AArch64 ELF in nativeLibraryDir: ${dspHostLibrary.absolutePath}. Check APK native-library extraction and qnn-runtime packaging."
             }
-            check(skeletonElf.isElf && skeletonElf.machine == ElfMachine.HEXAGON) {
-                "Required Hexagon v66 DSP skeleton is missing or has the wrong ELF machine in nativeLibraryDir: ${dspSkeleton.absolutePath}. Check APK native-library extraction and QNN AAR contents before starting the native delegate."
+
+            // Match the previously working Qualcomm DSP integration: Hexagon skeletons are
+            // extracted from the APK into app-private storage and that directory is passed to
+            // QNN. nativeLibraryDir is for ARM64 host libraries, not our DSP skeleton search path.
+            val skeletonDirectory = QnnDspSkeletonStore.prepare(appContext)
+            val dspSkeleton = File(skeletonDirectory, QnnDspSkeletonStore.REQUIRED_V66_SKELETON)
+            val skeletonElf = ElfHeaderInspector.inspect(dspSkeleton)
+            check(QnnDspSkeletonStore.isCompatibleSkeleton(skeletonElf)) {
+                "Extracted DSP skeleton is not a little-endian ELF32 Hexagon image: ${dspSkeleton.absolutePath}; ${skeletonElf.asLine()}"
             }
+            journal.info("qnn.skeletonDirectory", skeletonDirectory)
+            journal.info("qnn.dspSkeleton", "${dspSkeleton.name} exists=${dspSkeleton.isFile} ${skeletonElf.asLine()}")
+
             val qnnOptions = QnnDelegate.Options().apply {
                 setBackendType(QnnDelegate.Options.BackendType.DSP_BACKEND)
-                // This mirrors the current QNN delegate integration while the new ELF inventory
-                // records what is actually present in this directory. Do not infer skeleton
-                // compatibility from the path string alone.
-                setSkelLibraryDir(nativeDir)
+                setSkelLibraryDir(skeletonDirectory)
             }
+            // Keep the legacy Interpreter defaults used by the known-working DSP integration.
+            // NNAPI and XNNPACK remain explicitly disabled; do not force a new thread policy here.
             val interpreterOptions = Interpreter.Options().apply {
                 setUseNNAPI(false)
                 setUseXNNPACK(false)
-                setNumThreads(1)
             }
 
             stage = ProbeStage.QNN_DELEGATE_CONSTRUCTING
