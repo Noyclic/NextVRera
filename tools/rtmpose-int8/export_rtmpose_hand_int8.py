@@ -46,6 +46,11 @@ def load_crop(path: Path):
     # Input files must already represent square, oriented hand ROIs generated
     # by the same crop/rotation policy as the Android tracker.
     with Image.open(path) as source:
+        if source.width != source.height:
+            raise ValueError(
+                f"Calibration image must be an already-cropped square ROI: {path} "
+                f"({source.width}x{source.height})"
+            )
         image = source.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR)
         pixels = np.asarray(image, dtype=np.float32)
     pixels = (pixels - np.asarray(MEAN, dtype=np.float32)) / np.asarray(STD, dtype=np.float32)
