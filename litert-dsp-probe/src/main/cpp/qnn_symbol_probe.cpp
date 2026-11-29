@@ -12,6 +12,13 @@
 
 namespace {
 struct QnnProfileResult { const uint8_t* buffer; uint32_t buffer_length; };
+struct QnnDelegateApiVersion { uint32_t major; uint32_t minor; uint32_t patch; };
+static_assert(offsetof(QnnProfileResult, buffer) == 0, "QNN profile buffer ABI mismatch");
+static_assert(offsetof(QnnProfileResult, buffer_length) == sizeof(void*), "QNN profile length ABI mismatch");
+static_assert(sizeof(QnnProfileResult) ==
+              ((sizeof(void*) + sizeof(uint32_t) + alignof(void*) - 1) / alignof(void*)) * alignof(void*),
+              "QNN profile result struct size mismatch");
+using GetApiVersion = QnnDelegateApiVersion (*)();
 using PluginCreate = void* (*)(const char* const*, const char* const*, size_t, void (*)(const char*));
 using PluginDestroy = void (*)(void*);
 using GetProfileResult = QnnProfileResult (*)(void*);
@@ -97,7 +104,7 @@ Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeInspect(
         "tflite_plugin_create_delegate", "tflite_plugin_destroy_delegate",
         "TfLiteQnnDelegateOptionsDefault", "TfLiteQnnDelegateCreate",
         "TfLiteQnnDelegateGetProfilingResult", "TfLiteQnnDelegateClearProfilingResult",
-        "TfLiteQnnDelegateDelete"
+        "TfLiteQnnDelegateDelete", "TfLiteQnnDelegateGetApiVersion"
     };
     const std::array<const char*, 7> profile_symbols = {
         "QnnProfile_create", "QnnProfile_setConfig", "QnnProfile_getEvents",
@@ -105,6 +112,29 @@ Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeInspect(
         "QnnProfile_getExtendedEventData", "QnnProfile_free"
     };
     inspect_library(output, directory, "libQnnTFLiteDelegate.so", delegate_symbols);
+    {
+        const std::string delegate_path = directory + "/libQnnTFLiteDelegate.so";
+        void* delegate_library = dlopen(delegate_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (delegate_library == nullptr) {
+            const char* error = dlerror();
+            output << "qnn.delegateApiVersion=unavailable; "
+                   << (error == nullptr ? "unknown linker error" : error) << '\\n';
+        } else {
+            dlerror();
+            auto get_api_version = reinterpret_cast<GetApiVersion>(
+                dlsym(delegate_library, "TfLiteQnnDelegateGetApiVersion"));
+            const char* error = dlerror();
+            if (get_api_version == nullptr || error != nullptr) {
+                output << "qnn.delegateApiVersion=unavailable; "
+                       << (error == nullptr ? "symbol not exported" : error) << '\\n';
+            } else {
+                const QnnDelegateApiVersion version = get_api_version();
+                output << "qnn.delegateApiVersion=" << version.major << '.'
+                       << version.minor << '.' << version.patch << '\\n';
+            }
+            dlclose(delegate_library);
+        }
+    }
     inspect_library(output, directory, "libQnnDsp.so", profile_symbols);
     inspect_library(output, directory, "libQnnSystem.so", profile_symbols);
     return env->NewStringUTF(output.str().c_str());
