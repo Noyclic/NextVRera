@@ -26,6 +26,7 @@ class ProbeActivity : Activity() {
     }
     private val busy = AtomicBoolean(false)
     private lateinit var journal: ProbeJournal
+    private lateinit var crashLog: CrashLogStore
     private lateinit var status: TextView
     private lateinit var install: Button
     private lateinit var probe: Button
@@ -37,6 +38,8 @@ class ProbeActivity : Activity() {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         journal = ProbeJournal(this)
+        crashLog = CrashLogStore(this)
+        crashLog.installUncaughtExceptionHandler(journal)
         buildUi()
         recoverPreviousProcessExit()
         refreshModels()
@@ -84,6 +87,14 @@ class ProbeActivity : Activity() {
         }
         root.addView(reference)
         root.addView(Button(this).apply {
+            text = "ПОСЛЕДНИЕ ЛОГИ КРАША · ПОКАЗАТЬ"
+            setOnClickListener { showCrashLog() }
+        })
+        root.addView(Button(this).apply {
+            text = "КОПИРОВАТЬ ЛОГИ КРАША"
+            setOnClickListener { copyCrashLog() }
+        })
+        root.addView(Button(this).apply {
             text = "КОПИРОВАТЬ ПОЛНЫЙ ОТЧЁТ"
             setOnClickListener { copyReport() }
         })
@@ -113,6 +124,7 @@ class ProbeActivity : Activity() {
         status.text = journal.snapshot() + "\n\nПроверка истории предыдущего завершения процесса…"
         worker.execute {
             val records = ApplicationExitHistory.collect(this, journal)
+            records.forEach(crashLog::recordProcessExit)
             val descriptor = DeviceDescriptorFactory.from(
                 nativeLibraryDir = applicationInfo.nativeLibraryDir.orEmpty(),
                 dataDirectory = applicationInfo.dataDir.orEmpty()
@@ -228,6 +240,21 @@ class ProbeActivity : Activity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun showCrashLog() {
+        status.text = crashLog.snapshot()
+    }
+
+    private fun copyCrashLog() {
+        val report = crashLog.snapshot()
+        runCatching {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("NextVRera crash log", report))
+            status.text = "$report\\n\\nЛог краша скопирован."
+        }.onFailure {
+            status.text = "$report\\n\\nНе удалось скопировать лог краша: ${it.message}"
         }
     }
 
