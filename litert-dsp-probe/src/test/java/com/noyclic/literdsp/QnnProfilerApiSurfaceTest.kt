@@ -10,7 +10,9 @@ class QnnProfilerApiSurfaceTest {
     @Test
     fun capturesPinnedJavaDelegateAndInterpreterApiSurface() {
         val report = QnnProfilerApiSurface.capture()
-        println("QNN_JAVA_API_SURFACE_BEGIN\\n$report\\nQNN_JAVA_API_SURFACE_END")
+        println("QNN_JAVA_API_SURFACE_BEGIN")
+        println(report)
+        println("QNN_JAVA_API_SURFACE_END")
         assertTrue(report.contains("com.qualcomm.qti.QnnDelegate"))
         assertTrue(report.contains("com.qualcomm.qti.QnnDelegate\$Options"))
         assertTrue(report.contains("org.tensorflow.lite.Delegate"))
