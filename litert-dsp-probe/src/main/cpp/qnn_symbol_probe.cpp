@@ -4,7 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <memory>
 #include <sstream>
+#include <utility>
 #include <string>
 #include <unordered_map>
 
@@ -14,12 +16,30 @@ using PluginCreate = void* (*)(const char* const*, const char* const*, size_t, v
 using PluginDestroy = void (*)(void*);
 using GetProfileResult = QnnProfileResult (*)(void*);
 using ClearProfileResult = void (*)(void*);
+struct OptionsStorage {
+    std::string backend_type;
+    std::string backend_path;
+    std::string skeleton_path;
+    std::string profiling;
+    std::array<const char*, 4> keys;
+    std::array<const char*, 4> values;
+
+    OptionsStorage(const std::string& backend, const std::string& skeleton, int level)
+        : backend_type("dsp"),
+          backend_path(backend),
+          skeleton_path(skeleton),
+          profiling(std::to_string(level)),
+          keys({"backend_type", "library_path", "skel_library_dir", "profiling"}),
+          values({backend_type.c_str(), backend_path.c_str(), skeleton_path.c_str(), profiling.c_str()}) {}
+};
+
 struct NativeDelegateState {
     void* library_handle;
     void* delegate_handle;
     PluginDestroy destroy;
     GetProfileResult get_profile;
     ClearProfileResult clear_profile;
+    std::unique_ptr<OptionsStorage> options;
 };
 std::mutex g_state_mutex;
 std::unordered_map<uintptr_t, NativeDelegateState> g_delegate_states;
@@ -116,33 +136,38 @@ Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeCreateDelegate(
     }
     dlerror();
     auto create = reinterpret_cast<PluginCreate>(dlsym(library, "tflite_plugin_create_delegate"));
-    const char* create_error = dlerror();
+    const char* error_text = dlerror();
+    const std::string create_error = error_text == nullptr ? "" : error_text;
     dlerror();
     auto destroy = reinterpret_cast<PluginDestroy>(dlsym(library, "tflite_plugin_destroy_delegate"));
-    const char* destroy_error = dlerror();
+    error_text = dlerror();
+    const std::string destroy_error = error_text == nullptr ? "" : error_text;
     dlerror();
     auto get_profile = reinterpret_cast<GetProfileResult>(dlsym(library, "TfLiteQnnDelegateGetProfilingResult"));
-    const char* profile_error = dlerror();
+    error_text = dlerror();
+    const std::string profile_error = error_text == nullptr ? "" : error_text;
     dlerror();
     auto clear_profile = reinterpret_cast<ClearProfileResult>(dlsym(library, "TfLiteQnnDelegateClearProfilingResult"));
-    const char* clear_error = dlerror();
-    if (create == nullptr || create_error != nullptr || destroy == nullptr || destroy_error != nullptr ||
-        get_profile == nullptr || profile_error != nullptr || clear_profile == nullptr || clear_error != nullptr) {
+    error_text = dlerror();
+    const std::string clear_error = error_text == nullptr ? "" : error_text;
+
+    if (create == nullptr || !create_error.empty() || destroy == nullptr || !destroy_error.empty() ||
+        get_profile == nullptr || !profile_error.empty() || clear_profile == nullptr || !clear_error.empty()) {
         std::ostringstream message;
         message << "QNN per-op profiling symbols are incomplete.";
-        if (create_error != nullptr) message << " create=" << create_error;
-        if (destroy_error != nullptr) message << " destroy=" << destroy_error;
-        if (profile_error != nullptr) message << " getProfile=" << profile_error;
-        if (clear_error != nullptr) message << " clearProfile=" << clear_error;
+        if (!create_error.empty()) message << " create=" << create_error;
+        if (!destroy_error.empty()) message << " destroy=" << destroy_error;
+        if (!profile_error.empty()) message << " getProfile=" << profile_error;
+        if (!clear_error.empty()) message << " clearProfile=" << clear_error;
         set_last_error(message.str());
         dlclose(library);
         return 0;
     }
-    const std::string backend_type = "dsp";
-    const std::string profiling = std::to_string(profiling_level);
-    const char* option_keys[] = {"backend_type", "library_path", "skel_library_dir", "profiling"};
-    const char* option_values[] = {backend_type.c_str(), backend_path.c_str(), skeleton_path.c_str(), profiling.c_str()};
-    void* delegate = create(option_keys, option_values, 4, qnn_report_error);
+
+    // Retain option storage until delegate destruction in case the vendor plugin
+    // keeps pointers to parsed path strings after its create call returns.
+    auto options = std::make_unique<OptionsStorage>(backend_path, skeleton_path, profiling_level);
+    void* delegate = create(options->keys.data(), options->values.data(), options->keys.size(), qnn_report_error);
     if (delegate == nullptr) {
         std::lock_guard<std::mutex> lock(g_error_mutex);
         if (g_last_error.empty()) g_last_error = "tflite_plugin_create_delegate returned null without a diagnostic.";
@@ -152,7 +177,14 @@ Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeCreateDelegate(
     const uintptr_t key = reinterpret_cast<uintptr_t>(delegate);
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
-        g_delegate_states.emplace(key, NativeDelegateState{library, delegate, destroy, get_profile, clear_profile});
+        const auto inserted = g_delegate_states.emplace(
+            key, NativeDelegateState{library, delegate, destroy, get_profile, clear_profile, std::move(options)});
+        if (!inserted.second) {
+            destroy(delegate);
+            dlclose(library);
+            set_last_error("QNN delegate pointer was already registered in the native handle map.");
+            return 0;
+        }
     }
     return static_cast<jlong>(key);
 }
@@ -200,7 +232,7 @@ Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeDestroyQnnDelegate(
         std::lock_guard<std::mutex> lock(g_state_mutex);
         const auto found = g_delegate_states.find(static_cast<uintptr_t>(delegate_handle));
         if (found != g_delegate_states.end()) {
-            state = found->second;
+            state = std::move(found->second);
             g_delegate_states.erase(found);
             found_state = true;
         }
