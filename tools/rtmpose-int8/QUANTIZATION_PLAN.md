@@ -47,3 +47,37 @@ FP16 GPU baseline. An INT8 runner must:
 - keep a strict backend selection with no silent CPU fallback;
 - expose a separate provider identifier and diagnostics;
 - leave MediaPipe and the FP16 runner intact.
+
+## Preferred exporter investigation (2026-11-29)
+
+A stronger candidate than the generic MMDeploy route has now been identified:
+Google's `litert-torch` PyTorch converter. The existing public FP16
+RTMPose-Hand LiteRT reference describes a direct PyTorch-to-LiteRT build using
+the official MMPose family, with two model-specific graph rewrites:
+- `ScaleNorm` is rewritten as SafeRMSNorm (scale by 1/64 before sum-of-squares)
+  to avoid FP16 overflow in the norm reduction.
+- RTMCC/GAU activation-by-activation BMM is rewritten as broadcast multiply +
+  reduce-sum, preserving the mathematical operation while avoiding a known
+  delegate issue.
+
+The hand model has no neck/PixelShuffle path. The reference reports
+`[1,3,256,256]` input and ordered `simcc_x` / `simcc_y` outputs
+`[1,21,512]`, and documents high PyTorch/LiteRT parity on its tested devices.
+Those numbers are reference-device results, not Redmi/Snapdragon 685 results.
+
+Google's LiteRT Torch PyTorch converter documents PT2E quantization, including
+a static mode configured with `is_dynamic=False`, representative calibration
+runs through the prepared model, and conversion with the matching
+`PT2EQuantizer` configuration. This is the preferred route to prototype
+before trying ONNX-to-TensorFlow conversion. It is not yet a proven
+full-integer QNN-compatible export: the generated TFLite I/O dtypes, scales,
+zero points, graph operators, and accuracy must still pass the gates above.
+
+Reference material:
+- [LiteRT Torch PyTorch converter and PT2E quantization](https://github.com/google-ai-edge/litert-torch/blob/main/docs/pytorch_converter/README.md)
+- [Existing RTMPose-Hand LiteRT reference model and preprocessing](https://huggingface.co/litert-community/RTMPose-Hand-LiteRT)
+- [Reference conversion guide and SafeRMSNorm/GAU rewrites](https://github.com/john-rocky/LiteRT-Models/blob/main/docs/LITERT_CONVERSION_GUIDE.md)
+
+Do not assume the published FP16 file can be converted directly to INT8 without
+reconstructing the PyTorch module. The reference's graph rewrites and
+preprocessing are part of the reproducible model definition.
