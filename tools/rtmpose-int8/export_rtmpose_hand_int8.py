@@ -249,6 +249,7 @@ def compare_predictions(reference, candidate):
     errors = np.linalg.norm(ref_points - got_points, axis=-1)
     return {
         "joint_count": int(errors.size),
+        "_joint_errors_px": errors.tolist(),
         "mean_error_px": float(np.mean(errors)),
         "median_error_px": float(np.median(errors)),
         "p95_error_px": float(np.percentile(errors, 95)),
@@ -392,14 +393,26 @@ def main() -> int:
     def aggregate(rows):
         if not rows:
             return None
-        keys = [key for key in rows[0] if key != "joint_count"]
+        # Aggregate all keypoints across all held-out images so P95 is the
+        # global joint-error percentile, not a percentile of per-image P95s.
+        joint_errors = np.asarray(
+            [value for row in rows for value in row["_joint_errors_px"]],
+            dtype=np.float32,
+        )
         return {
-            key: {
-                "mean": float(np.mean([row[key] for row in rows])),
-                "p95": float(np.percentile([row[key] for row in rows], 95)),
-                "max": float(np.max([row[key] for row in rows])),
-            }
-            for key in keys
+            "joint_count": int(joint_errors.size),
+            "mean_error_px": float(np.mean(joint_errors)),
+            "median_error_px": float(np.median(joint_errors)),
+            "p95_error_px": float(np.percentile(joint_errors, 95)),
+            "max_error_px": float(np.max(joint_errors)),
+            "joints_within_2px_percent": float(np.mean(joint_errors <= 2.0) * 100.0),
+            "joints_within_4px_percent": float(np.mean(joint_errors <= 4.0) * 100.0),
+            "simcc_x_argmax_agreement_percent": float(
+                np.mean([row["simcc_x_argmax_agreement_percent"] for row in rows])
+            ),
+            "simcc_y_argmax_agreement_percent": float(
+                np.mean([row["simcc_y_argmax_agreement_percent"] for row in rows])
+            ),
         }
 
     report = {
