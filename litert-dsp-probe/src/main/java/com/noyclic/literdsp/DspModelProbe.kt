@@ -115,10 +115,10 @@ class DspModelProbe(
             // entry points are absent. A real delegate/backend creation error remains fatal.
             val activeProfilerDelegate = try {
                 NativeQnnExternalDelegate.create(
-                    delegateLibrary = File(nativeDir, "libQnnTFLiteDelegate.so"),
-                    backendLibrary = dspHostLibrary,
-                    skeletonDirectory = skeletonDirectory,
-                    profilingLevel = NativeQnnExternalDelegate.PROFILING_PER_OP
+                    File(nativeDir, "libQnnTFLiteDelegate.so"),
+                    dspHostLibrary,
+                    skeletonDirectory,
+                    NativeQnnExternalDelegate.PROFILING_PER_OP
                 )
             } catch (error: IllegalStateException) {
                 val detail = error.message.orEmpty()
