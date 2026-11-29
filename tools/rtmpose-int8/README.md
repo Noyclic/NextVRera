@@ -57,3 +57,16 @@ accuracy drift and backend partitioning still require separate evidence.
 
 Published RTMPose-Hand performance is from other hardware. It does not establish
 INT8, QNN, DSP, HTP or performance support on SM6225 / Snapdragon 685.
+
+## Exact upstream source checkpoint
+
+Use the MMPose Hand5 pose checkpoint and config, not the existing FP16 TFLite
+file, as the quantization source:
+- Config: `configs/hand_2d_keypoint/rtmpose/hand5/rtmpose-m_8xb256-210e_hand5-256x256.py`
+- Weights: [official MMPose Hand5 checkpoint](https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth)
+- Optional separate detector: [RTMDet-Nano hand checkpoint](https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/rtmdet_nano_8xb32-300e_hand-267f9c8f.pth)
+
+The pose model is top-down and accepts one 256x256 crop. The optional detector
+is a separate graph and must not be confused with the pose model. See
+[`SOURCE_MODEL.md`](SOURCE_MODEL.md) and [`QUANTIZATION_PLAN.md`](QUANTIZATION_PLAN.md)
+for calibration and parity requirements.
