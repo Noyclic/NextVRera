@@ -2,6 +2,16 @@
 
 ## 2026-11-29
 
+### QNN DSP diagnostics from Redmi device report #4
+- Start each model's PID-scoped logcat capture at the live tail (`-T 1`) so prior model runs and buffered system messages are not re-attributed to the current model.
+- Store native logs under model-specific block names and record a compact assessment of QNN datatype warnings, backend initialization failures, DSP skeleton load failures/retries and delegated-node coverage.
+- Preserve unknown Qualcomm datatype values as raw hexadecimal identifiers; do not infer a TFLite/QNN tensor type from the log code alone.
+- Downgrade a strict invocation to INCOMPLETE when native datatype/backend/skeleton errors are observed, delegated-node coverage is absent, or fresh log capture is unavailable. A returned Interpreter invocation alone is not a clean DSP validation.
+- Keep operator placement NOT_VERIFIED until a captured profile is successfully decoded and independently reviewed; no changes to MediaPipe, EndXR or the main runtime.
+
+
+## 2026-11-29
+
 ### Qualcomm QNN per-operation profiling
 - Use QAIRT 2.34.0's documented external-delegate option `profiling=2` to enable Per Op Profiling when the pinned delegate exports the required plugin and profiler C symbols.
 - Create the QNN DSP delegate through `tflite_plugin_create_delegate`, pass explicit DSP backend/library/skeleton paths, retrieve `TfLiteQnnDelegateGetProfilingResult`, and destroy it through the matching plugin destroy function.

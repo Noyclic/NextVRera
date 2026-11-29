@@ -47,6 +47,46 @@ class QnnProfilerApiSurfaceTest {
     }
 
     @Test
+    fun logcatStartsAtFreshTailAndRemainsPidScoped() {
+        assertEquals(
+            listOf("/system/bin/logcat", "-v", "threadtime", "-T", "1", "--pid=1234"),
+            QnnLogCapture.commandFor(1234)
+        )
+    }
+
+    @Test
+    fun assessesDatatypeAndBackendDiagnosticsWithoutGuessingDatatypeMeaning() {
+        val report = QnnLogCapture.assess(
+            listOf(
+                "E QnnDsp: Input[0] has incorrect Datatype 0x232",
+                "E QnnDsp: Output[0] has incorrect Datatype 0x232",
+                "E QnnDsp: Error from rpc for backend initialization",
+                "E adsprpc: dynamic loading failed for libQnnDspV66Skel.so",
+                "I adsprpc: remote_handle64_open: Successfully opened handle for libQnnDspV66Skel.so",
+                "I tflite: delegate: 3 nodes delegated out of 5 nodes with 1 partitions"
+            )
+        )
+        assertEquals(2, report.datatypeErrorCount)
+        assertEquals(2, report.datatypeCounts["232"])
+        assertEquals(1, report.backendInitializationFailures)
+        assertEquals(1, report.skeletonLoadFailures)
+        assertEquals(1, report.skeletonLoadSuccesses)
+        assertEquals(3, report.delegationSummary?.delegatedNodes)
+        assertFalse(report.isCleanInvocation)
+        assertTrue(report.compact().contains("0x232=2"))
+    }
+
+    @Test
+    fun requiresDelegatedNodeEvidenceAndNoNativeWarningsForCleanAssessment() {
+        val clean = QnnLogCapture.assess(
+            listOf("I tflite: delegate: 38 nodes delegated out of 42 nodes with 2 partitions")
+        )
+        assertTrue(clean.hasDelegatedNodes)
+        assertTrue(clean.isCleanInvocation)
+        assertFalse(QnnLogCapture.assess(emptyList()).isCleanInvocation)
+    }
+
+    @Test
     fun profileArtifactStoreSanitizesNamesAndBoundsBuffers() {
         val stem = QnnProfileArtifactStore.safeStem("../Hand Detector.tflite")
         assertFalse(stem.contains('/'))

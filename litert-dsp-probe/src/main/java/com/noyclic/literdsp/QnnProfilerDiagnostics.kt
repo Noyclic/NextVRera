@@ -12,10 +12,36 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class QnnDelegationSummary(val delegatedNodes: Int, val totalNodes: Int, val partitions: Int)
+internal data class QnnLogAssessment(
+    val datatypeCounts: Map<String, Int>,
+    val backendInitializationFailures: Int,
+    val skeletonLoadFailures: Int,
+    val skeletonLoadSuccesses: Int,
+    val delegationSummary: QnnDelegationSummary?
+) {
+    val datatypeErrorCount: Int get() = datatypeCounts.values.sum()
+    val hasDelegatedNodes: Boolean get() = (delegationSummary?.delegatedNodes ?: 0) > 0
+    val isCleanInvocation: Boolean get() = datatypeErrorCount == 0 &&
+        backendInitializationFailures == 0 && skeletonLoadFailures == 0 && hasDelegatedNodes
+
+    fun compact(): String = buildString {
+        append("datatypeErrors=").append(datatypeErrorCount)
+        if (datatypeCounts.isNotEmpty()) {
+            append(" [").append(datatypeCounts.entries.joinToString { "0x${it.key}=${it.value}" }).append(']')
+        }
+        append("; backendInitFailures=").append(backendInitializationFailures)
+        append("; skeletonLoadFailures=").append(skeletonLoadFailures)
+        append("; skeletonLoadSuccesses=").append(skeletonLoadSuccesses)
+        append("; delegation=").append(
+            delegationSummary?.let { "${it.delegatedNodes}/${it.totalNodes} nodes, ${it.partitions} partitions" }
+                ?: "NOT_REPORTED"
+        )
+    }
+}
 internal data class SavedQnnProfile(val file: File, val byteCount: Int, val sha256: String)
 
 /** Captures only this probe process' logcat lines around QNN graph preparation and inference. */
-internal class QnnLogCapture {
+internal class QnnLogCapture(val modelName: String) {
     private val lines = Collections.synchronizedList(mutableListOf<String>())
     private val stopping = AtomicBoolean(false)
     private var process: java.lang.Process? = null
@@ -24,7 +50,7 @@ internal class QnnLogCapture {
 
     fun start(): String = try {
         val pid = AndroidProcess.myPid()
-        val child = ProcessBuilder("/system/bin/logcat", "-v", "threadtime", "--pid=$pid")
+        val child = ProcessBuilder(*commandFor(pid).toTypedArray())
             .redirectErrorStream(true).start()
         process = child
         readerThread = Thread({
@@ -48,7 +74,7 @@ internal class QnnLogCapture {
             isDaemon = true
             start()
         }
-        "started PID-scoped logcat capture for app PID $pid"
+        "started fresh PID-scoped logcat capture for model $modelName (PID $pid; pre-existing buffer lines skipped)"
     } catch (error: Throwable) {
         startupError = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
         "logcat capture unavailable: $startupError"
@@ -75,6 +101,45 @@ internal class QnnLogCapture {
             "(\\d+)\\s+nodes delegated out of\\s+(\\d+)\\s+nodes with\\s+(\\d+)\\s+partitions",
             RegexOption.IGNORE_CASE
         )
+        private val DATATYPE_PATTERN = Regex("incorrect\\s+Datatype\\s+0x([0-9a-f]+)", RegexOption.IGNORE_CASE)
+        private val BACKEND_INIT_PATTERN = Regex(
+            "(?:Error from rpc for backend initialization|exits with \\d+,\\s*fail to initialize)",
+            RegexOption.IGNORE_CASE
+        )
+        private val SKELETON_FAILURE_PATTERN = Regex(
+            "(?:dynamic loading failed.*libQnnDspV66Skel\\.so|remote_handle64_open failed.*libQnnDspV66Skel\\.so)",
+            RegexOption.IGNORE_CASE
+        )
+        private val SKELETON_SUCCESS_PATTERN = Regex(
+            "remote_handle64_open: Successfully opened.*libQnnDspV66Skel\\.so",
+            RegexOption.IGNORE_CASE
+        )
+
+        internal fun commandFor(pid: Int): List<String> = listOf(
+            "/system/bin/logcat", "-v", "threadtime", "-T", "1", "--pid=$pid"
+        )
+
+        fun assess(lines: List<String>): QnnLogAssessment {
+            val datatypeCounts = linkedMapOf<String, Int>()
+            var backendFailures = 0
+            var skeletonFailures = 0
+            var skeletonSuccesses = 0
+            lines.forEach { line ->
+                DATATYPE_PATTERN.find(line)?.groupValues?.getOrNull(1)?.lowercase()?.let { code ->
+                    datatypeCounts[code] = (datatypeCounts[code] ?: 0) + 1
+                }
+                if (BACKEND_INIT_PATTERN.containsMatchIn(line)) backendFailures++
+                if (SKELETON_FAILURE_PATTERN.containsMatchIn(line)) skeletonFailures++
+                if (SKELETON_SUCCESS_PATTERN.containsMatchIn(line)) skeletonSuccesses++
+            }
+            return QnnLogAssessment(
+                datatypeCounts = datatypeCounts,
+                backendInitializationFailures = backendFailures,
+                skeletonLoadFailures = skeletonFailures,
+                skeletonLoadSuccesses = skeletonSuccesses,
+                delegationSummary = parseDelegationSummary(lines)
+            )
+        }
 
         fun parseDelegationSummary(lines: List<String>): QnnDelegationSummary? =
             lines.mapNotNull { line ->

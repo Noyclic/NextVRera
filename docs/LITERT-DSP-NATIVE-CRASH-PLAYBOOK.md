@@ -209,3 +209,24 @@ This inspection does not call the profiling functions, mutate options, or derefe
 - If profiler symbols are absent, do not report profiling as supported by this packaged build; investigate a compatible Qualcomm SDK/delegate package before continuing.
 
 Reference: [Qualcomm TFLite delegate profiler tutorial](https://docs.qualcomm.com/nav/home/tutorial_qtld_profiler.html).
+
+
+## 6. Findings from physical diagnostics ZIP #4 (2026-11-29)
+
+The fourth Redmi Note 13 4G report adds native log evidence that was not present in the earlier summary:
+
+- FastRPC preflight reports `libcdsprpc.so` loadable in the app class-loader namespace.
+- The V66 skeleton is present as ELF32 / Hexagon, and FastRPC logs show successful `remote_handle64_open` calls for `libQnnDspV66Skel.so`.
+- The same log stream also contains transient skeleton dynamic-load failures (`RX VA 0xFFF00000 outside ELF segment`) and QNN backend initialization failures, followed by a later successful skeleton open. Treat this as a failed attempt followed by recovery, not as proof that every initialization attempt failed or that the skeleton is fully compatible.
+- QNN emits repeated `Input/Output has incorrect Datatype 0x232` messages during graph preparation. The numeric value is retained as an opaque vendor diagnostic code here; it is **not** mapped to a TFLite tensor type without a matching QAIRT 2.34.0 header or source definition.
+- The report's two model log blocks contain overlapping/stale PID logcat history. The probe now starts logcat at the live tail for each model, writes model-specific blocks and summarizes datatype/backend/skeleton/partition observations independently.
+- A model invocation that returns while native QNN errors are present or delegated-node coverage is absent is reported as `INCOMPLETE`, not a clean pass. This does not itself verify DSP placement.
+
+### Follow-up evidence required
+
+1. Re-run both models with the new APK and export the ZIP.
+2. Compare each model's fresh `QNN_NATIVE_LOGCAT_<model>` block and its tensor snapshots.
+3. If `0x232` remains, inspect the pinned model's FlatBuffer tensor/operator metadata and the exact QAIRT 2.34.0 datatype definitions before attempting any graph conversion.
+4. Decode each profile with the matching `qtld-profile-viewer`. A 116-byte profile is not sufficient proof of useful per-op placement.
+5. Keep MediaPipe as the primary tracker until both models pass cleanly and real-frame end-to-end tracking is measured.
+

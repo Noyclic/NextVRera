@@ -98,7 +98,7 @@ class DspModelProbe(
             journal.info("qnn.skeletonDirectory", skeletonDirectory)
             journal.info("qnn.dspSkeleton", "${dspSkeleton.name} exists=${dspSkeleton.isFile} ${skeletonElf.asLine()}")
 
-            qnnLogCapture = QnnLogCapture()
+            qnnLogCapture = QnnLogCapture(file.name)
             journal.info("qnn.logcat.capture", qnnLogCapture.start())
 
             // Keep the Interpreter defaults used by the known-working DSP integration.
@@ -257,7 +257,7 @@ class DspModelProbe(
                     .onFailure { journal.failure("QNN_PROFILE_CLEAR_AFTER_READ", it) }
             }
 
-            storeQnnLogs(qnnLogCapture)
+            val logAssessment = storeQnnLogs(qnnLogCapture)
             qnnLogCapture = null
 
             machine.advance(
@@ -268,11 +268,14 @@ class DspModelProbe(
             val result = ProbeModelResult(
                 modelName = file.name,
                 mode = ProbeMode.STRICT_QNN_DSP,
-                verdict = ProbeVerdict.PASS,
+                verdict = if (logAssessment?.isCleanInvocation == true) ProbeVerdict.PASS else ProbeVerdict.INCOMPLETE,
                 input = inputInfo,
                 outputs = outputInfo,
                 latency = latency,
                 detail = "QNN DSP delegate was requested and model invocation returned. $profileStatus. " +
+                    "Native log assessment: ${logAssessment?.compact() ?: "UNAVAILABLE"}. " +
+                    (if (logAssessment?.isCleanInvocation == true) "No QNN datatype/backend/skeleton errors were observed and delegated-node coverage was captured. "
+                     else "The run is INCOMPLETE: native diagnostics contain errors, delegated-node coverage is missing, or fresh log capture was unavailable. ") +
                     "Per Op profiling overhead is included in this run's latency when enabled. " +
                     "Operator placement is not independently verified.",
                 backendEvidence = BackendEvidence.INVOCATION_COMPLETED
@@ -312,20 +315,30 @@ class DspModelProbe(
         journal.stage("PROBE_RESOURCES_CLOSED")
     }
 
-    private fun storeQnnLogs(capture: QnnLogCapture?) {
-        if (capture == null) return
+    private fun storeQnnLogs(capture: QnnLogCapture?): QnnLogAssessment? {
+        if (capture == null) return null
         val lines = runCatching { capture.stop() }
             .getOrElse { listOf("LOGCAT_STOP_ERROR: ${it.javaClass.simpleName}: ${it.message.orEmpty()}") }
-        journal.appendBlock("QNN_NATIVE_LOGCAT", lines.joinToString("\n"))
-        val summary = QnnLogCapture.parseDelegationSummary(lines)
+        val label = "QNN_NATIVE_LOGCAT_${QnnProfileArtifactStore.safeStem(capture.modelName)}"
+        journal.appendBlock(label, lines.joinToString("\n"))
+        val assessment = QnnLogCapture.assess(lines)
+        journal.info("qnn.logcat.model", capture.modelName)
+        journal.info("qnn.logcat.datatypeErrors", assessment.datatypeErrorCount.toString())
+        journal.info("qnn.logcat.datatypeCodes", assessment.datatypeCounts.entries.joinToString { "0x${it.key}=${it.value}" }.ifBlank { "NONE" })
+        journal.info("qnn.logcat.backendInitializationFailures", assessment.backendInitializationFailures.toString())
+        journal.info("qnn.logcat.skeletonLoadFailures", assessment.skeletonLoadFailures.toString())
+        journal.info("qnn.logcat.skeletonLoadSuccesses", assessment.skeletonLoadSuccesses.toString())
+        journal.info("qnn.logcat.assessment", assessment.compact())
+        val summary = assessment.delegationSummary
         if (summary != null) {
             journal.info(
                 "qnn.delegate.coverage",
                 "${summary.delegatedNodes}/${summary.totalNodes} nodes; partitions=${summary.partitions}"
             )
         } else {
-            journal.info("qnn.delegate.coverage", "node delegation summary not found in PID-scoped logcat")
+            journal.info("qnn.delegate.coverage", "node delegation summary not found in fresh PID-scoped logcat")
         }
+        return assessment
     }
 
     private fun org.tensorflow.lite.Tensor.toSnapshot(index: Int) =
