@@ -21,8 +21,11 @@ internal data class QnnLogAssessment(
 ) {
     val datatypeErrorCount: Int get() = datatypeCounts.values.sum()
     val hasDelegatedNodes: Boolean get() = (delegationSummary?.delegatedNodes ?: 0) > 0
+    val hasFullDelegation: Boolean get() = delegationSummary?.let {
+        it.totalNodes > 0 && it.delegatedNodes == it.totalNodes
+    } == true
     val isCleanInvocation: Boolean get() = datatypeErrorCount == 0 &&
-        backendInitializationFailures == 0 && skeletonLoadFailures == 0 && hasDelegatedNodes
+        backendInitializationFailures == 0 && skeletonLoadFailures == 0 && hasFullDelegation
 
     fun compact(): String = buildString {
         append("datatypeErrors=").append(datatypeErrorCount)

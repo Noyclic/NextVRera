@@ -17,8 +17,8 @@
 - Start each model's PID-scoped logcat capture at the live tail (`-T 1`) so prior model runs and buffered system messages are not re-attributed to the current model.
 - Store native logs under model-specific block names and record a compact assessment of QNN datatype warnings, backend initialization failures, DSP skeleton load failures/retries and delegated-node coverage.
 - Preserve unknown Qualcomm datatype values as raw hexadecimal identifiers; do not infer a TFLite/QNN tensor type from the log code alone.
-- Downgrade a strict invocation to INCOMPLETE when native datatype/backend/skeleton errors are observed, delegated-node coverage is absent, or fresh log capture is unavailable. A returned Interpreter invocation alone is not a clean DSP validation.
-- Keep operator placement NOT_VERIFIED until a captured profile is successfully decoded and independently reviewed; no changes to MediaPipe, EndXR or the main runtime.
+- Downgrade a strict invocation to INCOMPLETE when native datatype/backend/skeleton errors are observed, full delegated-node coverage is absent, or fresh log capture is unavailable. Partial TFLite delegate partitioning leaves un-delegated operators on CPU by default; disabling NNAPI/XNNPACK does not disable TFLite CPU kernels. A returned Interpreter invocation alone is not a clean DSP validation.
+- Require delegatedNodes == totalNodes before calling the diagnostic invocation clean; a partial QNN partition is not a DSP-only run. Keep operator placement NOT_VERIFIED until a captured profile is successfully decoded and independently reviewed; no changes to MediaPipe, EndXR or the main runtime.
 
 
 ## 2026-11-29

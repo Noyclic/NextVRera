@@ -290,8 +290,8 @@ class DspModelProbe(
                 latency = latency,
                 detail = "QNN DSP delegate was requested and model invocation returned. $profileStatus. " +
                     "Native log assessment: ${logAssessment?.compact() ?: "UNAVAILABLE"}. " +
-                    (if (logAssessment?.isCleanInvocation == true) "No QNN datatype/backend/skeleton errors were observed and delegated-node coverage was captured. "
-                     else "The run is INCOMPLETE: native diagnostics contain errors, delegated-node coverage is missing, or fresh log capture was unavailable. ") +
+                    (if (logAssessment?.isCleanInvocation == true) "No QNN datatype/backend/skeleton errors were observed and the full graph was delegated. "
+                     else "The run is INCOMPLETE: native diagnostics contain errors, full graph delegation was not proven, or fresh log capture was unavailable. ") +
                     "Per Op profiling overhead is included in this run's latency when enabled. " +
                     "Operator placement is not independently verified.",
                 backendEvidence = BackendEvidence.INVOCATION_COMPLETED

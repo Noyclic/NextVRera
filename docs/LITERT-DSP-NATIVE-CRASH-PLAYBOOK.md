@@ -257,3 +257,16 @@ Sources:
 - [Qualcomm MediaPipe-Hand-Detection model card](https://huggingface.co/qualcomm/MediaPipe-Hand-Detection) — lists TFLite float precision assets.
 - [ONNX Runtime QNN datatype conversion table](https://github.com/microsoft/onnxruntime/blob/5e289356eff2c1c66e83696a7b119f388230d5af/onnxruntime/python/tools/qnn/add_trans_cast.py) — maps `0x0232` to FLOAT32.
 
+
+
+## 8. CPU partitioning guard
+
+Disabling NNAPI and XNNPACK does **not** disable TensorFlow Lite's built-in CPU kernels. When a delegate accepts only part of a graph, TFLite can execute the remaining partitions on CPU. Therefore:
+- A QNN delegate constructor returning is not a DSP pass.
+- A model invocation returning is not a DSP pass.
+- A positive but partial `delegatedNodes/totalNodes` summary is not a DSP-only result.
+- The probe reports `PASS` only when there are no parsed QNN datatype/backend/skeleton errors and the captured summary shows `delegatedNodes == totalNodes`.
+- Missing coverage or partial coverage is `INCOMPLETE`; it is not silently described as DSP execution.
+
+This is still a conservative log-based gate, not a decoded per-op profile. Keep `operatorPlacement=NOT_VERIFIED` until the profile itself is decoded and confirms the graph placement.
+

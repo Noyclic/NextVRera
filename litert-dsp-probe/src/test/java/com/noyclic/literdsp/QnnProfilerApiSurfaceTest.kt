@@ -78,10 +78,17 @@ class QnnProfilerApiSurfaceTest {
 
     @Test
     fun requiresDelegatedNodeEvidenceAndNoNativeWarningsForCleanAssessment() {
-        val clean = QnnLogCapture.assess(
+        val partial = QnnLogCapture.assess(
             listOf("I tflite: delegate: 38 nodes delegated out of 42 nodes with 2 partitions")
         )
-        assertTrue(clean.hasDelegatedNodes)
+        assertTrue(partial.hasDelegatedNodes)
+        assertFalse(partial.hasFullDelegation)
+        assertFalse(partial.isCleanInvocation)
+
+        val clean = QnnLogCapture.assess(
+            listOf("I tflite: delegate: 42 nodes delegated out of 42 nodes with 2 partitions")
+        )
+        assertTrue(clean.hasFullDelegation)
         assertTrue(clean.isCleanInvocation)
         assertFalse(QnnLogCapture.assess(emptyList()).isCleanInvocation)
     }
