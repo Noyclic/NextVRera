@@ -88,6 +88,22 @@ Interpretation:
 
 ## 4. Native library inventory and ELF notes
 
+### 2026-11-29 packaging finding and correction
+
+The 2026-11-29 device report showed `FLAG_EXTRACT_NATIVE_LIBS` clear and zero files visible in the app's `nativeLibraryDir`. The strict runner nevertheless passed that directory to `QnnDelegate.Options.setSkelLibraryDir()`. This made the configured skeleton search directory unverified and potentially empty at runtime.
+
+The isolated probe now explicitly enables Android native-library extraction and performs a preflight before constructing the delegate:
+- `libQnnDsp.so` must be a readable AArch64 ELF in `nativeLibraryDir`;
+- `libQnnDspV66Skel.so` must be a readable Hexagon ELF in the same directory;
+- CI checks that both files are actually present in the arm64 APK.
+
+This addresses a concrete packaging/search-path gap. It does **not** prove that Android's FastRPC loader accepts the skeleton, that the OEM firmware permits unsigned DSP images, or that the native SIGSEGV is resolved. If preflight passes but the process still crashes, inspect FastRPC/QNN logcat for skeleton load, signature verification, RPC initialization and backend errors.
+
+Qualcomm's Android delegate integration example also configures the skeleton directory from `applicationInfo.nativeLibraryDir`; that path is only useful when the required payload is actually present and accessible. See [Google AI Edge Qualcomm delegate setup](https://developers.google.com/edge/litert/android/npu/qualcomm).
+
+A separate Qualcomm AI Hub report documents v66 Android devices where the DSP skeleton file was found under the app's `lib/arm64` directory but FastRPC still rejected it during dynamic loading/signature verification. This is a known class of OEM/runtime restriction and cannot be fixed by changing the Java path alone. See [qualcomm/ai-hub-apps issue #46](https://github.com/qualcomm/ai-hub-apps/issues/46).
+
+
 The probe records the app's `nativeLibraryDir`, matching native filenames, byte counts, and a small read-only ELF header summary.
 
 ELF machine IDs used by the inspector:
