@@ -8,34 +8,13 @@ import java.io.Closeable
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.ceil
-
-data class TensorSnapshot(
-    val index: Int,
-    val name: String,
-    val shape: List<Int>,
-    val type: String,
-    val bytes: Int
-)
-
-data class DspReport(
-    val model: String,
-    val input: TensorSnapshot,
-    val outputs: List<TensorSnapshot>,
-    val warmupMs: Double,
-    val medianMs: Double,
-    val p95Ms: Double,
-    val delegate: String = "QNN DSP requested",
-    val invocation: String = "PASS",
-    val operatorPlacement: String = "NOT_VERIFIED"
-)
 
 /**
- * Strict DSP-only probe. No CPU/GPU/NNAPI fallback is attempted.
+ * Strict QNN DSP execution path. It never falls back to CPU, GPU or NNAPI.
  *
- * The journal is updated before each native boundary because native fatal signals cannot be
- * caught by Kotlin. A returned PASS means the interpreter invocation completed, not that every
- * operator was proven to execute on the DSP.
+ * Stages are persisted immediately before every operation which crosses a JNI/native boundary.
+ * Native fatal signals (SIGSEGV/SIGABRT) cannot be caught here; Android process-exit metadata and
+ * the native trace are imported on the next launch.
  */
 class DspModelProbe(
     context: Context,
@@ -43,126 +22,138 @@ class DspModelProbe(
     private val journal: ProbeJournal
 ) : Closeable {
     private val appContext = context.applicationContext
+    private val machine = ProbeStageMachine(ProbeMode.STRICT_QNN_DSP) { journal.event(it) }
     private var interpreter: Interpreter? = null
     private var delegate: QnnDelegate? = null
     private var closed = false
 
-    fun run(iterations: Int = DEFAULT_ITERATIONS): DspReport {
+    fun run(iterations: Int = DiagnosticLimits.DEFAULT_ITERATIONS): ProbeModelResult {
         check(!closed) { "Probe is already closed." }
-        require(iterations in 1..MAX_ITERATIONS) { "Iterations must be in 1..$MAX_ITERATIONS." }
+        require(iterations in 1..DiagnosticLimits.MAX_ITERATIONS) {
+            "Iterations must be in 1..${DiagnosticLimits.MAX_ITERATIONS}."
+        }
 
-        var stage = "MODEL_PREFLIGHT"
+        var stage = ProbeStage.SESSION_STARTED
         try {
-            journal.stage(stage, "model=${file.name}")
+            machine.advance(ProbeStage.SESSION_STARTED, "mode=STRICT_QNN_DSP")
+            stage = ProbeStage.PREFLIGHT
+            machine.advance(stage, "model=${file.name}")
             check(file.isFile) { "Model file does not exist: ${file.name}" }
             val modelLength = file.length()
-            check(modelLength in 1..MAX_MODEL_BYTES) { "Invalid model size: $modelLength bytes." }
+            check(modelLength in 1..DiagnosticLimits.MAX_MODEL_BYTES) {
+                "Invalid model size: $modelLength bytes."
+            }
             journal.info("model.bytes", modelLength.toString())
 
-            stage = "MODEL_READ"
-            journal.stage(stage)
             val bytes = file.readBytes()
             check(bytes.size.toLong() == modelLength) { "Model changed while being read." }
+            machine.advance(ProbeStage.MODEL_VERIFIED, "size=$modelLength; SHA256 was verified by ModelStore")
+
+            stage = ProbeStage.ENVIRONMENT_CAPTURED
+            machine.advance(stage, "nativeLibraryDir=${appContext.applicationInfo.nativeLibraryDir}")
+            val descriptor = DeviceDescriptorFactory.from(
+                nativeLibraryDir = appContext.applicationInfo.nativeLibraryDir.orEmpty(),
+                dataDirectory = appContext.applicationInfo.dataDir.orEmpty()
+            )
+            val inventory = NativeLibraryInventory.capture(appContext)
+            journal.appendBlock("DEVICE_AND_NATIVE_LIBRARY_INVENTORY", ProbeResultFormatter.formatEnvironment(descriptor, inventory))
+
             val modelBuffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
             modelBuffer.put(bytes)
             modelBuffer.rewind()
 
-            stage = "QNN_NATIVE_DIRECTORY_PREFLIGHT"
+            stage = ProbeStage.QNN_OPTIONS_PREPARING
+            machine.advance(stage, "backend=DSP_BACKEND; NNAPI=false; XNNPACK=false; threads=1")
             val nativeDir = appContext.applicationInfo.nativeLibraryDir
-            journal.stage(stage, "path=$nativeDir")
-            journal.nativeDirectory(nativeDir)
-
-            stage = "QNN_DELEGATE_OPTIONS"
-            journal.stage(stage, "backend=DSP_BACKEND; NNAPI=false; XNNPACK=false")
             val qnnOptions = QnnDelegate.Options().apply {
                 setBackendType(QnnDelegate.Options.BackendType.DSP_BACKEND)
+                // This mirrors the current QNN delegate integration while the new ELF inventory
+                // records what is actually present in this directory. Do not infer skeleton
+                // compatibility from the path string alone.
                 setSkelLibraryDir(nativeDir)
             }
-
-            val options = Interpreter.Options().apply {
+            val interpreterOptions = Interpreter.Options().apply {
                 setUseNNAPI(false)
                 setUseXNNPACK(false)
                 setNumThreads(1)
             }
 
-            // This constructor may cross JNI and may terminate the process on a native fault.
-            // Persist the breadcrumb first; a Kotlin catch cannot intercept SIGABRT/SIGSEGV.
-            stage = "QNN_DELEGATE_CONSTRUCTOR"
-            journal.stage(stage, "about to construct QnnDelegate")
+            stage = ProbeStage.QNN_DELEGATE_CONSTRUCTING
+            machine.advance(stage, "about to call QnnDelegate(options); native SIGSEGV is process-fatal")
             val activeDelegate = QnnDelegate(qnnOptions)
             delegate = activeDelegate
-            journal.stage("QNN_DELEGATE_CREATED")
+            machine.advance(ProbeStage.QNN_DELEGATE_CREATED, "QnnDelegate constructor returned")
 
-            stage = "TFLITE_ADD_DELEGATE"
-            journal.stage(stage, "about to call Interpreter.Options.addDelegate")
-            options.addDelegate(activeDelegate)
-            journal.stage("TFLITE_DELEGATE_ADDED")
+            stage = ProbeStage.DELEGATE_REGISTERING
+            machine.advance(stage, "about to add QNN delegate to Interpreter.Options")
+            interpreterOptions.addDelegate(activeDelegate)
+            machine.advance(ProbeStage.DELEGATE_REGISTERED)
 
-            // Keep this boundary separate: delegate registration and interpreter graph
-            // construction execute different native code paths and need distinct breadcrumbs.
-            stage = "INTERPRETER_CONSTRUCTOR"
-            journal.stage(stage, "about to construct Interpreter and apply delegate to model graph")
-            val active = Interpreter(modelBuffer, options)
+            stage = ProbeStage.INTERPRETER_CONSTRUCTING
+            machine.advance(stage, "about to construct Interpreter and prepare delegated graph")
+            val active = Interpreter(modelBuffer, interpreterOptions)
             interpreter = active
-            journal.stage("INTERPRETER_CREATED")
+            machine.advance(ProbeStage.INTERPRETER_CREATED, "Interpreter constructor returned")
 
-            stage = "TENSOR_VALIDATION"
-            journal.stage(stage)
+            stage = ProbeStage.TENSOR_VALIDATION
+            machine.advance(stage)
             check(active.inputTensorCount == 1) {
                 "Expected exactly one input tensor, got ${active.inputTensorCount}."
             }
             check(active.outputTensorCount > 0) { "Model exposes no output tensors." }
-            val inputTensor = active.getInputTensor(0)
-            val inputInfo = inputTensor.snapshot(0)
+            val inputInfo = active.getInputTensor(0).toSnapshot(0)
             val outputInfo = (0 until active.outputTensorCount)
-                .map { active.getOutputTensor(it).snapshot(it) }
-
+                .map { active.getOutputTensor(it).toSnapshot(it) }
             check(inputInfo.bytes > 0) { "Input tensor has no storage." }
             check(outputInfo.all { it.bytes > 0 }) { "At least one output tensor has no storage." }
-            journal.info("input.tensor", "${inputInfo.name} ${inputInfo.shape} ${inputInfo.type} ${inputInfo.bytes}B")
-            outputInfo.forEach {
-                journal.info("output.tensor.${it.index}", "${it.name} ${it.shape} ${it.type} ${it.bytes}B")
-            }
+            journal.info("input.tensor", inputInfo.compact())
+            outputInfo.forEach { journal.info("output.tensor.${it.index}", it.compact()) }
 
+            stage = ProbeStage.INPUT_PREPARATION
+            machine.advance(stage, "zero-filled input; no camera or detection-quality claim")
             val input = ByteBuffer.allocateDirect(inputInfo.bytes).order(ByteOrder.nativeOrder())
-            val outputBuffers = LinkedHashMap<Int, ByteBuffer>()
-            val outputs = LinkedHashMap<Int, Any>()
-            outputInfo.forEach { info ->
-                val buffer = ByteBuffer.allocateDirect(info.bytes).order(ByteOrder.nativeOrder())
-                outputBuffers[info.index] = buffer
-                outputs[info.index] = buffer
-            }
+            val outputBuffers = outputInfo.associate { it.index to ByteBuffer.allocateDirect(it.bytes).order(ByteOrder.nativeOrder()) }
+            val outputs = outputBuffers.mapValues { it.value as Any }.toMutableMap()
 
-            fun invoke(label: String): Long {
+            stage = ProbeStage.WARMUP
+            machine.advance(stage, "single warm-up invocation")
+            input.clear()
+            outputBuffers.values.forEach { it.clear() }
+            var started = SystemClock.elapsedRealtimeNanos()
+            active.runForMultipleInputsOutputs(arrayOf(input), outputs)
+            val warmupMs = (SystemClock.elapsedRealtimeNanos() - started)
+                .coerceAtLeast(1L) / NANOS_PER_MS
+
+            stage = ProbeStage.MEASUREMENT
+            machine.advance(stage, "iterations=$iterations")
+            val samples = LongArray(iterations) {
                 input.clear()
                 outputBuffers.values.forEach { it.clear() }
-                journal.stage(label)
-                val started = SystemClock.elapsedRealtimeNanos()
+                started = SystemClock.elapsedRealtimeNanos()
                 active.runForMultipleInputsOutputs(arrayOf(input), outputs)
-                return (SystemClock.elapsedRealtimeNanos() - started).coerceAtLeast(1L)
+                (SystemClock.elapsedRealtimeNanos() - started).coerceAtLeast(1L)
             }
+            LatencySampleValidator.validate(samples, iterations, DiagnosticLimits.MAX_ITERATIONS)
+            val latency = LatencyStatistics.fromNanos(samples)
+            machine.advance(ProbeStage.MODEL_COMPLETE, "invocation returned; operator placement remains NOT_VERIFIED")
 
-            stage = "WARMUP_INVOKE"
-            val warmupMs = invoke(stage).toDouble() / NANOS_PER_MS
-
-            stage = "MEASURED_INVOKES"
-            journal.stage(stage, "iterations=$iterations")
-            val samples = LongArray(iterations) { invoke("MODEL_INVOKE_${it + 1}_OF_$iterations") }.sorted()
-            val report = DspReport(
-                model = file.name,
+            val result = ProbeModelResult(
+                modelName = file.name,
+                mode = ProbeMode.STRICT_QNN_DSP,
+                verdict = ProbeVerdict.PASS,
                 input = inputInfo,
                 outputs = outputInfo,
-                warmupMs = warmupMs,
-                medianMs = percentile(samples, 0.50),
-                p95Ms = percentile(samples, 0.95)
+                latency = latency,
+                detail = "QNN DSP delegate was requested and model invocation returned. Operator placement is not independently verified.",
+                backendEvidence = BackendEvidence.INVOCATION_COMPLETED
             )
-            journal.stage("MODEL_COMPLETE", "model=${file.name}; invocation=PASS; placement=NOT_VERIFIED")
-            return report
+            journal.appendBlock("STRICT_QNN_DSP_RESULT", ProbeResultFormatter.format(result, warmupMs))
+            return result
         } catch (error: Throwable) {
-            journal.failure(stage, error)
-            close()
+            machine.fail("stage=${stage.name}; ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
+            journal.failure(stage.name, error)
             throw IllegalStateException(
-                "QNN DSP failed at $stage for ${file.name}: ${error.javaClass.simpleName}: ${error.message}",
+                "QNN DSP failed at ${stage.name} for ${file.name}: ${error.javaClass.simpleName}: ${error.message}",
                 error
             )
         }
@@ -171,34 +162,35 @@ class DspModelProbe(
     override fun close() {
         if (closed) return
         closed = true
-        // Interpreter owns the native execution plan; close it before releasing the delegate.
+        val current = machine.current()
+        if (current == ProbeStage.MODEL_COMPLETE) {
+            runCatching { machine.advance(ProbeStage.CLOSING, "release Interpreter and delegate") }
+        }
         runCatching { interpreter?.close() }
             .onFailure { journal.failure("INTERPRETER_CLOSE", it) }
         interpreter = null
+
         runCatching {
-            val current = delegate
-            if (current != null) {
-                val closeMethod = current.javaClass.methods.firstOrNull {
+            val currentDelegate = delegate
+            if (currentDelegate != null) {
+                val closeMethod = currentDelegate.javaClass.methods.firstOrNull {
                     it.name == "close" && it.parameterCount == 0
                 }
-                closeMethod?.invoke(current)
+                closeMethod?.invoke(currentDelegate)
             }
         }.onFailure { journal.failure("DELEGATE_CLOSE", it) }
         delegate = null
+
+        if (current == ProbeStage.MODEL_COMPLETE) {
+            runCatching { machine.advance(ProbeStage.CLOSED, "native resources released") }
+        }
+        journal.stage("PROBE_RESOURCES_CLOSED")
     }
 
-    private fun org.tensorflow.lite.Tensor.snapshot(index: Int) =
+    private fun org.tensorflow.lite.Tensor.toSnapshot(index: Int) =
         TensorSnapshot(index, name(), shape().toList(), dataType().name, numBytes())
 
-    private fun percentile(sorted: List<Long>, fraction: Double): Double {
-        val index = (ceil(fraction * sorted.size).toInt() - 1).coerceIn(0, sorted.lastIndex)
-        return sorted[index].toDouble() / NANOS_PER_MS
-    }
-
     companion object {
-        private const val DEFAULT_ITERATIONS = 20
-        private const val MAX_ITERATIONS = 100
-        private const val MAX_MODEL_BYTES = 64L * 1024L * 1024L
         private const val NANOS_PER_MS = 1_000_000.0
     }
 }

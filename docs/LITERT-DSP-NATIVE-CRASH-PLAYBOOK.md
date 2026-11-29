@@ -1,0 +1,171 @@
+# NextVRera — Qualcomm LiteRT DSP native-crash playbook
+
+Status: diagnostic procedure for the isolated `:litert-dsp-probe` module. This document does not claim that the current crash root cause has been identified.
+
+## 1. Current confirmed device failure
+
+The Redmi Note 13 4G test of package `com.noyclic.literdsp` produced a native process crash:
+
+- Signal: `SIGSEGV` (signal 11), null pointer dereference.
+- Android exit classification: `REASON_CRASH_NATIVE` / reason 5, status 11.
+- Crashing thread: `NextVRera-QNN-D`.
+- Stack frames included `libQnnDsp.so`, `libQnnTFLiteDelegate.so`, `libtensorflowlite_jni.so`, and `NativeInterpreterWrapper_createInterpreter`.
+- Last durable app breadcrumb: the Interpreter constructor was about to apply the delegate and prepare the model graph.
+
+The evidence localizes the failure to the native QNN DSP / TFLite delegate path while the interpreter is being constructed. It does not identify which internal QNN component dereferenced the null pointer.
+
+## 2. Facts versus hypotheses
+
+### Confirmed
+
+- The crash is native, not a Kotlin exception.
+- The process died while the strict QNN DSP test was building the TFLite Interpreter/delegated graph.
+- A Kotlin `try/catch` cannot recover from SIGSEGV or SIGABRT after the process is terminated.
+- A requested QNN delegate or a loaded QNN library is not proof that all model operators ran on the DSP.
+- The current strict probe must not silently switch to CPU, GPU or NNAPI.
+
+### Not verified
+
+- Whether the model graph itself is valid for this exact Interpreter/delegate combination.
+- Whether QNN runtime and delegate are fully compatible with the selected TFLite build.
+- Whether all required DSP skeleton images are packaged, discoverable and compatible.
+- Whether the backend fails during QNN context/device setup, graph partitioning, compilation or another native stage.
+- Whether any operator is placed on DSP. Until direct evidence exists, keep `operatorPlacement=NOT_VERIFIED`.
+
+### Competing hypotheses (not diagnoses)
+
+| Hypothesis | What would support it | What would weaken it |
+| --- | --- | --- |
+| TFLite model/parser problem | The no-delegate reference Interpreter also fails while loading the same pinned model | Reference construction and CPU-control invocation pass repeatedly |
+| QNN delegate constructor problem | The crash moves to `QNN_DELEGATE_CONSTRUCTING` | Delegate construction returns repeatedly |
+| Delegate registration problem | Crash occurs during `DELEGATE_REGISTERING` / `addDelegate` | Registration returns and crash is later |
+| QNN graph preparation problem | Reference passes; QNN crashes at `INTERPRETER_CONSTRUCTING` | A later, reproducible stage is the first failing boundary |
+| DSP skeleton discovery / ABI issue | Inventory or backend logs show wrong/missing skeleton class, machine, path or loader error | Runtime confirms the correct image was found and loaded |
+| Version/API incompatibility | Exact AAR/runtime/TFLite manifests or vendor logs show an unsupported combination | Vendor-supported versions and matching ABI are independently confirmed |
+
+## 3. Test sequence
+
+Run these as separate explicit actions. The reference test is never an automatic fallback.
+
+### A. Verify model integrity
+
+1. Install the isolated probe APK.
+2. Tap **Download models**.
+3. Confirm both exact byte counts and SHA-256 values.
+4. Do not copy model files from other branches or replace pinned artifacts during a diagnostic comparison.
+
+Pinned detector:
+- Name: `HandDetector.tflite`
+- Size: 7,072,880 bytes
+- SHA-256: `7fed965f73757224de6c7f9251781b924f242e753b1246c708525b015c6dc371`
+
+Pinned landmark:
+- Name: `HandLandmarkDetector.tflite`
+- Size: 8,070,980 bytes
+- SHA-256: `628856ec43b60e828c86d9ffac562f076484d1763242060e4cf16be08d36fb29`
+
+Source revision: `5699e8b7740034d58235fe95ae61a1606ea448e2`.
+
+### B. Run the separate reference control
+
+1. Tap **CPU reference control · no delegate**.
+2. The reference runner constructs a TensorFlow Lite Interpreter without QNN, NNAPI or XNNPACK.
+3. It feeds zero-filled input tensors and records tensor metadata and invocation timings.
+4. This action answers only whether the pinned model can be parsed and invoked through the no-delegate control path in this build.
+5. It is not a detection-quality test and it is not evidence of DSP compatibility.
+
+Interpretation:
+- If the no-delegate control fails before invocation, investigate model integrity, TFLite parser/API use, tensor contracts and memory.
+- If the no-delegate control succeeds but strict QNN fails, focus on QNN initialization/delegate/graph preparation. This narrows the search; it does not prove which QNN internal layer is faulty.
+
+### C. Run strict QNN DSP independently
+
+1. Tap **Run strict QNN DSP test**.
+2. Confirm `backend=QNN DSP_BACKEND`, `NNAPI=false`, `XNNPACK=false`.
+3. Check the last durable stage in the report after any crash.
+4. Never interpret a CPU reference result as a strict DSP pass.
+5. Never infer placement from a successful delegate constructor alone.
+
+## 4. Native library inventory and ELF notes
+
+The probe records the app's `nativeLibraryDir`, matching native filenames, byte counts, and a small read-only ELF header summary.
+
+ELF machine IDs used by the inspector:
+- 40: ARM
+- 183: AArch64
+- 164: Hexagon
+- 3: x86
+- 62: x86_64
+
+ELF32/Hexagon is a file-format clue, not proof that a particular skeleton matches the installed QNN runtime or device DSP. ARM64 host libraries and Hexagon DSP skeleton images are different payload classes and must not be put into the same ABI bucket blindly.
+
+Important cautions:
+- Do not package a Hexagon ELF32 skeleton as an ARM JNI library.
+- Do not assume the app's ARM `nativeLibraryDir` is the correct DSP skeleton directory.
+- Do not set or change a skeleton path based only on a plausible folder name.
+- Verify the exact QNN runtime version, supported device/DSP target, skeleton filename, loader search path and vendor documentation before changing packaging.
+- The current inventory inspects only the directory and filenames visible to the app. It does not scan all system partitions, does not load a skeleton, and does not prove QNN runtime discovery.
+
+## 5. Android previous-process-exit recovery
+
+On the next app launch, the probe queries `ActivityManager.getHistoricalProcessExitReasons` for its own package and imports new records into the private journal.
+
+A native-exit record may include:
+- process name and timestamp,
+- Android reason code and signal status,
+- PSS/RSS when available,
+- system-provided description,
+- path to a raw native tombstone protobuf when Android supplies one.
+
+Beginning with Android 12 (API 31), `ApplicationExitInfo.getTraceInputStream()` can return a tombstone trace for a native crash. This is system-managed data and may be absent or overwritten by the circular trace buffer. The APK preserves the available bytes as a raw `.pb` file; it does not claim to decode the protobuf into a readable stack.
+
+Reference: [Android ApplicationExitInfo API](https://developer.android.com/reference/android/app/ApplicationExitInfo).
+
+## 6. Diagnostic ZIP content and privacy
+
+The user-triggered ZIP export may include:
+- last diagnostic journal,
+- device/ABI/environment summary,
+- app-visible native library inventory,
+- up to 12 bounded raw native tombstone protobufs,
+- an export manifest.
+
+Review the bundle before sharing. It can contain device model/build fingerprints, package paths, timing, native library filenames, and raw native crash data. Do not upload logs automatically or share them publicly without reviewing their contents.
+
+## 7. Expected stage interpretation
+
+| Last recorded stage | What was about to happen |
+| --- | --- |
+| `MODEL_PREFLIGHT` / `MODEL_VERIFIED` | File validation and verified model preparation |
+| `QNN_OPTIONS_PREPARING` | Build QNN delegate options |
+| `QNN_DELEGATE_CONSTRUCTING` | Construct QNN delegate through its native boundary |
+| `DELEGATE_REGISTERING` | Attach delegate to TFLite Interpreter options |
+| `INTERPRETER_CONSTRUCTING` | Construct Interpreter and prepare delegated graph |
+| `INTERPRETER_CREATED` | Interpreter returned; inspect tensor metadata |
+| `WARMUP` | First zero-input invocation |
+| `MEASUREMENT` | Repeated zero-input invocation samples |
+| `MODEL_COMPLETE` | Invocation completed; placement is still not verified |
+
+If the process died between a breadcrumb and its following completion event, treat that interval as the failing boundary, not as proof of the exact native function.
+
+## 8. Acceptance criteria for this diagnostic phase
+
+- The reference control and strict QNN path are visibly separate.
+- A failure in one path does not launch the other.
+- All model files are verified against pinned sizes and hashes.
+- Every native boundary has a synchronously flushed stage breadcrumb.
+- Previous process-exit metadata is imported on next launch when the OS exposes it.
+- A native tombstone is stored raw and exported only after an explicit user action.
+- Native library architecture inventory is informative but conservative.
+- Latency is reported with sample count, min, median, p90, p95, max, mean and standard deviation.
+- Strict DSP still reports `NOT_VERIFIED` for operator placement unless direct evidence is introduced.
+- MediaPipe, the primary app, EndXR and camera policy remain untouched.
+
+## 9. Next engineering work after CI
+
+1. Run JVM tests for the stage machine, latency summaries, ELF parser and model pin contract.
+2. Build the isolated APK with the Android CI workflow.
+3. Install on the Redmi Note 13 and run the reference control once for each model.
+4. Run strict QNN once, capture a fresh ZIP, and compare the last stage and Android exit record.
+5. Only then change QNN packaging, skeleton selection or dependency versions based on new evidence.
+6. Keep the main branch unchanged until review, CI and physical-device evidence are complete.

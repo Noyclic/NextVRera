@@ -2,6 +2,16 @@
 
 ## 2026-11-29
 
+### LiteRT / Qualcomm DSP native crash investigation
+- Add an explicit no-delegate TensorFlow Lite reference control as a separate user-selected diagnostic action; it never runs automatically after a strict DSP failure and is never reported as a DSP pass.
+- Import the previous process exit history through Android `ApplicationExitInfo` on app startup; preserve native crash reason, signal status, process name, timestamp, PSS/RSS and the system description when available.
+- On Android 12+ save an available native crash tombstone stream as a raw bounded protobuf file; do not claim to decode it or rely on it always being available.
+- Add a bounded ZIP export containing current and archived reports, environment/native-library inventory and available raw tombstones.
+- Add ELF header inspection for class, byte order and machine identifiers to distinguish ARM host libraries from Hexagon DSP payloads without asserting QNN compatibility from headers alone.
+- Add a monotonic stage machine with separate strict-QNN and no-delegate reference paths; reject cross-mode stage transitions.
+- Expand latency output to min/median/p90/p95/max/mean/standard deviation and add JVM tests for timing, stage transitions, ELF headers and pinned model metadata.
+- Preserve strict DSP-only behavior, disable NNAPI/XNNPACK, leave operator placement `NOT_VERIFIED`, and keep MediaPipe, the primary app, EndXR and camera handling unchanged.
+
 ### LiteRT / Qualcomm DSP diagnostic hardening
 - Move QNN delegate construction inside the guarded execution path and persist stage breadcrumbs before native QNN/TFLite boundaries; native SIGABRT/SIGSEGV remain process-fatal and are not misreported as catchable exceptions.
 - Add an app-private, synchronously flushed diagnostic journal with device ABI/SDK metadata, native-library directory inventory, full Java stack traces, and a copyable report that survives Activity recreation/process restart.
@@ -58,7 +68,6 @@
 - Surfaced the current tracking health verdict in the live Sandbox status without enabling the front camera or changing the user camera switch.
 - Kept local Sandbox and persistent EndXR service diagnostics on one stable key/value contract for easier Redmi device debugging.
 
-
 ## 2026-11-21
 
 ### NextVRera tracking / EndXR
@@ -66,17 +75,12 @@
 - Kept the diagnostic contract monotonic and evidence-based: it reports accepted frames, gaps, stale transitions, recoveries and clear timestamps without fabricating poses.
 - Added regression coverage for grace, stale and reacquisition verdicts so Sandbox/EndXR reports can consume one stable health contract.
 
-
 ## 2026-11-19
 
 ### NextVRera tracking / EndXR
-- Added a monotonic tracking-health state machine for accepted frames, short inference gaps,
-  stale input and recovery.
+- Added a monotonic tracking-health state machine for accepted frames, short inference gaps, stale input and recovery.
 - Connected freshness checks to the persistent camera service watchdog.
-- Stale hand/controller input is cleared once after the 450 ms freshness window; the service
-  checks this state every 100 ms without treating an empty hand observation as lost tracking.
+- Stale hand/controller input is cleared once after the 450 ms freshness window; the service checks this state every 100 ms without treating an empty hand observation as lost tracking.
 - Exposed health state, accepted-frame count, gaps, stale transitions and recoveries in diagnostics.
-- Made input clearing deterministic in JVM tests while retaining Android elapsed-realtime timestamps
-  on device.
-- Kept camera selection policy unchanged: the front camera remains opt-in and is never enabled
-  automatically.
+- Made input clearing deterministic in JVM tests while retaining Android elapsed-realtime timestamps on device.
+- Kept camera selection policy unchanged: the front camera remains opt-in and is never enabled automatically.

@@ -82,6 +82,9 @@ jobs:
       - name: Run external client probe JVM unit tests
         run: gradle --no-daemon :runtime-client-probe:testDebugUnitTest
 
+      - name: Run isolated Qualcomm LiteRT DSP probe JVM unit tests
+        run: gradle --no-daemon :litert-dsp-probe:testDebugUnitTest
+
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
 
@@ -153,6 +156,8 @@ jobs:
             app/build/test-results/testDebugUnitTest/**
             runtime-client-probe/build/reports/tests/testDebugUnitTest/**
             runtime-client-probe/build/test-results/testDebugUnitTest/**
+            litert-dsp-probe/build/reports/tests/testDebugUnitTest/**
+            litert-dsp-probe/build/test-results/testDebugUnitTest/**
             runtime-client-probe/build/reports/androidTests/connected/**
             runtime-client-probe/build/outputs/androidTest-results/connected/**
           if-no-files-found: warn
