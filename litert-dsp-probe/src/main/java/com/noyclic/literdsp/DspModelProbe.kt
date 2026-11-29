@@ -64,6 +64,21 @@ class DspModelProbe(
             modelBuffer.put(bytes)
             modelBuffer.rewind()
 
+            stage = ProbeStage.MODEL_TENSOR_PREFLIGHT
+            machine.advance(stage, "inspect model input/output types with a temporary no-delegate Interpreter; no inference is run")
+            val tensorCompatibility = inspectModelTensorCompatibility(modelBuffer)
+            journal.appendBlock("MODEL_TENSOR_COMPATIBILITY", tensorCompatibility.summary())
+            machine.advance(
+                ProbeStage.MODEL_TENSOR_PREFLIGHT_COMPLETE,
+                tensorCompatibility.summary()
+            )
+            check(tensorCompatibility.isCompatible) {
+                "This model is not compatible with QNN DSP_BACKEND's quantized UINT8 I/O contract. " +
+                    tensorCompatibility.summary() +
+                    ". The pinned Qualcomm hand models are FLOAT32; use a fully UINT8-quantized model. " +
+                    "No QNN delegate was created and no CPU inference fallback was run."
+            }
+
             stage = ProbeStage.QNN_OPTIONS_PREPARING
             machine.advance(stage, "backend=DSP_BACKEND; NNAPI=false; XNNPACK=false; threads=runtime-default; profiling=per-op-if-exported")
             // Probe FastRPC visibility before constructing QNN. Android 12+ requires
@@ -313,6 +328,26 @@ class DspModelProbe(
             runCatching { machine.advance(ProbeStage.CLOSED, "native resources released") }
         }
         journal.stage("PROBE_RESOURCES_CLOSED")
+    }
+
+    private fun inspectModelTensorCompatibility(modelBuffer: ByteBuffer): QnnDspTensorCompatibility {
+        val options = Interpreter.Options().apply {
+            setUseNNAPI(false)
+            setUseXNNPACK(false)
+            setNumThreads(1)
+        }
+        val metadataInterpreter = Interpreter(modelBuffer.duplicate().apply { rewind() }, options)
+        return try {
+            check(metadataInterpreter.inputTensorCount > 0) { "Model exposes no input tensors." }
+            check(metadataInterpreter.outputTensorCount > 0) { "Model exposes no output tensors." }
+            val inputs = (0 until metadataInterpreter.inputTensorCount)
+                .map { metadataInterpreter.getInputTensor(it).toSnapshot(it) }
+            val outputs = (0 until metadataInterpreter.outputTensorCount)
+                .map { metadataInterpreter.getOutputTensor(it).toSnapshot(it) }
+            QnnDspTensorCompatibility(inputs, outputs)
+        } finally {
+            metadataInterpreter.close()
+        }
     }
 
     private fun storeQnnLogs(capture: QnnLogCapture?): QnnLogAssessment? {

@@ -87,6 +87,31 @@ class QnnProfilerApiSurfaceTest {
     }
 
     @Test
+    fun mapsQnnDatatype232ToFloat32() {
+        assertEquals("FLOAT32", QnnDataTypeNames.fromHex("232"))
+        assertEquals("FLOAT32", QnnDataTypeNames.fromHex("0232".removePrefix("0")))
+        assertNull(QnnDataTypeNames.fromHex("ffff"))
+    }
+
+    @Test
+    fun qnnDspModelContractRejectsFloatModelsAndAcceptsUint8Io() {
+        fun tensor(index: Int, name: String, type: String) =
+            TensorSnapshot(index, name, listOf(1, 256, 256, 3), type, 1)
+        val floatContract = QnnDspTensorCompatibility(
+            inputs = listOf(tensor(0, "image", "FLOAT32")),
+            outputs = listOf(tensor(0, "scores", "FLOAT32"))
+        )
+        assertFalse(floatContract.isCompatible)
+        assertEquals(2, floatContract.unsupportedTensors.size)
+        val uint8Contract = QnnDspTensorCompatibility(
+            inputs = listOf(tensor(0, "image", "UINT8")),
+            outputs = listOf(tensor(0, "scores", "UINT8"))
+        )
+        assertTrue(uint8Contract.isCompatible)
+        assertTrue(uint8Contract.unsupportedTensors.isEmpty())
+    }
+
+    @Test
     fun profileArtifactStoreSanitizesNamesAndBoundsBuffers() {
         val stem = QnnProfileArtifactStore.safeStem("../Hand Detector.tflite")
         assertFalse(stem.contains('/'))

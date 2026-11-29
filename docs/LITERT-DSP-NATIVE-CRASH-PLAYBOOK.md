@@ -230,3 +230,30 @@ The fourth Redmi Note 13 4G report adds native log evidence that was not present
 4. Decode each profile with the matching `qtld-profile-viewer`. A 116-byte profile is not sufficient proof of useful per-op placement.
 5. Keep MediaPipe as the primary tracker until both models pass cleanly and real-frame end-to-end tracking is measured.
 
+
+
+## 7. Root cause evidence: FLOAT32 model tensors versus DSP UINT8 contract
+
+The ZIP #4 report's detector tensor snapshots show:
+
+- Input `image`: `FLOAT32`, shape `1x256x256x3`.
+- Output `box_coords`: `FLOAT32`, shape `1x2944x18`.
+- Output `box_scores`: `FLOAT32`, shape `1x2944x1`.
+
+The QNN log's `0x0232` code maps to `FLOAT32` in the QNN datatype encoding. This is consistent with the repeated `incorrect Datatype 0x232` messages. Qualcomm's current acceleration-support page states that the QNN DSP backend supports quantized UINT8; its HTP documentation separately describes FLOAT32 models running with FLOAT16 math on selected SoCs. The pinned Qualcomm MediaPipe hand model repository describes the TFLite asset as the `float` precision export.
+
+Therefore, the strongest current explanation is a model/backend precision mismatch, not a missing FastRPC library:
+- FastRPC is loadable.
+- The V66 skeleton can be opened by FastRPC, though one failed load attempt is also logged.
+- The detector model exposes FLOAT32 input/output tensors.
+- The DSP backend expects quantized UINT8 tensors.
+
+The probe now performs a no-delegate metadata-only TFLite construction before QNN initialization. It refuses to pass known non-UINT8 I/O contracts into the DSP delegate and reports the exact tensor types. This does not inspect every internal tensor; even a UINT8 I/O model must still be checked for full-graph compatibility and actual delegated-node coverage.
+
+**Next engineering step:** obtain or produce genuinely UINT8-quantized detector and landmark models, including representative calibration data and accuracy validation. Do not simply cast FLOAT32 buffers to UINT8; that would corrupt model semantics. MediaPipe remains untouched until the quantized pair passes model-quality and on-device DSP tests.
+
+Sources:
+- [Qualcomm AI Runtime acceleration support](https://docs.qualcomm.com/nav/home/support.html?product=924033590759186372) — DSP backend supports quantized UINT8.
+- [Qualcomm MediaPipe-Hand-Detection model card](https://huggingface.co/qualcomm/MediaPipe-Hand-Detection) — lists TFLite float precision assets.
+- [ONNX Runtime QNN datatype conversion table](https://github.com/microsoft/onnxruntime/blob/5e289356eff2c1c66e83696a7b119f388230d5af/onnxruntime/python/tools/qnn/add_trans_cast.py) — maps `0x0232` to FLOAT32.
+

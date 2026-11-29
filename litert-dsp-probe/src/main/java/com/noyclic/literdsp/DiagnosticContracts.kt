@@ -35,6 +35,8 @@ enum class ProbeStage(val displayName: String) {
     PREFLIGHT("Model preflight"),
     MODEL_VERIFIED("Model verified"),
     ENVIRONMENT_CAPTURED("Environment captured"),
+    MODEL_TENSOR_PREFLIGHT("Model tensor compatibility preflight"),
+    MODEL_TENSOR_PREFLIGHT_COMPLETE("Model tensor compatibility captured"),
     REFERENCE_INTERPRETER_CONSTRUCTING("Reference Interpreter construction"),
     REFERENCE_INTERPRETER_CREATED("Reference Interpreter created"),
     QNN_OPTIONS_PREPARING("QNN options preparation"),
@@ -132,6 +134,39 @@ data class TensorSnapshot(
     val bytes: Int
 ) {
     fun compact(): String = "#$index $name shape=${shape.joinToString("x")} type=$type bytes=$bytes"
+}
+
+data class QnnDspTensorCompatibility(
+    val inputs: List<TensorSnapshot>,
+    val outputs: List<TensorSnapshot>
+) {
+    val unsupportedTensors: List<TensorSnapshot>
+        get() = (inputs + outputs).filterNot { it.type.equals("UINT8", ignoreCase = true) }
+
+    val isCompatible: Boolean
+        get() = inputs.size == 1 && outputs.isNotEmpty() && unsupportedTensors.isEmpty()
+
+    fun summary(): String = buildString {
+        append("inputs=").append(inputs.joinToString { it.compact() }.ifBlank { "NONE" })
+        append("; outputs=").append(outputs.joinToString { it.compact() }.ifBlank { "NONE" })
+        append("; QNN_DSP_UINT8_IO=").append(isCompatible)
+        if (unsupportedTensors.isNotEmpty()) {
+            append("; unsupportedIO=").append(unsupportedTensors.joinToString { it.compact() })
+        }
+    }
+}
+
+object QnnDataTypeNames {
+    /** Numeric values follow the QNN_DataType_t encoding used by Qualcomm QAIRT. */
+    fun fromHex(code: String): String? = when (code.lowercase()) {
+        "232" -> "FLOAT32"
+        "216" -> "FLOAT16"
+        "108" -> "UINT8"
+        "008" -> "INT8"
+        "116" -> "UINT16"
+        "016" -> "INT16"
+        else -> null
+    }
 }
 
 data class ProbeModelResult(

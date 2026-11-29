@@ -2,6 +2,17 @@
 
 ## 2026-11-29
 
+### QNN DSP FLOAT32 compatibility gate
+- Map QNN datatype code `0x0232` to `FLOAT32` using the QNN datatype encoding cross-checked against ONNX Runtime's QNN datatype conversion table.
+- Add a no-delegate, metadata-only TFLite interpreter preflight before any QNN initialization; it records input/output tensor contracts but never invokes the model or performs CPU fallback inference.
+- Require the QNN DSP probe model's input/output tensors to be UINT8 and stop early with a clear conversion requirement for FLOAT32 models.
+- Add explicit stage-machine transitions and tests for tensor compatibility, datatype decoding and strict preflight ordering.
+- Qualcomm's current QNN acceleration support documentation states the DSP backend supports quantized UINT8, while FLOAT32 models target other backends/precision paths. The current pinned MediaPipe hand assets are the FLOAT TFLite export.
+- Keep this a diagnostic guard, not a claim that a quantized model is already available or that DSP operator placement is verified.
+
+
+## 2026-11-29
+
 ### QNN DSP diagnostics from Redmi device report #4
 - Start each model's PID-scoped logcat capture at the live tail (`-T 1`) so prior model runs and buffered system messages are not re-attributed to the current model.
 - Store native logs under model-specific block names and record a compact assessment of QNN datatype warnings, backend initialization failures, DSP skeleton load failures/retries and delegated-node coverage.

@@ -71,8 +71,10 @@ class ProbeStageMachine(
                 ProbeStage.ENVIRONMENT_CAPTURED -> if (mode == ProbeMode.CPU_REFERENCE_CONTROL) {
                     setOf(ProbeStage.REFERENCE_INTERPRETER_CONSTRUCTING)
                 } else {
-                    setOf(ProbeStage.QNN_OPTIONS_PREPARING)
+                    setOf(ProbeStage.MODEL_TENSOR_PREFLIGHT)
                 }
+                ProbeStage.MODEL_TENSOR_PREFLIGHT -> setOf(ProbeStage.MODEL_TENSOR_PREFLIGHT_COMPLETE)
+                ProbeStage.MODEL_TENSOR_PREFLIGHT_COMPLETE -> setOf(ProbeStage.QNN_OPTIONS_PREPARING)
                 ProbeStage.REFERENCE_INTERPRETER_CONSTRUCTING ->
                     setOf(ProbeStage.REFERENCE_INTERPRETER_CREATED)
                 ProbeStage.REFERENCE_INTERPRETER_CREATED ->

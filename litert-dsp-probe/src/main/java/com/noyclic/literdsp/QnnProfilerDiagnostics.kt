@@ -27,7 +27,10 @@ internal data class QnnLogAssessment(
     fun compact(): String = buildString {
         append("datatypeErrors=").append(datatypeErrorCount)
         if (datatypeCounts.isNotEmpty()) {
-            append(" [").append(datatypeCounts.entries.joinToString { "0x${it.key}=${it.value}" }).append(']')
+            append(" [").append(datatypeCounts.entries.joinToString {
+                val typeName = QnnDataTypeNames.fromHex(it.key)?.let { name -> "($name)" }.orEmpty()
+                "0x${it.key}$typeName=${it.value}"
+            }).append(']')
         }
         append("; backendInitFailures=").append(backendInitializationFailures)
         append("; skeletonLoadFailures=").append(skeletonLoadFailures)
