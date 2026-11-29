@@ -15,7 +15,6 @@ class ProbeStageMachineTest {
         assertTrue(history.indexOf(ProbeStage.QNN_DELEGATE_CREATED) < history.indexOf(ProbeStage.DELEGATE_REGISTERED))
         assertTrue(history.indexOf(ProbeStage.DELEGATE_REGISTERED) < history.indexOf(ProbeStage.INTERPRETER_CONSTRUCTING))
         assertEquals(ProbeStage.MODEL_COMPLETE, machine.current())
-        val history = machine.historySnapshot()
         assertTrue(history.indexOf(ProbeStage.MODEL_TENSOR_PREFLIGHT) < history.indexOf(ProbeStage.QNN_OPTIONS_PREPARING))
         assertTrue(history.indexOf(ProbeStage.MODEL_TENSOR_PREFLIGHT_COMPLETE) < history.indexOf(ProbeStage.QNN_OPTIONS_PREPARING))
     }
