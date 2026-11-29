@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Build and validate an RTMPose-Hand INT8 LiteRT candidate from official MMPose weights.
+
+The model wrapper and SafeRMSNorm/GAU rewrites follow the published
+john-rocky/LiteRT-Models RTMPose-Hand conversion recipe (Apache-2.0).
+This script adds a separate PT2E static-quantization experiment; it does not
+assume that conversion success implies integer I/O or QNN compatibility.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import sys
+import types
+import inspect
+from pathlib import Path
+from typing import Any
+
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+MEAN = (123.675, 116.28, 103.53)
+STD = (58.395, 57.12, 57.375)
+EXPECTED_INPUT = [1, 3, 256, 256]
+EXPECTED_OUTPUTS = [[1, 21, 512], [1, 21, 512]]
+
+
+def image_paths(directory: Path) -> list[Path]:
+    return sorted(p for p in directory.rglob("*")
+                  if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_crop(path: Path):
+    import numpy as np
+    from PIL import Image
+
+    # Input files must already represent square, oriented hand ROIs generated
+    # by the same crop/rotation policy as the Android tracker.
+    with Image.open(path) as source:
+        image = source.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR)
+        pixels = np.asarray(image, dtype=np.float32)
+    pixels = (pixels - np.asarray(MEAN, dtype=np.float32)) / np.asarray(STD, dtype=np.float32)
+    return np.transpose(pixels, (2, 0, 1))[None, ...].astype(np.float32)
+
+
+def install_mmpose_import_stubs() -> None:
+    """Match the reference recipe's optional unused mmdet/mmcv.ops import stubs."""
+    original = inspect.getsourcefile
+
+    def safe_getsourcefile(obj):
+        try:
+            return original(obj)
+        except Exception:
+            return None
+
+    inspect.getsourcefile = safe_getsourcefile
+
+    class Stub(types.ModuleType):
+        __file__ = "<unused-mmpose-import-stub>"
+        __spec__ = None
+        __path__ = []
+
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            return lambda *args, **kwargs: None
+
+    def register(name: str, **attributes):
+        module = Stub(name)
+        for key, value in attributes.items():
+            setattr(module, key, value)
+        sys.modules[name] = module
+
+    for name in (
+        "mmdet", "mmdet.models", "mmdet.models.utils", "mmdet.structures",
+        "mmdet.structures.bbox", "mmcv.ops",
+    ):
+        register(name)
+    register(
+        "mmdet.utils", ConfigType=dict, OptConfigType=dict, MultiConfig=dict,
+        reduce_mean=lambda value: value, InstanceList=list, OptInstanceList=list,
+    )
+    try:
+        __import__("chumpy")
+    except Exception:
+        register("chumpy")
+
+
+def build_torch_model(config: Path, checkpoint: str):
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as functional
+
+    install_mmpose_import_stubs()
+    from mmpose.apis import init_model
+    from mmpose.models.utils.transformer import ScaleNorm
+    from mmpose.models.utils.rtmcc_block import RTMCCBlock, rope
+
+    def safe_rms_norm(self, value):
+        scaled = value * (1.0 / 64.0)
+        norm = torch.sqrt(
+            (scaled * scaled).sum(dim=-1, keepdim=True) + 1e-12
+        ) * (64.0 * self.scale)
+        return value / norm.clamp(min=self.eps) * self.g
+
+    def gau_broadcast_reduce(self, inputs):
+        value = self.ln(inputs)
+        uv = self.act_fn(self.uv(value))
+        u, v, base = torch.split(uv, [self.e, self.e, self.s], dim=2)
+        base = base.unsqueeze(2) * self.gamma[None, None, :] + self.beta
+        if self.pos_enc:
+            base = rope(base, dim=1)
+        query, key = torch.unbind(base, dim=2)
+        query_key = (query.unsqueeze(2) * key.unsqueeze(1)).sum(-1)
+        if self.use_rel_bias:
+            bias = self.rel_pos_bias(query.size(1))
+            query_key = query_key + bias[:, :query.size(1), :key.size(1)]
+        kernel = torch.square(functional.relu(query_key / self.sqrt_s))
+        value = u * (kernel.unsqueeze(-1) * v.unsqueeze(1)).sum(2)
+        return self.o(value)
+
+    ScaleNorm.forward = safe_rms_norm
+    RTMCCBlock._forward = gau_broadcast_reduce
+
+    model = init_model(str(config), checkpoint, device="cpu").eval()
+
+    class Hand5Wrapper(nn.Module):
+        def __init__(self, source):
+            super().__init__()
+            self.backbone = source.backbone
+            self.head = source.head
+            self.neck = source.neck if getattr(source, "neck", None) is not None else None
+
+        def forward(self, image):
+            features = self.backbone(image)
+            if self.neck is not None:
+                features = self.neck(features)
+            outputs = self.head(
+                features if isinstance(features, (list, tuple)) else (features,)
+            )
+            if not isinstance(outputs, (list, tuple)) or len(outputs) != 2:
+                raise RuntimeError("RTMPose Hand5 head must return ordered SimCC X/Y outputs.")
+            return outputs[0], outputs[1]
+
+    return Hand5Wrapper(model).eval()
+
+
+def interpreter_class():
+    try:
+        from ai_edge_litert.interpreter import Interpreter
+        return Interpreter
+    except ImportError:
+        try:
+            from tensorflow.lite import Interpreter
+            return Interpreter
+        except ImportError as exc:
+            raise RuntimeError("Install ai-edge-litert to inspect the exported TFLite file.") from exc
+
+
+def quantize_input(value, detail):
+    import numpy as np
+    dtype = detail["dtype"]
+    if dtype not in (np.int8, np.uint8):
+        return value.astype(dtype)
+    qp = detail.get("quantization_parameters") or {}
+    scales = np.asarray(qp.get("scales", []), dtype=np.float32)
+    zero_points = np.asarray(qp.get("zero_points", []), dtype=np.float32)
+    if scales.size != 1 or zero_points.size != 1 or not math.isfinite(float(scales[0])) or scales[0] <= 0:
+        raise RuntimeError("RTMPose input requires valid per-tensor affine quantization.")
+    info = np.iinfo(dtype)
+    return np.clip(np.rint(value / scales[0] + zero_points[0]), info.min, info.max).astype(dtype)
+
+
+def dequantize_output(value, detail):
+    import numpy as np
+    dtype = detail["dtype"]
+    if dtype not in (np.int8, np.uint8):
+        return value.astype(np.float32)
+    qp = detail.get("quantization_parameters") or {}
+    scales = np.asarray(qp.get("scales", []), dtype=np.float32)
+    zero_points = np.asarray(qp.get("zero_points", []), dtype=np.float32)
+    if scales.size == 0 or scales.size != zero_points.size or not np.all(np.isfinite(scales)) or np.any(scales <= 0):
+        raise RuntimeError("RTMPose output has invalid affine quantization.")
+    if scales.size == 1:
+        return (value.astype(np.float32) - zero_points[0]) * scales[0]
+    axis = int(qp.get("quantized_dimension", 0))
+    broadcast = [1] * value.ndim
+    broadcast[axis] = scales.size
+    return (value.astype(np.float32) - zero_points.reshape(broadcast)) * scales.reshape(broadcast)
+
+
+def run_litert(interpreter, image):
+    details = interpreter.get_input_details()
+    if len(details) != 1:
+        raise RuntimeError(f"Expected one LiteRT input, found {len(details)}")
+    input_detail = details[0]
+    interpreter.set_tensor(input_detail["index"], quantize_input(image, input_detail))
+    interpreter.invoke()
+    outputs = interpreter.get_output_details()
+    if len(outputs) != 2:
+        raise RuntimeError(f"Expected two SimCC outputs, found {len(outputs)}")
+    return tuple(
+        dequantize_output(interpreter.get_tensor(item["index"]), item)[0]
+        for item in outputs
+    )
+
+
+def run_torch(model, image):
+    import torch
+    tensor = torch.from_numpy(image)
+    with torch.inference_mode():
+        x, y = model(tensor)
+    return x.detach().cpu().numpy()[0], y.detach().cpu().numpy()[0]
+
+
+def decoded_coordinates(simcc_x, simcc_y):
+    import numpy as np
+    x = np.argmax(simcc_x, axis=-1).astype(np.float32) / 2.0
+    y = np.argmax(simcc_y, axis=-1).astype(np.float32) / 2.0
+    return np.stack((x, y), axis=-1)
+
+
+def compare_predictions(reference, candidate):
+    import numpy as np
+    ref_x, ref_y = reference
+    got_x, got_y = candidate
+    if ref_x.shape != (21, 512) or ref_y.shape != (21, 512):
+        raise RuntimeError(f"Reference SimCC shapes are invalid: {ref_x.shape}, {ref_y.shape}")
+    if got_x.shape != ref_x.shape or got_y.shape != ref_y.shape:
+        raise RuntimeError(f"Candidate SimCC shapes differ: {got_x.shape}, {got_y.shape}")
+    ref_points = decoded_coordinates(ref_x, ref_y)
+    got_points = decoded_coordinates(got_x, got_y)
+    errors = np.linalg.norm(ref_points - got_points, axis=-1)
+    return {
+        "joint_count": int(errors.size),
+        "mean_error_px": float(np.mean(errors)),
+        "median_error_px": float(np.median(errors)),
+        "p95_error_px": float(np.percentile(errors, 95)),
+        "max_error_px": float(np.max(errors)),
+        "joints_within_2px_percent": float(np.mean(errors <= 2.0) * 100.0),
+        "joints_within_4px_percent": float(np.mean(errors <= 4.0) * 100.0),
+        "simcc_x_argmax_agreement_percent": float(
+            np.mean(np.argmax(ref_x, axis=-1) == np.argmax(got_x, axis=-1)) * 100.0
+        ),
+        "simcc_y_argmax_agreement_percent": float(
+            np.mean(np.argmax(ref_y, axis=-1) == np.argmax(got_y, axis=-1)) * 100.0
+        ),
+    }
+
+
+def tensor_record(detail: dict) -> dict:
+    import numpy as np
+    qp = detail.get("quantization_parameters") or {}
+    scales = [float(x) for x in qp.get("scales", [])]
+    zero_points = [int(x) for x in qp.get("zero_points", [])]
+    dtype = np.dtype(detail["dtype"])
+    valid_range = (-128, 127) if dtype == np.int8 else (0, 255) if dtype == np.uint8 else None
+    valid = (
+        valid_range is not None and bool(scales) and len(scales) == len(zero_points)
+        and all(math.isfinite(x) and x > 0 for x in scales)
+        and all(valid_range[0] <= x <= valid_range[1] for x in zero_points)
+    )
+    return {
+        "name": str(detail.get("name", "")),
+        "shape": [int(x) for x in detail.get("shape", [])],
+        "dtype": dtype.name,
+        "scales": scales,
+        "zero_points": zero_points,
+        "quantized_dimension": int(qp.get("quantized_dimension", 0)),
+        "has_valid_affine_quantization": valid,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True, help="Official MMPose Hand5 config.")
+    parser.add_argument("--checkpoint", required=True, help="Official .pth path or URL.")
+    parser.add_argument("--calibration-dir", type=Path, required=True,
+                        help="Directory of representative, already-cropped hand ROIs.")
+    parser.add_argument("--validation-dir", type=Path, required=True,
+                        help="Separate held-out hand ROI directory; never use calibration images here.")
+    parser.add_argument("--output", type=Path, required=True, help="Output INT8 candidate .tflite.")
+    parser.add_argument("--fp16-reference", type=Path,
+                        help="Optional existing RTMPose-Hand FP16 .tflite for parity comparison.")
+    parser.add_argument("--calibration-limit", type=int, default=512)
+    parser.add_argument("--validation-limit", type=int, default=128)
+    parser.add_argument("--report", type=Path)
+    args = parser.parse_args()
+
+    if not args.config.is_file():
+        parser.error(f"MMPose config not found: {args.config}")
+    if not args.calibration_dir.is_dir() or not args.validation_dir.is_dir():
+        parser.error("Both calibration and validation directories must exist.")
+    calibration = image_paths(args.calibration_dir)[:args.calibration_limit]
+    validation = image_paths(args.validation_dir)[:args.validation_limit]
+    if not calibration or not validation:
+        parser.error("Calibration and held-out validation sets must both contain images.")
+    if args.calibration_limit < 1 or args.validation_limit < 1:
+        parser.error("Image limits must be positive.")
+
+    calibration_hashes = {sha256_file(p) for p in calibration}
+    validation_hashes = {sha256_file(p) for p in validation}
+    overlap = calibration_hashes & validation_hashes
+    if overlap:
+        parser.error(f"Calibration/validation leakage: {len(overlap)} identical image(s).")
+
+    import numpy as np
+    import torch
+    torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
+    model = build_torch_model(args.config, args.checkpoint)
+    sample = load_crop(calibration[0])
+    sample_args = (torch.from_numpy(sample),)
+
+    # PT2E static quantization: representative crops populate activation observers.
+    from torchao.quantization.pt2e.quantize_pt2e import prepare_pt2e, convert_pt2e
+    from litert_torch.quantize.pt2e_quantizer import (
+        get_symmetric_quantization_config, PT2EQuantizer,
+    )
+    from litert_torch.quantize.quant_config import QuantConfig
+    import litert_torch
+
+    pt2e_quantizer = PT2EQuantizer().set_global(
+        get_symmetric_quantization_config(is_per_channel=True, is_dynamic=False)
+    )
+    exported = torch.export.export(model, sample_args).module()
+    prepared = prepare_pt2e(exported, pt2e_quantizer)
+    for image_path in calibration:
+        prepared(torch.from_numpy(load_crop(image_path)))
+    quantized_model = convert_pt2e(prepared, fold_quantize=False)
+    edge_model = litert_torch.convert(
+        quantized_model, sample_args,
+        quant_config=QuantConfig(pt2e_quantizer=pt2e_quantizer),
+    )
+
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    edge_model.export(str(args.output))
+
+    interpreter = interpreter_class()(model_path=str(args.output))
+    interpreter.allocate_tensors()
+    input_records = [tensor_record(item) for item in interpreter.get_input_details()]
+    output_records = [tensor_record(item) for item in interpreter.get_output_details()]
+    errors: list[str] = []
+    if len(input_records) != 1 or input_records[0]["shape"] != EXPECTED_INPUT:
+        errors.append(f"input contract mismatch: {input_records}")
+    if len(output_records) != 2 or [x["shape"] for x in output_records] != EXPECTED_OUTPUTS:
+        errors.append(f"SimCC output contract mismatch: {output_records}")
+    for label, records in (("input", input_records), ("output", output_records)):
+        for record in records:
+            if record["dtype"] not in ("int8", "uint8"):
+                errors.append(f"{label} {record['name']} is {record['dtype']}, not int8/uint8")
+            if not record["has_valid_affine_quantization"]:
+                errors.append(f"{label} {record['name']} has invalid affine quantization metadata")
+
+    fp16_interpreter = None
+    if args.fp16_reference:
+        if not args.fp16_reference.is_file():
+            parser.error(f"FP16 reference not found: {args.fp16_reference}")
+        fp16_interpreter = interpreter_class()(model_path=str(args.fp16_reference))
+        fp16_interpreter.allocate_tensors()
+
+    torch_metrics = []
+    fp16_metrics = []
+    for image_path in validation:
+        image = load_crop(image_path)
+        torch_reference = run_torch(model, image)
+        int8_prediction = run_litert(interpreter, image)
+        torch_metrics.append(compare_predictions(torch_reference, int8_prediction))
+        if fp16_interpreter is not None:
+            fp16_prediction = run_litert(fp16_interpreter, image)
+            fp16_metrics.append(compare_predictions(fp16_prediction, int8_prediction))
+
+    def aggregate(rows):
+        if not rows:
+            return None
+        keys = [key for key in rows[0] if key != "joint_count"]
+        return {
+            key: {
+                "mean": float(np.mean([row[key] for row in rows])),
+                "p95": float(np.percentile([row[key] for row in rows], 95)),
+                "max": float(np.max([row[key] for row in rows])),
+            }
+            for key in keys
+        }
+
+    report = {
+        "status": "INT8_IO_CONTRACT_PASS" if not errors else "REJECTED",
+        "errors": errors,
+        "model": str(args.output.resolve()),
+        "model_size_bytes": args.output.stat().st_size,
+        "model_sha256": sha256_file(args.output),
+        "source_config": str(args.config),
+        "source_checkpoint": args.checkpoint,
+        "calibration_count": len(calibration),
+        "validation_count": len(validation),
+        "calibration_sha256": sorted(calibration_hashes),
+        "validation_sha256": sorted(validation_hashes),
+        "inputs": input_records,
+        "outputs": output_records,
+        "parity_vs_pytorch": aggregate(torch_metrics),
+        "parity_vs_fp16": aggregate(fp16_metrics),
+        "limitations": [
+            "Parity is measured against the PyTorch source and optional FP16 model, not ground-truth annotations.",
+            "Passing tensor I/O validation does not prove a fully integer internal graph or QNN operator coverage.",
+            "QNN HTP and QNN DSP must be attempted separately on the physical target device.",
+        ],
+    }
+    report_path = args.report or args.output.with_suffix(".report.json")
+    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return 0 if not errors else 2
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        raise SystemExit(3)
