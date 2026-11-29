@@ -72,6 +72,7 @@ class DspModelProbe(
                 ProbeStage.MODEL_TENSOR_PREFLIGHT_COMPLETE,
                 tensorCompatibility.summary()
             )
+            stage = ProbeStage.MODEL_TENSOR_PREFLIGHT_COMPLETE
             check(tensorCompatibility.isCompatible) {
                 "This model is not compatible with QNN DSP_BACKEND's quantized UINT8 I/O contract. " +
                     tensorCompatibility.summary() +

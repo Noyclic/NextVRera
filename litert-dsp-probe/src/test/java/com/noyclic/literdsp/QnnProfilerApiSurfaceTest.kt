@@ -89,7 +89,7 @@ class QnnProfilerApiSurfaceTest {
     @Test
     fun mapsQnnDatatype232ToFloat32() {
         assertEquals("FLOAT32", QnnDataTypeNames.fromHex("232"))
-        assertEquals("FLOAT32", QnnDataTypeNames.fromHex("0232".removePrefix("0")))
+        assertEquals("FLOAT32", QnnDataTypeNames.fromHex("0x0232"))
         assertNull(QnnDataTypeNames.fromHex("ffff"))
     }
 
