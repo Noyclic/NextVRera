@@ -36,6 +36,16 @@ This control helps distinguish a model/TFLite parsing issue from a QNN-specific 
 
 Reference: [Android ApplicationExitInfo](https://developer.android.com/reference/android/app/ApplicationExitInfo).
 
+## Native library packaging and preflight
+
+The isolated probe enables Android native-library extraction because the Qualcomm delegate is configured with the app's `nativeLibraryDir` as its DSP skeleton search directory. Before it constructs the delegate, the probe verifies:
+- `libQnnDsp.so` is present and is an AArch64 ELF;
+- `libQnnDspV66Skel.so` is present and is a Hexagon ELF.
+
+If either file is missing or has the wrong ELF machine, the test stops with a readable preflight error instead of entering the native Interpreter constructor. CI also checks both payloads in the arm64 APK.
+
+Passing this preflight does not prove that the phone's FastRPC loader accepts the skeleton or that the OEM firmware allows DSP execution. A device can still reject an otherwise correctly packaged v66 skeleton.
+
 ## Native library inventory
 
 The probe inspects app-visible files in `nativeLibraryDir` and reads the ELF header class, endianness and machine ID. It distinguishes ARM, AArch64 and Hexagon identifiers but does not infer QNN compatibility from those fields.
