@@ -158,13 +158,13 @@ data class QnnDspTensorCompatibility(
 
 object QnnDataTypeNames {
     /** Numeric values follow the QNN_DataType_t encoding used by Qualcomm QAIRT. */
-    fun fromHex(code: String): String? = when (code.lowercase()) {
+    fun fromHex(code: String): String? = when (code.lowercase().removePrefix("0x").trimStart('0').ifEmpty { "0" }) {
         "232" -> "FLOAT32"
         "216" -> "FLOAT16"
         "108" -> "UINT8"
-        "008" -> "INT8"
+        "8" -> "INT8"
         "116" -> "UINT16"
-        "016" -> "INT16"
+        "16" -> "INT16"
         else -> null
     }
 }
