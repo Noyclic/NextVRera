@@ -25,6 +25,18 @@ The UI has a separate **CPU reference control · no delegate** action.
 
 This control helps distinguish a model/TFLite parsing issue from a QNN-specific initialization or graph-preparation failure. It does not test detection quality and does not prove DSP compatibility.
 
+## Android 12+ CDSP FastRPC visibility
+
+The strict DSP path first attempts to load `libcdsprpc.so` in the app class-loader namespace. The isolated probe manifest requests this vendor library as optional using `<uses-native-library>`, so the APK remains installable when the OEM image does not expose CDSP FastRPC.
+
+- If loading succeeds, the report records `qnn.fastrpc loadable=true` and the QNN test may continue.
+- If loading fails, the probe stops before QNN delegate / Interpreter construction and records the linker error. It does not attempt a CPU/GPU fallback.
+- Android's vendor public-library allowlist and OEM image policy still apply. The manifest declaration cannot expose a library that the device does not publish to third-party apps.
+
+This check prevents a known FastRPC visibility failure from being mistaken for a model-graph failure. It does not prove that the DSP is operational or that operators are placed on it.
+
+Reference: [AOSP native library namespaces](https://source.android.com/docs/core/permissions/namespaces_libraries).
+
 ## Crash recovery
 
 - Every diagnostic run writes an app-private, synchronously flushed journal under `noBackupFilesDir`.

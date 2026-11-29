@@ -2,6 +2,16 @@
 
 ## 2026-11-29
 
+### Qualcomm CDSP FastRPC visibility preflight
+- Declare optional `libcdsprpc.so` in the isolated DSP probe manifest, as required for apps targeting Android 12+ to request vendor native libraries explicitly.
+- Attempt to load the CDSP FastRPC client in the app class-loader namespace before constructing the QNN delegate or TensorFlow Lite Interpreter.
+- Persist a clear preflight result and stop safely when the library is missing or hidden, rather than entering the native QNN path that previously ended in SIGSEGV.
+- Add JVM regression tests for successful loading and linker-namespace failure.
+- This is a visibility check, not proof of DSP availability or operator placement; the OEM vendor public-library allowlist still controls access.
+
+
+## 2026-11-29
+
 ### Restore the known-working Qualcomm DSP skeleton loading path
 - Stop passing Android `nativeLibraryDir` to QNN as the Hexagon skeleton search directory. Keep that directory for ARM64 host libraries such as `libQnnDsp.so`.
 - Extract packaged `libQnn*Skel.so` images from the APK (including split APKs) into app-private `noBackupFilesDir/qnn-dsp-skeletons`, validate little-endian ELF32 / Hexagon machine 164, and pass that directory to `setSkelLibraryDir()`.

@@ -64,6 +64,17 @@ class DspModelProbe(
 
             stage = ProbeStage.QNN_OPTIONS_PREPARING
             machine.advance(stage, "backend=DSP_BACKEND; NNAPI=false; XNNPACK=false; threads=1")
+            // Probe FastRPC visibility before constructing QNN. Android 12+ requires
+            // an optional uses-native-library declaration for vendor-provided libcdsprpc.so.
+            // If the app linker namespace cannot load it, stop here instead of entering
+            // the QNN/TFLite native path that previously terminated with SIGSEGV.
+            val fastRpc = FastRpcLibraryProbe.inspect()
+            journal.info("qnn.fastrpc", "loadable=${fastRpc.loadable}; ${fastRpc.detail}")
+            check(fastRpc.loadable) {
+                "QNN DSP is blocked before delegate initialization: ${fastRpc.detail}. " +
+                    "The OEM image must expose libcdsprpc.so to third-party apps."
+            }
+
             val nativeDir = appContext.applicationInfo.nativeLibraryDir
             val nativeDirectory = File(nativeDir)
             val dspHostLibrary = File(nativeDirectory, "libQnnDsp.so")
