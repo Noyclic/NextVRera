@@ -43,8 +43,8 @@ The strict DSP probe first checks the packaged `libQnnTFLiteDelegate.so` for the
 
 - When all required symbols are exported, it creates the QNN delegate through Qualcomm's TensorFlow Lite external-delegate interface with `backend_type=dsp`, the packaged `libQnnDsp.so`, the extracted Hexagon skeleton directory, and `profiling=2` (Per Op Profiling).
 - It passes the resulting `TfLiteDelegate*` to the TensorFlow Lite Java `Delegate` interface, invokes the model, copies the profiling result buffer before clearing it, and closes the delegate through the matching external-delegate destructor.
-- The profiling result is bounded to 32 MiB and stored app-privately with a SHA-256 digest. The user-triggered ZIP includes recent raw profile files under `qnn-profiles/`.
-- The report records whether profiling was enabled, whether a non-empty profile was returned, its size/hash, and a suggested `qtld-profile-viewer` command.
+- The profiling result is bounded to 32 MiB and stored app-privately with a SHA-256 digest. The probe clears the warm-up profile before measurement; use `--num_warmup 0` for that exported profile. If the clear fails, the report records that the viewer should skip one warm-up execution instead. The user-triggered ZIP includes recent raw profile files under `qnn-profiles/`.
+- The report records whether profiling was enabled, whether the warm-up profile was cleared, whether a non-empty profile was returned, its size/hash, and a suggested `qtld-profile-viewer` command. Measured latency includes profiling overhead whenever Per Op Profiling is enabled; it is not directly comparable to an unprofiled run.
 - If the required profiling symbols are absent, the probe retains the existing Java `QnnDelegate` DSP path. It does not switch to CPU or GPU, and operator placement remains `NOT_VERIFIED`.
 - If external delegate creation fails for any other reason, the strict DSP run fails with the captured diagnostic rather than silently switching paths.
 
@@ -53,7 +53,7 @@ Qualcomm documents `profiling=2` as Per Op Profiling and exposes `TfLiteQnnDeleg
 To decode an exported profile on a machine with the matching QAIRT tools installed:
 
 ```bash
-qtld-profile-viewer --input_profile_data <profile-file.bin> --topK 20 --output profiling_output.txt --num_warmup 1
+qtld-profile-viewer --input_profile_data <profile-file.bin> --topK 20 --output profiling_output.txt --num_warmup 0
 ```
 
 References:

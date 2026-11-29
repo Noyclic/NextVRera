@@ -8,6 +8,7 @@
 - Preserve the existing Java `QnnDelegate` DSP path when the external profiling symbols are absent; this is still QNN DSP, not a CPU/GPU fallback, and remains explicitly unverified for operator placement.
 - Capture PID-scoped QNN/TFLite logcat and parse Qualcomm's documented delegated-node / partition summary when emitted.
 - Save bounded raw per-op profile buffers in app-private storage and include recent profile artifacts in the user-requested ZIP for later decoding with `qtld-profile-viewer`.
+- Record whether the warm-up profile clear succeeded and choose the matching `qtld-profile-viewer --num_warmup` value; mark latency as profiling-overhead-inclusive when Per Op Profiling is enabled.
 - Keep the DSP probe isolated; no MediaPipe, main app, EndXR or camera behavior changes.
 
 ## 2026-11-29

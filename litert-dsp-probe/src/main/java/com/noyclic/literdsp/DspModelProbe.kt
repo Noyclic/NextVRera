@@ -204,10 +204,17 @@ class DspModelProbe(
             val warmupMs = (SystemClock.elapsedRealtimeNanos() - started)
                 .coerceAtLeast(1L) / NANOS_PER_MS
 
-            // Exclude warm-up from the captured per-op profile.
+            // Exclude warm-up from the captured per-op profile. The viewer must skip
+            // zero warm-up executions only when this clear succeeded; otherwise it skips one.
+            var profileWarmupExcluded = false
             if (activeProfilerDelegate != null) {
-                runCatching { activeProfilerDelegate.clearProfilingResult() }
+                val clearWarmup = runCatching { activeProfilerDelegate.clearProfilingResult() }
                     .onFailure { journal.failure("QNN_PROFILE_CLEAR_BEFORE_MEASUREMENT", it) }
+                profileWarmupExcluded = clearWarmup.isSuccess
+                journal.info("qnn.profile.warmupExcluded", profileWarmupExcluded.toString())
+                journal.info("qnn.latency.includesProfilerOverhead", "true")
+            } else {
+                journal.info("qnn.latency.includesProfilerOverhead", "false")
             }
 
             stage = ProbeStage.MEASUREMENT
@@ -238,7 +245,7 @@ class DspModelProbe(
                         journal.info("qnn.profile.sha256", saved.sha256)
                         journal.info(
                             "qnn.profile.viewerCommand",
-                            "qtld-profile-viewer --input_profile_data ${saved.file.name} --topK 20 --output profiling_output.txt --num_warmup 1"
+                            "qtld-profile-viewer --input_profile_data ${saved.file.name} --topK 20 --output profiling_output.txt --num_warmup ${if (profileWarmupExcluded) 0 else 1}"
                         )
                     } else {
                         profileStatus = "profile buffer returned but exceeded storage limits or could not be saved"
@@ -265,7 +272,9 @@ class DspModelProbe(
                 input = inputInfo,
                 outputs = outputInfo,
                 latency = latency,
-                detail = "QNN DSP delegate was requested and model invocation returned. $profileStatus. Operator placement is not independently verified.",
+                detail = "QNN DSP delegate was requested and model invocation returned. $profileStatus. " +
+                    "Per Op profiling overhead is included in this run's latency when enabled. " +
+                    "Operator placement is not independently verified.",
                 backendEvidence = BackendEvidence.INVOCATION_COMPLETED
             )
             journal.appendBlock("STRICT_QNN_DSP_RESULT", ProbeResultFormatter.format(result, warmupMs))
