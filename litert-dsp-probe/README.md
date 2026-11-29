@@ -37,16 +37,31 @@ This check prevents a known FastRPC visibility failure from being mistaken for a
 
 Reference: [AOSP native library namespaces](https://source.android.com/docs/core/permissions/namespaces_libraries).
 
-## QNN profiler API inventory
+## QNN per-operation profiling
 
-After the QNN delegate constructor returns, the report records:
-- declared Java methods/fields on the pinned QNN delegate wrapper and TensorFlow Lite delegate interface;
-- whether the native QNN delegate library exports its documented profiler entry points;
-- whether QNN profile API symbols are visible from the packaged backend libraries.
+The strict DSP probe first checks the packaged `libQnnTFLiteDelegate.so` for the external-delegate factory/destructor and QNN profiling result/clear functions.
 
-This is a read-only capability inventory. It does not enable profiling, invoke profiler functions, alter delegate options, or establish DSP placement. Qualcomm documents native delegate profiling with `kBasicProfiling` / `kPerOpProfiling` and `TfLiteQnnDelegateGetProfilingResult()`; the next implementation step depends on confirming how those C APIs can be safely reached with the exact packaged 2.34.0 ABI.
+- When all required symbols are exported, it creates the QNN delegate through Qualcomm's TensorFlow Lite external-delegate interface with `backend_type=dsp`, the packaged `libQnnDsp.so`, the extracted Hexagon skeleton directory, and `profiling=2` (Per Op Profiling).
+- It passes the resulting `TfLiteDelegate*` to the TensorFlow Lite Java `Delegate` interface, invokes the model, copies the profiling result buffer before clearing it, and closes the delegate through the matching external-delegate destructor.
+- The profiling result is bounded to 32 MiB and stored app-privately with a SHA-256 digest. The user-triggered ZIP includes recent raw profile files under `qnn-profiles/`.
+- The report records whether profiling was enabled, whether a non-empty profile was returned, its size/hash, and a suggested `qtld-profile-viewer` command.
+- If the required profiling symbols are absent, the probe retains the existing Java `QnnDelegate` DSP path. It does not switch to CPU or GPU, and operator placement remains `NOT_VERIFIED`.
+- If external delegate creation fails for any other reason, the strict DSP run fails with the captured diagnostic rather than silently switching paths.
 
-Reference: [Qualcomm TFLite delegate profiling tutorial](https://docs.qualcomm.com/nav/home/tutorial_qtld_profiler.html).
+Qualcomm documents `profiling=2` as Per Op Profiling and exposes `TfLiteQnnDelegateGetProfilingResult()` / `TfLiteQnnDelegateClearProfilingResult()` in `QnnTFLiteDelegate.h`. The online API documentation may describe a newer QAIRT release than the 2.34.0 libraries bundled in this probe; runtime symbol checks are therefore mandatory and the device report remains the source of truth for the actual packaged library.
+
+To decode an exported profile on a machine with the matching QAIRT tools installed:
+
+```bash
+qtld-profile-viewer \\\n  --input_profile_data <profile-file.bin> \\\n  --topK 20 \\\n  --output profiling_output.txt \\\n  --num_warmup 1
+```
+
+References:
+- [Qualcomm QNN TFLite delegate API](https://docs.qualcomm.com/nav/home/api-rst_file_include_QNN_QnnTFLiteDelegate_h.html)
+- [Qualcomm external delegate options](https://docs.qualcomm.com/nav/home/options.html?product=1601111740009302)
+- [Qualcomm profiling tutorial and qtld-profile-viewer](https://docs.qualcomm.com/nav/home/tutorial_qtld_net_run.html?product=1601111740010412)
+
+A non-empty profile is necessary evidence for analysis, but the raw binary must still be decoded and checked for actual DSP node execution before reporting operator placement as verified.
 
 ## Crash recovery
 
@@ -77,7 +92,7 @@ An ARM64 host library is not a Hexagon DSP skeleton. Do not put an ELF32 Hexagon
 
 ## Diagnostic ZIP
 
-The user-triggered ZIP includes the current report, device/environment summary, app-visible native library inventory, a manifest and up to 12 bounded raw native tombstone protobufs. Review the package before sharing: it may include build fingerprints, paths, native filenames and raw crash data.
+The user-triggered ZIP includes the current report, device/environment summary, app-visible native library inventory, a manifest, up to 12 bounded raw native tombstone protobufs, and up to four recent bounded QNN profile files. Review the package before sharing: it may include build fingerprints, paths, native filenames and raw crash data.
 
 ## Important limits
 
