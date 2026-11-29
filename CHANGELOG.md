@@ -8,6 +8,7 @@
 - Added regression tests for valid INT8/UINT8 metadata, invalid scales/ranges/axes, FP16 rejection, SimCC shapes, and float-inventory wording.
 - Added the validator regression suite to the existing Android CI workflow.
 - Recorded the official MMDeploy limitation: RTMPose deployment export is documented, but its documented PTQ workflow does not establish a TFLite/LiteRT INT8 conversion path.
+- Identified Google LiteRT Torch PT2E static quantization as the preferred exporter prototype and recorded the existing RTMPose-Hand SafeRMSNorm/GAU graph rewrites that must be reproduced before parity testing.
 - Added a strict TFLite tensor-contract validator for future RTMPose-Hand INT8 artifacts.
 - Explicitly distinguish the existing FP16 GPU runner from an actual INT8 model; the validator does not claim quantization, numerical parity, or DSP/HTP placement.
 - Documented the independent ROI-detector requirement and staged device acceptance gates before provider registration.
