@@ -276,13 +276,17 @@ def tensor_record(detail: dict) -> dict:
         and all(math.isfinite(x) and x > 0 for x in scales)
         and all(valid_range[0] <= x <= valid_range[1] for x in zero_points)
     )
+    shape = [int(x) for x in detail.get("shape", [])]
+    axis = int(qp.get("quantized_dimension", 0))
+    if valid and len(scales) > 1:
+        valid = 0 <= axis < len(shape) and shape[axis] == len(scales)
     return {
         "name": str(detail.get("name", "")),
-        "shape": [int(x) for x in detail.get("shape", [])],
+        "shape": shape,
         "dtype": dtype.name,
         "scales": scales,
         "zero_points": zero_points,
-        "quantized_dimension": int(qp.get("quantized_dimension", 0)),
+        "quantized_dimension": axis,
         "has_valid_affine_quantization": valid,
     }
 
