@@ -2,6 +2,13 @@
 
 ## 2026-11-29
 
+### Persistent application crash log for LiteRT DSP probe
+- Add an app-private bounded crash log that captures uncaught Java/Kotlin exceptions, thread name, exception type/message, stack trace and the last durable diagnostic journal context.
+- On the next launch, append Android `ApplicationExitInfo` records (including native crash reason/status, PSS/RSS and tombstone availability) to the crash log. Raw native tombstone protobuf files remain separately included in ZIP diagnostics.
+- Add UI actions to view and copy the crash log without relying on an external PC/logcat session.
+- Include the crash log in exported ZIP bundles. Native fatal signals cannot be intercepted by an in-process Java handler; recovery relies on Android process-exit metadata and the system-provided tombstone after restart.
+
+
 ### LiteRT / Qualcomm DSP native payload loading
 - Explicitly enable Android native-library extraction in the isolated DSP probe so QNN's configured `nativeLibraryDir` can contain the shared libraries and Hexagon DSP skeleton files expected by the Qualcomm delegate.
 - Before crossing the native Interpreter-construction boundary, verify that `libQnnDsp.so` is an AArch64 ELF and `libQnnDspV66Skel.so` is a Hexagon ELF in the actual runtime directory; missing or misclassified payloads now produce a readable preflight failure instead of a blind native attempt.
