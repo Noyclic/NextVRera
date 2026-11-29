@@ -115,3 +115,39 @@ held-out parity tests before it is called an INT8 candidate.
 
 See [QUANTIZATION_PLAN.md](QUANTIZATION_PLAN.md) for the updated route and
 [Google LiteRT Torch PT2E API](https://github.com/google-ai-edge/litert-torch/blob/main/docs/pytorch_converter/README.md).
+
+## PT2E exporter prototype
+
+A first executable exporter now exists at
+[`export_rtmpose_hand_int8.py`](export_rtmpose_hand_int8.py). It loads the
+official Hand5 checkpoint, reproduces the published LiteRT-Hand SafeRMSNorm and
+GAU broadcast-reduce graph rewrites, applies PT2E static quantization, exports
+a candidate, inspects actual LiteRT input/output metadata, and measures decoded
+21-joint parity against PyTorch. An optional FP16 reference adds a second parity
+comparison.
+
+Run it in a Linux Python 3.11 environment with mutually compatible PyTorch and
+TorchAO versions, plus `litert-torch`, `ai-edge-litert`, `torchao`,
+`mmengine`, `mmcv-lite`, `mmpose`, `Pillow`, and the MMPose optional
+dependencies `munkres` and `json_tricks`. Install the exact Hand5 config
+through MMPose/MIM and download the pinned checkpoint from `SOURCE_MODEL.md`.
+
+Example (the two image directories must contain already-cropped square hand
+ROIs; do not put the same images in both directories):
+
+```bash
+python tools/rtmpose-int8/export_rtmpose_hand_int8.py \
+  --config weights/rtmpose-m_8xb256-210e_hand5-256x256.py \
+  --checkpoint weights/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth \
+  --calibration-dir data/hand5-calibration-crops \
+  --validation-dir data/hand5-heldout-crops \
+  --fp16-reference rtmpose-hand-fp16.tflite \
+  --output build/rtmpose-hand-int8.tflite
+```
+
+The script writes a JSON report beside the model by default. Exit code 0 means
+the public INT8 I/O tensor contract passed; exit code 2 means the file was
+exported but did not satisfy that contract; exit code 3 means the conversion
+or inference failed. A successful export still needs strict QNN HTP and DSP
+device tests. Parity is against model outputs, not labeled ground truth, so it
+does not replace a dataset-level keypoint accuracy evaluation.
