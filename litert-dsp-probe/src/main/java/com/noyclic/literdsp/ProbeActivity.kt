@@ -36,7 +36,7 @@ class ProbeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         journal = ProbeJournal(this)
         crashLog = CrashLogStore(this)
         crashLog.installUncaughtExceptionHandler(journal)
@@ -46,24 +46,25 @@ class ProbeActivity : Activity() {
     }
 
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
+        // A single vertical page keeps every action reachable on phone-sized screens.
+        val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(18, 18, 18, 18)
+            setPadding(16, 16, 16, 24)
             setBackgroundColor(Color.BLACK)
         }
-        root.addView(TextView(this).apply {
+        page.addView(TextView(this).apply {
             text = "NEXTVRERA · QUALCOMM QNN DSP PROBE"
             textSize = 18f
             setTextColor(Color.WHITE)
             typeface = android.graphics.Typeface.MONOSPACE
         })
-        root.addView(TextView(this).apply {
+        page.addView(TextView(this).apply {
             text = "Изолированный тест двух Qualcomm hand-моделей. Камера не используется; MediaPipe и основное приложение не затрагиваются."
             textSize = 13f
             setTextColor(0xffb8c5d0.toInt())
             setPadding(0, 8, 0, 8)
         })
-        root.addView(TextView(this).apply {
+        page.addView(TextView(this).apply {
             text = "ВАЖНО: CPU reference — отдельный диагностический контроль без delegate. Это НЕ fallback и он не запускается автоматически при ошибке DSP."
             textSize = 12f
             setTextColor(0xffffcc80.toInt())
@@ -73,28 +74,28 @@ class ProbeActivity : Activity() {
             text = "СКАЧАТЬ МОДЕЛИ · ~15 МБ"
             setOnClickListener { downloadModels() }
         }
-        root.addView(install)
+        page.addView(install)
         probe = Button(this).apply {
             text = "ЗАПУСТИТЬ СТРОГИЙ QNN DSP ТЕСТ"
             isEnabled = false
             setOnClickListener { runProbe() }
         }
-        root.addView(probe)
+        page.addView(probe)
         reference = Button(this).apply {
             text = "CPU REFERENCE CONTROL · БЕЗ DELEGATE"
             isEnabled = false
             setOnClickListener { runReferenceControl() }
         }
-        root.addView(reference)
-        root.addView(Button(this).apply {
+        page.addView(reference)
+        page.addView(Button(this).apply {
             text = "ПОСЛЕДНИЕ ЛОГИ КРАША · ПОКАЗАТЬ"
             setOnClickListener { showCrashLog() }
         })
-        root.addView(Button(this).apply {
+        page.addView(Button(this).apply {
             text = "КОПИРОВАТЬ ЛОГИ КРАША"
             setOnClickListener { copyCrashLog() }
         })
-        root.addView(Button(this).apply {
+        page.addView(Button(this).apply {
             text = "КОПИРОВАТЬ ПОЛНЫЙ ОТЧЁТ"
             setOnClickListener { copyReport() }
         })
@@ -102,9 +103,8 @@ class ProbeActivity : Activity() {
             text = "ЭКСПОРТИРОВАТЬ ZIP-ДИАГНОСТИКУ"
             setOnClickListener { requestBundleExport() }
         }
-        root.addView(export)
+        page.addView(export)
 
-        val scroll = ScrollView(this)
         status = TextView(this).apply {
             text = journal.snapshot()
             textSize = 12f
@@ -114,9 +114,16 @@ class ProbeActivity : Activity() {
             setBackgroundColor(0xff101820.toInt())
             setTextIsSelectable(true)
         }
-        scroll.addView(status)
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(root)
+        page.addView(status, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.BLACK)
+            addView(page, ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT,
+                ScrollView.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        setContentView(scroll)
         updateButtons()
     }
 
