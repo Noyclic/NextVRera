@@ -3,6 +3,7 @@ package com.noyclic.literdsp
 import android.content.Context
 import android.os.SystemClock
 import com.qualcomm.qti.QnnDelegate
+import org.tensorflow.lite.Delegate
 import org.tensorflow.lite.Interpreter
 import java.io.Closeable
 import java.io.File
@@ -24,7 +25,7 @@ class DspModelProbe(
     private val appContext = context.applicationContext
     private val machine = ProbeStageMachine(ProbeMode.STRICT_QNN_DSP) { journal.event(it) }
     private var interpreter: Interpreter? = null
-    private var delegate: QnnDelegate? = null
+    private var delegate: Delegate? = null
     private var closed = false
 
     fun run(iterations: Int = DiagnosticLimits.DEFAULT_ITERATIONS): ProbeModelResult {
@@ -34,6 +35,7 @@ class DspModelProbe(
         }
 
         var stage = ProbeStage.SESSION_STARTED
+        var qnnLogCapture: QnnLogCapture? = null
         try {
             machine.advance(ProbeStage.SESSION_STARTED, "mode=STRICT_QNN_DSP")
             stage = ProbeStage.PREFLIGHT
@@ -63,7 +65,7 @@ class DspModelProbe(
             modelBuffer.rewind()
 
             stage = ProbeStage.QNN_OPTIONS_PREPARING
-            machine.advance(stage, "backend=DSP_BACKEND; NNAPI=false; XNNPACK=false; threads=1")
+            machine.advance(stage, "backend=DSP_BACKEND; NNAPI=false; XNNPACK=false; threads=runtime-default; profiling=per-op-if-exported")
             // Probe FastRPC visibility before constructing QNN. Android 12+ requires
             // an optional uses-native-library declaration for vendor-provided libcdsprpc.so.
             // If the app linker namespace cannot load it, stop here instead of entering
@@ -96,30 +98,71 @@ class DspModelProbe(
             journal.info("qnn.skeletonDirectory", skeletonDirectory)
             journal.info("qnn.dspSkeleton", "${dspSkeleton.name} exists=${dspSkeleton.isFile} ${skeletonElf.asLine()}")
 
-            val qnnOptions = QnnDelegate.Options().apply {
-                setBackendType(QnnDelegate.Options.BackendType.DSP_BACKEND)
-                setSkelLibraryDir(skeletonDirectory)
-            }
-            // Keep the legacy Interpreter defaults used by the known-working DSP integration.
-            // NNAPI and XNNPACK remain explicitly disabled; do not force a new thread policy here.
+            qnnLogCapture = QnnLogCapture()
+            journal.info("qnn.logcat.capture", qnnLogCapture.start())
+
+            val nativeSymbolReport = NativeQnnSymbolProbe.inspect(nativeDir.orEmpty())
+            journal.appendBlock("QNN_NATIVE_PROFILER_SYMBOLS", nativeSymbolReport)
+            journal.appendBlock(
+                "QNN_JAVA_API_SURFACE",
+                runCatching { QnnProfilerApiSurface.capture() }
+                    .getOrElse { "QNN Java API reflection unavailable: ${it.javaClass.simpleName}: ${it.message.orEmpty()}" }
+            )
+            val perOpProfilerAvailable = NativeQnnSymbolProbe.hasPerOpProfiler(nativeSymbolReport)
+
+            // Keep the Interpreter defaults used by the known-working DSP integration.
+            // NNAPI and XNNPACK remain explicitly disabled; the thread count is not forced.
             val interpreterOptions = Interpreter.Options().apply {
                 setUseNNAPI(false)
                 setUseXNNPACK(false)
             }
 
             stage = ProbeStage.QNN_DELEGATE_CONSTRUCTING
-            machine.advance(stage, "about to call QnnDelegate(options); native SIGSEGV is process-fatal")
-            val activeDelegate = QnnDelegate(qnnOptions)
+            machine.advance(
+                stage,
+                if (perOpProfilerAvailable) {
+                    "create QNN DSP external delegate with profiling=2 (Per Op)"
+                } else {
+                    "create standard QnnDelegate DSP path; native per-op profiler symbols unavailable"
+                }
+            )
+
+            val activeDelegate: Delegate
+            val activeProfilerDelegate: NativeQnnExternalDelegate?
+            if (perOpProfilerAvailable) {
+                val profiled = NativeQnnExternalDelegate.create(
+                    delegateLibrary = File(nativeDir, "libQnnTFLiteDelegate.so"),
+                    backendLibrary = dspHostLibrary,
+                    skeletonDirectory = skeletonDirectory,
+                    profilingLevel = NativeQnnExternalDelegate.PROFILING_PER_OP
+                )
+                activeDelegate = profiled
+                activeProfilerDelegate = profiled
+                journal.info("qnn.profiler.mode", "PER_OP (profiling=2) via Qualcomm external delegate API")
+            } else {
+                val qnnOptions = QnnDelegate.Options().apply {
+                    setBackendType(QnnDelegate.Options.BackendType.DSP_BACKEND)
+                    setSkelLibraryDir(skeletonDirectory)
+                }
+                activeDelegate = QnnDelegate(qnnOptions)
+                activeProfilerDelegate = null
+                journal.info(
+                    "qnn.profiler.mode",
+                    "UNAVAILABLE; standard Java QnnDelegate path retained; operator placement remains NOT_VERIFIED"
+                )
+            }
             delegate = activeDelegate
-            machine.advance(ProbeStage.QNN_DELEGATE_CREATED, "QnnDelegate constructor returned")
-            journal.appendBlock("QNN_JAVA_API_SURFACE", QnnProfilerApiSurface.capture())
-            journal.appendBlock(
-                "QNN_NATIVE_PROFILER_SYMBOLS",
-                NativeQnnSymbolProbe.inspect(nativeDir.orEmpty())
+            machine.advance(
+                ProbeStage.QNN_DELEGATE_CREATED,
+                if (activeProfilerDelegate != null) {
+                    "external QNN delegate created; Per Op Profiling enabled"
+                } else {
+                    "QnnDelegate Java wrapper constructor returned"
+                }
             )
 
             stage = ProbeStage.DELEGATE_REGISTERING
-            machine.advance(stage, "about to add QNN delegate to Interpreter.Options")
+            machine.advance(stage, "about to add QNN DSP delegate to Interpreter.Options")
             interpreterOptions.addDelegate(activeDelegate)
             machine.advance(ProbeStage.DELEGATE_REGISTERED)
 
@@ -158,6 +201,12 @@ class DspModelProbe(
             val warmupMs = (SystemClock.elapsedRealtimeNanos() - started)
                 .coerceAtLeast(1L) / NANOS_PER_MS
 
+            // Exclude warm-up from the captured per-op profile.
+            if (activeProfilerDelegate != null) {
+                runCatching { activeProfilerDelegate.clearProfilingResult() }
+                    .onFailure { journal.failure("QNN_PROFILE_CLEAR_BEFORE_MEASUREMENT", it) }
+            }
+
             stage = ProbeStage.MEASUREMENT
             machine.advance(stage, "iterations=$iterations")
             val samples = LongArray(iterations) {
@@ -169,7 +218,42 @@ class DspModelProbe(
             }
             LatencySampleValidator.validate(samples, iterations, DiagnosticLimits.MAX_ITERATIONS)
             val latency = LatencyStatistics.fromNanos(samples)
-            machine.advance(ProbeStage.MODEL_COMPLETE, "invocation returned; operator placement remains NOT_VERIFIED")
+
+            var profileStatus = "not captured; per-op profiler API unavailable in this delegate package"
+            if (activeProfilerDelegate != null) {
+                val profileBytes = runCatching { activeProfilerDelegate.readProfilingResult() }
+                    .onFailure { journal.failure("QNN_PROFILE_READ", it) }
+                    .getOrNull()
+                if (profileBytes != null && profileBytes.isNotEmpty()) {
+                    val saved = runCatching {
+                        QnnProfileArtifactStore.save(appContext, file.name, profileBytes)
+                    }.onFailure { journal.failure("QNN_PROFILE_SAVE", it) }.getOrNull()
+                    if (saved != null) {
+                        profileStatus = "PER_OP profile captured"
+                        journal.info("qnn.profile.file", saved.file.name)
+                        journal.info("qnn.profile.bytes", saved.byteCount.toString())
+                        journal.info("qnn.profile.sha256", saved.sha256)
+                        journal.info(
+                            "qnn.profile.viewerCommand",
+                            "qtld-profile-viewer --input_profile_data ${saved.file.name} --topK 20 --output profiling_output.txt --num_warmup 1"
+                        )
+                    } else {
+                        profileStatus = "profile buffer returned but exceeded storage limits or could not be saved"
+                    }
+                } else {
+                    profileStatus = "profiling=2 enabled but QNN returned an empty profile buffer"
+                }
+                runCatching { activeProfilerDelegate.clearProfilingResult() }
+                    .onFailure { journal.failure("QNN_PROFILE_CLEAR_AFTER_READ", it) }
+            }
+
+            storeQnnLogs(qnnLogCapture)
+            qnnLogCapture = null
+
+            machine.advance(
+                ProbeStage.MODEL_COMPLETE,
+                "invocation returned; profile=$profileStatus; operator placement remains NOT_VERIFIED until profile decoding"
+            )
 
             val result = ProbeModelResult(
                 modelName = file.name,
@@ -178,12 +262,14 @@ class DspModelProbe(
                 input = inputInfo,
                 outputs = outputInfo,
                 latency = latency,
-                detail = "QNN DSP delegate was requested and model invocation returned. Operator placement is not independently verified.",
+                detail = "QNN DSP delegate was requested and model invocation returned. $profileStatus. Operator placement is not independently verified.",
                 backendEvidence = BackendEvidence.INVOCATION_COMPLETED
             )
             journal.appendBlock("STRICT_QNN_DSP_RESULT", ProbeResultFormatter.format(result, warmupMs))
             return result
         } catch (error: Throwable) {
+            storeQnnLogs(qnnLogCapture)
+            qnnLogCapture = null
             machine.fail("stage=${stage.name}; ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
             journal.failure(stage.name, error)
             throw IllegalStateException(
@@ -204,21 +290,30 @@ class DspModelProbe(
             .onFailure { journal.failure("INTERPRETER_CLOSE", it) }
         interpreter = null
 
-        runCatching {
-            val currentDelegate = delegate
-            if (currentDelegate != null) {
-                val closeMethod = currentDelegate.javaClass.methods.firstOrNull {
-                    it.name == "close" && it.parameterCount == 0
-                }
-                closeMethod?.invoke(currentDelegate)
-            }
-        }.onFailure { journal.failure("DELEGATE_CLOSE", it) }
+        runCatching { delegate?.close() }
+            .onFailure { journal.failure("DELEGATE_CLOSE", it) }
         delegate = null
 
         if (current == ProbeStage.MODEL_COMPLETE) {
             runCatching { machine.advance(ProbeStage.CLOSED, "native resources released") }
         }
         journal.stage("PROBE_RESOURCES_CLOSED")
+    }
+
+    private fun storeQnnLogs(capture: QnnLogCapture?) {
+        if (capture == null) return
+        val lines = runCatching { capture.stop() }
+            .getOrElse { listOf("LOGCAT_STOP_ERROR: ${it.javaClass.simpleName}: ${it.message.orEmpty()}") }
+        journal.appendBlock("QNN_NATIVE_LOGCAT", lines.joinToString("\n"))
+        val summary = QnnLogCapture.parseDelegationSummary(lines)
+        if (summary != null) {
+            journal.info(
+                "qnn.delegate.coverage",
+                "${summary.delegatedNodes}/${summary.totalNodes} nodes; partitions=${summary.partitions}"
+            )
+        } else {
+            journal.info("qnn.delegate.coverage", "node delegation summary not found in PID-scoped logcat")
+        }
     }
 
     private fun org.tensorflow.lite.Tensor.toSnapshot(index: Int) =

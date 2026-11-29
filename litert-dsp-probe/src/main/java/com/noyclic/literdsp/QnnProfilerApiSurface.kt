@@ -56,12 +56,20 @@ internal object QnnProfilerApiSurface {
 
 internal object NativeQnnSymbolProbe {
     fun inspect(nativeLibraryDir: String): String = try {
-        System.loadLibrary("qnn_dsp_probe_native")
-        inspectNative(nativeLibraryDir)
+        NativeQnnExternalDelegate.inspect(nativeLibraryDir)
     } catch (failure: Throwable) {
         "nativeSymbolProbe=unavailable; ${failure.javaClass.simpleName}: ${failure.message.orEmpty()}"
     }
 
-    @JvmStatic
-    private external fun inspectNative(nativeLibraryDir: String): String
+    fun hasPerOpProfiler(report: String): Boolean {
+        val requiredSymbols = listOf(
+            "tflite_plugin_create_delegate",
+            "tflite_plugin_destroy_delegate",
+            "TfLiteQnnDelegateGetProfilingResult",
+            "TfLiteQnnDelegateClearProfilingResult"
+        )
+        return requiredSymbols.all { symbol ->
+            report.contains("native.symbol=libQnnTFLiteDelegate.so:$symbol; exported=true")
+        }
+    }
 }

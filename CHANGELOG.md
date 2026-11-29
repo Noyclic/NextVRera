@@ -2,6 +2,16 @@
 
 ## 2026-11-29
 
+### Qualcomm QNN per-operation profiling
+- Use QAIRT 2.34.0's documented external-delegate option `profiling=2` to enable Per Op Profiling when the pinned delegate exports the required plugin and profiler C symbols.
+- Create the QNN DSP delegate through `tflite_plugin_create_delegate`, pass explicit DSP backend/library/skeleton paths, retrieve `TfLiteQnnDelegateGetProfilingResult`, and destroy it through the matching plugin destroy function.
+- Preserve the existing Java `QnnDelegate` DSP path when the external profiling symbols are absent; this is still QNN DSP, not a CPU/GPU fallback, and remains explicitly unverified for operator placement.
+- Capture PID-scoped QNN/TFLite logcat and parse Qualcomm's documented delegated-node / partition summary when emitted.
+- Save bounded raw per-op profile buffers in app-private storage and include recent profile artifacts in the user-requested ZIP for later decoding with `qtld-profile-viewer`.
+- Keep the DSP probe isolated; no MediaPipe, main app, EndXR or camera behavior changes.
+
+## 2026-11-29
+
 ### QNN profiler API surface diagnostics
 - Record the actual Java methods and fields shipped by QNN 2.34.0's `QnnDelegate` wrapper and TensorFlow Lite `Delegate` interfaces.
 - Add a read-only native `dlsym` inventory for Qualcomm's delegate profiling entry points (`TfLiteQnnDelegateGetProfilingResult`, clear/create/options/delete) and QNN profile symbols.

@@ -1,10 +1,46 @@
 #include <jni.h>
 #include <dlfcn.h>
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 
 namespace {
+struct QnnProfileResult { const uint8_t* buffer; uint32_t buffer_length; };
+using PluginCreate = void* (*)(const char* const*, const char* const*, size_t, void (*)(const char*));
+using PluginDestroy = void (*)(void*);
+using GetProfileResult = QnnProfileResult (*)(void*);
+using ClearProfileResult = void (*)(void*);
+struct NativeDelegateState {
+    void* library_handle;
+    void* delegate_handle;
+    PluginDestroy destroy;
+    GetProfileResult get_profile;
+    ClearProfileResult clear_profile;
+};
+std::mutex g_state_mutex;
+std::unordered_map<uintptr_t, NativeDelegateState> g_delegate_states;
+std::mutex g_error_mutex;
+std::string g_last_error;
+
+void set_last_error(const std::string& value) {
+    std::lock_guard<std::mutex> lock(g_error_mutex);
+    g_last_error = value;
+}
+void qnn_report_error(const char* message) {
+    set_last_error(message == nullptr ? "QNN external delegate reported an unspecified error." : message);
+}
+std::string jstring_to_string(JNIEnv* env, jstring value) {
+    if (value == nullptr) return {};
+    const char* chars = env->GetStringUTFChars(value, nullptr);
+    if (chars == nullptr) return {};
+    std::string result(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return result;
+}
 template <size_t N>
 void inspect_library(std::ostringstream& output, const std::string& directory,
                      const char* library_name, const std::array<const char*, N>& symbols) {
@@ -29,19 +65,16 @@ void inspect_library(std::ostringstream& output, const std::string& directory,
     }
     dlclose(handle);
 }
-}  // namespace
+}
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_noyclic_literdsp_NativeQnnSymbolProbe_inspectNative(
-    JNIEnv* env, jclass /* clazz */, jstring native_library_dir) {
-    if (native_library_dir == nullptr) return env->NewStringUTF("nativeSymbolProbe=invalid-input");
-    const char* chars = env->GetStringUTFChars(native_library_dir, nullptr);
-    if (chars == nullptr) return env->NewStringUTF("nativeSymbolProbe=string-access-failed");
-    const std::string directory(chars);
-    env->ReleaseStringUTFChars(native_library_dir, chars);
-
+Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeInspect(
+    JNIEnv* env, jclass, jstring native_library_dir) {
+    const std::string directory = jstring_to_string(env, native_library_dir);
+    if (directory.empty()) return env->NewStringUTF("nativeSymbolProbe=invalid-input");
     std::ostringstream output;
-    const std::array<const char*, 5> delegate_symbols = {
+    const std::array<const char*, 7> delegate_symbols = {
+        "tflite_plugin_create_delegate", "tflite_plugin_destroy_delegate",
         "TfLiteQnnDelegateOptionsDefault", "TfLiteQnnDelegateCreate",
         "TfLiteQnnDelegateGetProfilingResult", "TfLiteQnnDelegateClearProfilingResult",
         "TfLiteQnnDelegateDelete"
@@ -55,4 +88,124 @@ Java_com_noyclic_literdsp_NativeQnnSymbolProbe_inspectNative(
     inspect_library(output, directory, "libQnnDsp.so", profile_symbols);
     inspect_library(output, directory, "libQnnSystem.so", profile_symbols);
     return env->NewStringUTF(output.str().c_str());
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeCreateDelegate(
+    JNIEnv* env, jclass, jstring delegate_library_path, jstring backend_library_path,
+    jstring skeleton_directory, jint profiling_level) {
+    const std::string delegate_path = jstring_to_string(env, delegate_library_path);
+    const std::string backend_path = jstring_to_string(env, backend_library_path);
+    const std::string skeleton_path = jstring_to_string(env, skeleton_directory);
+    if (delegate_path.empty() || backend_path.empty() || skeleton_path.empty()) {
+        set_last_error("QNN external delegate requires non-empty delegate, backend and skeleton paths.");
+        return 0;
+    }
+    if (profiling_level < 0 || profiling_level > 2) {
+        set_last_error("Unsupported QNN profiling level; expected 0, 1 or 2.");
+        return 0;
+    }
+    set_last_error("");
+    dlerror();
+    void* library = dlopen(delegate_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (library == nullptr) {
+        const char* error = dlerror();
+        set_last_error(std::string("Could not load libQnnTFLiteDelegate.so: ") +
+                       (error == nullptr ? "unknown linker error" : error));
+        return 0;
+    }
+    dlerror();
+    auto create = reinterpret_cast<PluginCreate>(dlsym(library, "tflite_plugin_create_delegate"));
+    const char* create_error = dlerror();
+    dlerror();
+    auto destroy = reinterpret_cast<PluginDestroy>(dlsym(library, "tflite_plugin_destroy_delegate"));
+    const char* destroy_error = dlerror();
+    dlerror();
+    auto get_profile = reinterpret_cast<GetProfileResult>(dlsym(library, "TfLiteQnnDelegateGetProfilingResult"));
+    const char* profile_error = dlerror();
+    dlerror();
+    auto clear_profile = reinterpret_cast<ClearProfileResult>(dlsym(library, "TfLiteQnnDelegateClearProfilingResult"));
+    const char* clear_error = dlerror();
+    if (create == nullptr || create_error != nullptr || destroy == nullptr || destroy_error != nullptr ||
+        get_profile == nullptr || profile_error != nullptr || clear_profile == nullptr || clear_error != nullptr) {
+        std::ostringstream message;
+        message << "QNN per-op profiling symbols are incomplete.";
+        if (create_error != nullptr) message << " create=" << create_error;
+        if (destroy_error != nullptr) message << " destroy=" << destroy_error;
+        if (profile_error != nullptr) message << " getProfile=" << profile_error;
+        if (clear_error != nullptr) message << " clearProfile=" << clear_error;
+        set_last_error(message.str());
+        dlclose(library);
+        return 0;
+    }
+    const std::string backend_type = "dsp";
+    const std::string profiling = std::to_string(profiling_level);
+    const char* option_keys[] = {"backend_type", "library_path", "skel_library_dir", "profiling"};
+    const char* option_values[] = {backend_type.c_str(), backend_path.c_str(), skeleton_path.c_str(), profiling.c_str()};
+    void* delegate = create(option_keys, option_values, 4, qnn_report_error);
+    if (delegate == nullptr) {
+        std::lock_guard<std::mutex> lock(g_error_mutex);
+        if (g_last_error.empty()) g_last_error = "tflite_plugin_create_delegate returned null without a diagnostic.";
+        dlclose(library);
+        return 0;
+    }
+    const uintptr_t key = reinterpret_cast<uintptr_t>(delegate);
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        g_delegate_states.emplace(key, NativeDelegateState{library, delegate, destroy, get_profile, clear_profile});
+    }
+    return static_cast<jlong>(key);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeGetLastError(JNIEnv* env, jclass) {
+    std::lock_guard<std::mutex> lock(g_error_mutex);
+    return env->NewStringUTF(g_last_error.c_str());
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeGetProfilingResult(
+    JNIEnv* env, jclass, jlong delegate_handle) {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    const auto found = g_delegate_states.find(static_cast<uintptr_t>(delegate_handle));
+    if (found == g_delegate_states.end()) return nullptr;
+    const QnnProfileResult result = found->second.get_profile(found->second.delegate_handle);
+    constexpr uint32_t kMaxProfileBytes = 32U * 1024U * 1024U;
+    if (result.buffer == nullptr || result.buffer_length == 0) return env->NewByteArray(0);
+    if (result.buffer_length > kMaxProfileBytes) {
+        set_last_error("QNN profiling result exceeds the 32 MiB diagnostic safety limit.");
+        return nullptr;
+    }
+    jbyteArray bytes = env->NewByteArray(static_cast<jsize>(result.buffer_length));
+    if (bytes == nullptr) return nullptr;
+    env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(result.buffer_length),
+                            reinterpret_cast<const jbyte*>(result.buffer));
+    return bytes;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeClearProfilingResult(
+    JNIEnv*, jclass, jlong delegate_handle) {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    const auto found = g_delegate_states.find(static_cast<uintptr_t>(delegate_handle));
+    if (found != g_delegate_states.end()) found->second.clear_profile(found->second.delegate_handle);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeDestroyQnnDelegate(
+    JNIEnv*, jclass, jlong delegate_handle) {
+    NativeDelegateState state{};
+    bool found_state = false;
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        const auto found = g_delegate_states.find(static_cast<uintptr_t>(delegate_handle));
+        if (found != g_delegate_states.end()) {
+            state = found->second;
+            g_delegate_states.erase(found);
+            found_state = true;
+        }
+    }
+    if (!found_state) return;
+    state.destroy(state.delegate_handle);
+    dlclose(state.library_handle);
 }

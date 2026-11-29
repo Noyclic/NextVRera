@@ -15,6 +15,7 @@ import java.util.zip.ZipOutputStream
 object DiagnosticBundleExporter {
     private const val MAX_TRACE_FILES = 12
     private const val MAX_ARCHIVED_REPORTS = 3
+    private const val MAX_PROFILE_FILES = 4
 
     fun writeZip(
         context: Context,
@@ -35,11 +36,13 @@ object DiagnosticBundleExporter {
                 "report/environment.txt",
                 ProbeResultFormatter.formatEnvironment(descriptor, inventory)
             )
+            val profiles = QnnProfileArtifactStore.recentFiles(app, MAX_PROFILE_FILES)
             writeText(zip, "report/export-manifest.txt", buildString {
                 appendLine("format=NextVRera DSP diagnostic bundle")
-                appendLine("version=2")
+                appendLine("version=3")
                 appendLine("containsRawNativeTombstones=true")
                 appendLine("containsPreviousSessions=true")
+                appendLine("containsQnnPerOpProfilerOutput=${profiles.isNotEmpty()}")
                 appendLine("operatorPlacementIsNotVerifiedUnlessExplicitlyRecorded=true")
                 appendLine("exportedAt=${java.time.Instant.now()}")
             })
@@ -65,6 +68,11 @@ object DiagnosticBundleExporter {
 
             traces.forEach { file ->
                 zip.putNextEntry(ZipEntry("native-tombstones/${file.name}"))
+                BufferedInputStream(file.inputStream()).use { input -> input.copyTo(zip) }
+                zip.closeEntry()
+            }
+            profiles.forEach { file ->
+                zip.putNextEntry(ZipEntry("qnn-profiles/${file.name}"))
                 BufferedInputStream(file.inputStream()).use { input -> input.copyTo(zip) }
                 zip.closeEntry()
             }
