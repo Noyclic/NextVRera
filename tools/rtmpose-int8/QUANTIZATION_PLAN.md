@@ -60,6 +60,8 @@ the official MMPose family, with two model-specific graph rewrites:
   reduce-sum, preserving the mathematical operation while avoiding a known
   delegate issue.
 
+The reference implementation is maintained in `john-rocky/LiteRT-Models` and is MIT-licensed; its exact hand conversion script is pinned in the exporter source header and its license notice is preserved in `third_party/licenses/LiteRT-Models-MIT.txt`. Its published conversion script creates FP32 and FP16 artifacts; it does not itself implement the PT2E INT8 path added here.
+
 The hand model has no neck/PixelShuffle path. The reference reports
 `[1,3,256,256]` input and ordered `simcc_x` / `simcc_y` outputs
 `[1,21,512]`, and documents high PyTorch/LiteRT parity on its tested devices.
