@@ -37,6 +37,17 @@ This check prevents a known FastRPC visibility failure from being mistaken for a
 
 Reference: [AOSP native library namespaces](https://source.android.com/docs/core/permissions/namespaces_libraries).
 
+## QNN profiler API inventory
+
+After the QNN delegate constructor returns, the report records:
+- declared Java methods/fields on the pinned QNN delegate wrapper and TensorFlow Lite delegate interface;
+- whether the native QNN delegate library exports its documented profiler entry points;
+- whether QNN profile API symbols are visible from the packaged backend libraries.
+
+This is a read-only capability inventory. It does not enable profiling, invoke profiler functions, alter delegate options, or establish DSP placement. Qualcomm documents native delegate profiling with `kBasicProfiling` / `kPerOpProfiling` and `TfLiteQnnDelegateGetProfilingResult()`; the next implementation step depends on confirming how those C APIs can be safely reached with the exact packaged 2.34.0 ABI.
+
+Reference: [Qualcomm TFLite delegate profiling tutorial](https://docs.qualcomm.com/nav/home/tutorial_qtld_profiler.html).
+
 ## Crash recovery
 
 - Every diagnostic run writes an app-private, synchronously flushed journal under `noBackupFilesDir`.

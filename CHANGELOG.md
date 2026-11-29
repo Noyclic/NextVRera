@@ -2,6 +2,16 @@
 
 ## 2026-11-29
 
+### QNN profiler API surface diagnostics
+- Record the actual Java methods and fields shipped by QNN 2.34.0's `QnnDelegate` wrapper and TensorFlow Lite `Delegate` interfaces.
+- Add a read-only native `dlsym` inventory for Qualcomm's delegate profiling entry points (`TfLiteQnnDelegateGetProfilingResult`, clear/create/options/delete) and QNN profile symbols.
+- Keep the strict QNN execution path unchanged: the diagnostic does not call profiler APIs, mutate delegate options, or claim operator placement.
+- Build the native symbol inspector only into the isolated DSP probe APK and require it in CI package validation.
+- This identifies whether the pinned Java/native package exposes a supported route to per-op profiling before attempting a native integration.
+
+
+## 2026-11-29
+
 ### Qualcomm CDSP FastRPC visibility preflight
 - Declare optional `libcdsprpc.so` in the isolated DSP probe manifest, as required for apps targeting Android 12+ to request vendor native libraries explicitly.
 - Attempt to load the CDSP FastRPC client in the app class-loader namespace before constructing the QNN delegate or TensorFlow Lite Interpreter.

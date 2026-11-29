@@ -185,3 +185,27 @@ If the process died between a breadcrumb and its following completion event, tre
 4. Run strict QNN once, capture a fresh ZIP, and compare the last stage and Android exit record.
 5. Only then change QNN packaging, skeleton selection or dependency versions based on new evidence.
 6. Keep the main branch unchanged until review, CI and physical-device evidence are complete.
+
+
+## 10. Qualcomm delegate profiler API discovery
+
+Qualcomm's current TFLite delegate documentation describes a native profiling interface:
+- `TfLiteQnnDelegateProfilingOptions` includes `kProfilingOff`, `kBasicProfiling`, `kPerOpProfiling`, and `kLintingProfiling`;
+- `TfLiteQnnDelegateGetProfilingResult(delegate)` returns a byte buffer and length;
+- `TfLiteQnnDelegateClearProfilingResult(delegate)` clears accumulated profiling output.
+
+The detailed profiler format can include graph count, backend ID, RPC/accelerator execution times, and per-operation cycle counts. These are the kind of backend-side evidence needed to move beyond the current invocation-only verdict.
+
+Important version boundary: the publicly retrieved profiler tutorial is the current Qualcomm documentation, not a byte-for-byte header extracted from the Maven 2.34.0 AAR. Do not copy its struct layout into a native bridge or assume the Java wrapper exposes the C API.
+
+The probe therefore adds a read-only discovery step after QNN delegate construction:
+1. list declared methods/fields for the exact Java `QnnDelegate` and `QnnDelegate.Options` classes in the installed artifact;
+2. list the Java `org.tensorflow.lite.Delegate` handle interface and Interpreter options surface;
+3. use `dlopen` / `dlsym` to check whether the packaged `libQnnTFLiteDelegate.so` exports the documented profiler C functions and whether the QNN backend libraries export profile API symbols.
+
+This inspection does not call the profiling functions, mutate options, or dereference a delegate handle. It is intentionally non-invasive. The output will decide the next implementation route:
+- If the Java wrapper exposes profiling configuration and delegate handle access, use only those documented methods and capture the returned native profile buffer.
+- If it does not, obtain and verify the exact 2.34.0 header/ABI before implementing a native C-API delegate path. Do not guess struct offsets or reinterpret private Java fields.
+- If profiler symbols are absent, do not report profiling as supported by this packaged build; investigate a compatible Qualcomm SDK/delegate package before continuing.
+
+Reference: [Qualcomm TFLite delegate profiler tutorial](https://docs.qualcomm.com/nav/home/tutorial_qtld_profiler.html).

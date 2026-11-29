@@ -112,6 +112,11 @@ class DspModelProbe(
             val activeDelegate = QnnDelegate(qnnOptions)
             delegate = activeDelegate
             machine.advance(ProbeStage.QNN_DELEGATE_CREATED, "QnnDelegate constructor returned")
+            journal.appendBlock("QNN_JAVA_API_SURFACE", QnnProfilerApiSurface.capture())
+            journal.appendBlock(
+                "QNN_NATIVE_PROFILER_SYMBOLS",
+                NativeQnnSymbolProbe.inspect(nativeDir.orEmpty())
+            )
 
             stage = ProbeStage.DELEGATE_REGISTERING
             machine.advance(stage, "about to add QNN delegate to Interpreter.Options")

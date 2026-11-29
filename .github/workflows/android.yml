@@ -120,7 +120,8 @@ jobs:
           DSP_APK_FILES="$(unzip -Z1 "$DSP_APK")"
           for required in \
             "lib/arm64-v8a/libQnnDsp.so" \
-            "lib/arm64-v8a/libQnnDspV66Skel.so"; do
+            "lib/arm64-v8a/libQnnDspV66Skel.so" \
+            "lib/arm64-v8a/libqnn_dsp_probe_native.so"; do
             if ! grep -Fxq "$required" <<< "$DSP_APK_FILES"; then
               echo "Missing required QNN DSP payload: $required" | tee ci-results/dsp-probe-apk-validation.txt
               exit 1
