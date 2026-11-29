@@ -67,7 +67,7 @@ class CrashLogStore(context: Context) {
         if (!parent.exists() && !parent.mkdirs()) return@synchronized
         runCatching {
             val existing = if (file.isFile) file.readText().takeLast(MAX_FILE_CHARS) else ""
-            val combined = joinRecords(existing, value).takeLast(MAX_FILE_CHARS)
+            val combined = (existing + "\\n" + value).takeLast(MAX_FILE_CHARS)
             val temp = File(parent, "$FILE_NAME.tmp")
             FileOutputStream(temp, false).use { output ->
                 output.write(combined.toByteArray(Charsets.UTF_8))
@@ -84,12 +84,6 @@ class CrashLogStore(context: Context) {
     }
 
     companion object {
-        internal fun joinRecords(existing: String, value: String): String = when {
-            existing.isEmpty() -> value
-            existing.endsWith('\n') -> existing + value
-            else -> "$existing\n$value"
-        }
-
         const val FILE_NAME = "dsp-probe-crash-log.txt"
         private const val MAX_FILE_CHARS = 256 * 1024
         private const val MAX_STACK_CHARS = 64 * 1024

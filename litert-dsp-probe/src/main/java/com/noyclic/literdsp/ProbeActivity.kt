@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.view.ViewGroup
 import android.widget.TextView
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -118,9 +119,9 @@ class ProbeActivity : Activity() {
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             setBackgroundColor(Color.BLACK)
-            addView(page, ScrollView.LayoutParams(
-                ScrollView.LayoutParams.MATCH_PARENT,
-                ScrollView.LayoutParams.WRAP_CONTENT
+            addView(page, ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
             ))
         }
         setContentView(scroll)

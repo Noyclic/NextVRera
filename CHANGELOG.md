@@ -2,6 +2,10 @@
 
 ## 2026-11-29
 
+### Android CI compile fix
+- Replace the inaccessible ScrollView.LayoutParams reference with the public ViewGroup.LayoutParams API when attaching the diagnostic page to the scroll container.
+- Fixes the three Kotlin unresolved-reference errors reported at ProbeActivity.kt lines 121–123; no runtime behavior or DSP backend selection changes.
+
 ### LiteRT DSP probe crash-log formatting
 - Separate crash records with real newline characters instead of literal backslash-n text, and avoid a leading blank line in a new crash log.
 - Fix the crash-log copy confirmation/error text to render on separate lines.
