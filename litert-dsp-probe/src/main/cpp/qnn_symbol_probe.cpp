@@ -100,7 +100,7 @@ Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeInspect(
     const std::string directory = jstring_to_string(env, native_library_dir);
     if (directory.empty()) return env->NewStringUTF("nativeSymbolProbe=invalid-input");
     std::ostringstream output;
-    const std::array<const char*, 7> delegate_symbols = {
+    const std::array<const char*, 8> delegate_symbols = {
         "tflite_plugin_create_delegate", "tflite_plugin_destroy_delegate",
         "TfLiteQnnDelegateOptionsDefault", "TfLiteQnnDelegateCreate",
         "TfLiteQnnDelegateGetProfilingResult", "TfLiteQnnDelegateClearProfilingResult",
@@ -118,7 +118,7 @@ Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeInspect(
         if (delegate_library == nullptr) {
             const char* error = dlerror();
             output << "qnn.delegateApiVersion=unavailable; "
-                   << (error == nullptr ? "unknown linker error" : error) << '\\n';
+                   << (error == nullptr ? "unknown linker error" : error) << '\n';
         } else {
             dlerror();
             auto get_api_version = reinterpret_cast<GetApiVersion>(
@@ -126,11 +126,11 @@ Java_com_noyclic_literdsp_NativeQnnExternalDelegate_nativeInspect(
             const char* error = dlerror();
             if (get_api_version == nullptr || error != nullptr) {
                 output << "qnn.delegateApiVersion=unavailable; "
-                       << (error == nullptr ? "symbol not exported" : error) << '\\n';
+                       << (error == nullptr ? "symbol not exported" : error) << '\n';
             } else {
                 const QnnDelegateApiVersion version = get_api_version();
                 output << "qnn.delegateApiVersion=" << version.major << '.'
-                       << version.minor << '.' << version.patch << '\\n';
+                       << version.minor << '.' << version.patch << '\n';
             }
             dlclose(delegate_library);
         }
