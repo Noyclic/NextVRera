@@ -2,6 +2,10 @@
 
 ## 2026-11-29
 
+### LiteRT DSP probe phone layout
+- Switch the standalone diagnostic screen to portrait orientation and place all actions plus the diagnostic journal in one vertically scrollable page, so controls remain reachable on phone-sized displays.
+
+
 ### Persistent application crash log for LiteRT DSP probe
 - Add an app-private bounded crash log that captures uncaught Java/Kotlin exceptions, thread name, exception type/message, stack trace and the last durable diagnostic journal context.
 - On the next launch, append Android `ApplicationExitInfo` records (including native crash reason/status, PSS/RSS and tombstone availability) to the crash log. Raw native tombstone protobuf files remain separately included in ZIP diagnostics.
