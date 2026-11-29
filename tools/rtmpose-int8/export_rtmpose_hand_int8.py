@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Build and validate an RTMPose-Hand INT8 LiteRT candidate from official MMPose weights.
 
-The model wrapper and SafeRMSNorm/GAU rewrites follow the published
-john-rocky/LiteRT-Models RTMPose-Hand conversion recipe (Apache-2.0).
+The model wrapper and SafeRMSNorm/GAU rewrites are adapted from the published
+john-rocky/LiteRT-Models RTMPose-Hand conversion recipe (MIT; see
+third_party/licenses/LiteRT-Models-MIT.txt):
+https://github.com/john-rocky/LiteRT-Models/blob/5adaa31a7e733cb126f30ec25652e020ee723ece/rtmhand/scripts/build_rtmhand.py
 This script adds a separate PT2E static-quantization experiment; it does not
 assume that conversion success implies integer I/O or QNN compatibility.
 """
