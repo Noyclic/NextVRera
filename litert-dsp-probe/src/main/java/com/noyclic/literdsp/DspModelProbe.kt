@@ -245,7 +245,7 @@ class DspModelProbe(
                         journal.info("qnn.profile.sha256", saved.sha256)
                         journal.info(
                             "qnn.profile.viewerCommand",
-                            "qtld-profile-viewer --input_profile_data ${saved.file.name} --topK 20 --output profiling_output.txt --num_warmup ${if (profileWarmupExcluded) 0 else 1}"
+                            "qtld-profile-viewer --input_profile_data qnn-profiles/${saved.file.name} --topK 20 --output profiling_output.txt --num_warmup ${if (profileWarmupExcluded) 0 else 1}"
                         )
                     } else {
                         profileStatus = "profile buffer returned but exceeded storage limits or could not be saved"

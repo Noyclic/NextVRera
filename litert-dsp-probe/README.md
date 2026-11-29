@@ -53,7 +53,7 @@ Qualcomm documents `profiling=2` as Per Op Profiling and exposes `TfLiteQnnDeleg
 To decode an exported profile on a machine with the matching QAIRT tools installed:
 
 ```bash
-qtld-profile-viewer --input_profile_data <profile-file.bin> --topK 20 --output profiling_output.txt --num_warmup 0
+qtld-profile-viewer --input_profile_data qnn-profiles/<profile-file.bin> --topK 20 --output profiling_output.txt --num_warmup 0
 ```
 
 References:
