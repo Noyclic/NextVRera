@@ -2,6 +2,13 @@
 
 ## 2026-11-29
 
+### LiteRT / Qualcomm DSP native payload loading
+- Explicitly enable Android native-library extraction in the isolated DSP probe so QNN's configured `nativeLibraryDir` can contain the shared libraries and Hexagon DSP skeleton files expected by the Qualcomm delegate.
+- Before crossing the native Interpreter-construction boundary, verify that `libQnnDsp.so` is an AArch64 ELF and `libQnnDspV66Skel.so` is a Hexagon ELF in the actual runtime directory; missing or misclassified payloads now produce a readable preflight failure instead of a blind native attempt.
+- Extend CI APK validation to require both DSP payload files in the arm64 package.
+- Keep this as a packaging/preflight correction, not a claim that the device's OEM firmware permits DSP execution or that operator placement is verified.
+
+
 ### LiteRT / Qualcomm DSP native crash investigation
 - Add an explicit no-delegate TensorFlow Lite reference control as a separate user-selected diagnostic action; it never runs automatically after a strict DSP failure and is never reported as a DSP pass.
 - Import the previous process exit history through Android `ApplicationExitInfo` on app startup; preserve native crash reason, signal status, process name, timestamp, PSS/RSS and the system description when available.
