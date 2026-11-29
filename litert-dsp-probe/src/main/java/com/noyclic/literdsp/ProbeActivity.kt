@@ -4,8 +4,10 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
@@ -14,6 +16,10 @@ import android.widget.TextView
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Standalone DSP diagnostic UI. The CPU reference control is deliberately a separate button and
+ * separate runner; it is never selected by a failed strict DSP test.
+ */
 class ProbeActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "NextVRera-QNN-DSP").apply { isDaemon = true }
@@ -23,12 +29,20 @@ class ProbeActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var install: Button
     private lateinit var probe: Button
+    private lateinit var reference: Button
+    private lateinit var export: Button
     @Volatile private var modelsReady = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         journal = ProbeJournal(this)
+        buildUi()
+        recoverPreviousProcessExit()
+        refreshModels()
+    }
+
+    private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(18, 18, 18, 18)
@@ -44,7 +58,13 @@ class ProbeActivity : Activity() {
             text = "Изолированный тест двух Qualcomm hand-моделей. Камера не используется; MediaPipe и основное приложение не затрагиваются."
             textSize = 13f
             setTextColor(0xffb8c5d0.toInt())
-            setPadding(0, 8, 0, 12)
+            setPadding(0, 8, 0, 8)
+        })
+        root.addView(TextView(this).apply {
+            text = "ВАЖНО: CPU reference — отдельный диагностический контроль без delegate. Это НЕ fallback и он не запускается автоматически при ошибке DSP."
+            textSize = 12f
+            setTextColor(0xffffcc80.toInt())
+            setPadding(0, 0, 0, 10)
         })
         install = Button(this).apply {
             text = "СКАЧАТЬ МОДЕЛИ · ~15 МБ"
@@ -57,38 +77,71 @@ class ProbeActivity : Activity() {
             setOnClickListener { runProbe() }
         }
         root.addView(probe)
+        reference = Button(this).apply {
+            text = "CPU REFERENCE CONTROL · БЕЗ DELEGATE"
+            isEnabled = false
+            setOnClickListener { runReferenceControl() }
+        }
+        root.addView(reference)
         root.addView(Button(this).apply {
             text = "КОПИРОВАТЬ ПОЛНЫЙ ОТЧЁТ"
-            setOnClickListener {
-                val report = journal.snapshot()
-                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("NextVRera QNN DSP report", report))
-                status.text = "$report\n\nОтчёт скопирован."
-            }
+            setOnClickListener { copyReport() }
         })
+        export = Button(this).apply {
+            text = "ЭКСПОРТИРОВАТЬ ZIP-ДИАГНОСТИКУ"
+            setOnClickListener { requestBundleExport() }
+        }
+        root.addView(export)
+
         val scroll = ScrollView(this)
         status = TextView(this).apply {
             text = journal.snapshot()
-            textSize = 13f
+            textSize = 12f
             setTextColor(0xffe0e8ef.toInt())
             typeface = android.graphics.Typeface.MONOSPACE
             setPadding(12, 16, 12, 16)
             setBackgroundColor(0xff101820.toInt())
+            setTextIsSelectable(true)
         }
         scroll.addView(status)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
-        refresh()
+        updateButtons()
     }
 
-    private fun refresh() {
+    private fun recoverPreviousProcessExit() {
+        status.text = journal.snapshot() + "\n\nПроверка истории предыдущего завершения процесса…"
+        worker.execute {
+            val records = ApplicationExitHistory.collect(this, journal)
+            val descriptor = DeviceDescriptorFactory.from(
+                nativeLibraryDir = applicationInfo.nativeLibraryDir.orEmpty(),
+                dataDirectory = applicationInfo.dataDir.orEmpty()
+            )
+            val inventory = NativeLibraryInventory.capture(this)
+            journal.appendBlock(
+                "STARTUP_ENVIRONMENT",
+                ProbeResultFormatter.formatEnvironment(descriptor, inventory)
+            )
+            val message = if (records.isEmpty()) {
+                "Новых записей ApplicationExitInfo не найдено."
+            } else {
+                "Импортировано записей о завершении процесса: ${records.size}. Native tombstone сохранён отдельно, если Android его предоставил."
+            }
+            journal.info("startup.recovery", message)
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) status.text = journal.snapshot() + "\n\n" + message
+            }
+        }
+    }
+
+    private fun refreshModels() {
         worker.execute {
             val ready = runCatching { ModelStore.installed(this) != null }.getOrDefault(false)
             modelsReady = ready
             runOnUiThread {
-                if (!isFinishing) {
-                    probe.isEnabled = ready && !busy.get()
-                    if (ready) status.text = "Обе модели установлены и SHA-256 проверены. Можно запускать DSP тест."
+                if (!isFinishing && !isDestroyed) {
+                    updateButtons()
+                    if (ready) status.text = journal.snapshot() + "\n\nОбе модели установлены и SHA-256 проверены."
                 }
             }
         }
@@ -104,14 +157,14 @@ class ProbeActivity : Activity() {
             journal.stage("MODEL_DOWNLOAD_COMPLETE")
             journal.info("detector", "${pair.detector.name} bytes=${pair.detector.length()}")
             journal.info("landmark", "${pair.landmark.name} bytes=${pair.landmark.length()}")
-            updateStatus(journal.snapshot() + "\nМодели проверены. Можно запускать DSP тест.")
+            updateStatus(journal.snapshot() + "\nМодели проверены. Выбери отдельный тестовый режим.")
         }
     }
 
     private fun runProbe() {
         executeExclusive("DSP_RUN_START", "Подготовка строгого QNN DSP теста…") {
             journal.begin()
-            journal.stage("MODEL_STORE_VERIFY")
+            journal.stage("DSP_RUN_START", "backend=QNN DSP_BACKEND; NNAPI=false; XNNPACK=false")
             val pair = checkNotNull(ModelStore.installed(this)) {
                 "Model files are missing or SHA-256 verification failed."
             }
@@ -124,14 +177,35 @@ class ProbeActivity : Activity() {
                 updateStatus(journal.snapshot())
                 DspModelProbe(this, model, journal).use { it.run() }
             }
-            journal.stage("RUN_COMPLETE", "Both model invocations returned")
+            journal.stage("RUN_COMPLETE", "Both strict QNN model invocations returned")
             journal.info("result", "PASS means invocation completed; DSP operator placement remains NOT_VERIFIED")
-            updateStatus(journal.snapshot() + "\n\nТест завершён. Operator placement: NOT_VERIFIED.")
+            updateStatus(journal.snapshot() + "\n\nСтрогий DSP тест завершён. Operator placement: NOT_VERIFIED.")
+        }
+    }
+
+    private fun runReferenceControl() {
+        executeExclusive("REFERENCE_RUN_START", "Запуск отдельного CPU reference control…") {
+            journal.begin()
+            journal.stage("REFERENCE_RUN_START", "explicit user choice; no QNN delegate; no fallback")
+            val pair = checkNotNull(ModelStore.installed(this)) {
+                "Model files are missing or SHA-256 verification failed."
+            }
+            for ((label, model) in listOf(
+                "PALM DETECTOR" to pair.detector,
+                "HAND LANDMARK" to pair.landmark
+            )) {
+                journal.stage("REFERENCE_MODEL_BEGIN", "$label · ${model.name}")
+                updateStatus(journal.snapshot())
+                ReferenceInterpreterProbe(this, model, journal).run()
+            }
+            journal.stage("REFERENCE_RUN_COMPLETE", "reference control complete; this does not prove DSP support")
+            journal.info("result", "CPU_REFERENCE_CONTROL only; do not compare this as a DSP pass")
+            updateStatus(journal.snapshot() + "\n\nCPU reference завершён отдельно. Это НЕ результат DSP и НЕ fallback.")
         }
     }
 
     /**
-     * All worker operations share one guarded lifecycle. Catchable failures are journaled;
+     * All UI-launched operations share one guarded lifecycle. Catchable failures are journaled;
      * native fatal signals still terminate the process, leaving the last durable breadcrumb.
      */
     private fun executeExclusive(stage: String, initialStatus: String, operation: () -> Unit) {
@@ -148,9 +222,8 @@ class ProbeActivity : Activity() {
             } finally {
                 busy.set(false)
                 runOnUiThread {
-                    if (!isFinishing) {
-                        install.isEnabled = true
-                        probe.isEnabled = modelsReady
+                    if (!isFinishing && !isDestroyed) {
+                        updateButtons()
                         status.text = journal.snapshot()
                     }
                 }
@@ -158,21 +231,80 @@ class ProbeActivity : Activity() {
         }
     }
 
+    private fun copyReport() {
+        val report = journal.snapshot()
+        runCatching {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("NextVRera QNN DSP report", report))
+            status.text = "$report\n\nОтчёт скопирован."
+        }.onFailure {
+            status.text = "$report\n\nНе удалось скопировать отчёт: ${it.message}"
+        }
+    }
+
+    private fun requestBundleExport() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_TITLE, "nextvrera-qnn-dsp-diagnostics.zip")
+        }
+        runCatching { startActivityForResult(intent, REQUEST_EXPORT_ZIP) }
+            .onFailure { status.text = "Не удалось открыть сохранение ZIP: ${it.message}" }
+    }
+
+    @Deprecated("Use Activity Result APIs in a future UI cleanup; this module intentionally keeps its UI dependency-light.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_EXPORT_ZIP || resultCode != RESULT_OK) return
+        val uri: Uri = data?.data ?: return
+        worker.execute {
+            val result = runCatching {
+                val stream = contentResolver.openOutputStream(uri)
+                    ?: error("Could not open ZIP destination.")
+                stream.use { DiagnosticBundleExporter.writeZip(this, it, journal) }
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    status.text = journal.snapshot() + if (result.isSuccess) {
+                        "\n\nZIP-диагностика экспортирована."
+                    } else {
+                        "\n\nОшибка экспорта ZIP: ${result.exceptionOrNull()?.message}"
+                    }
+                }
+            }
+        }
+    }
+
     private fun updateStatus(value: String) {
-        runOnUiThread { if (!isFinishing) status.text = value }
+        runOnUiThread { if (!isFinishing && !isDestroyed) status.text = value }
     }
 
     private fun setBusy(value: Boolean) {
         runOnUiThread {
-            if (!isFinishing) {
+            if (!isFinishing && !isDestroyed) {
                 install.isEnabled = !value
                 probe.isEnabled = !value && modelsReady
+                reference.isEnabled = !value && modelsReady
+                export.isEnabled = !value
             }
         }
+    }
+
+    private fun updateButtons() {
+        if (!::install.isInitialized) return
+        val enabled = !busy.get()
+        install.isEnabled = enabled
+        probe.isEnabled = enabled && modelsReady
+        reference.isEnabled = enabled && modelsReady
+        export.isEnabled = enabled
     }
 
     override fun onDestroy() {
         worker.shutdownNow()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val REQUEST_EXPORT_ZIP = 8031
     }
 }
