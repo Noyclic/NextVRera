@@ -34,6 +34,9 @@ jobs:
       - name: Test RTMPose INT8 tensor validator
         run: python -m unittest discover -s tools/rtmpose-int8 -p 'test_*.py' -v
 
+      - name: Check RTMPose exporter Python syntax
+        run: python -m py_compile tools/rtmpose-int8/validate_model.py tools/rtmpose-int8/export_rtmpose_hand_int8.py
+
       - name: Package source snapshot
         run: |
           set -euo pipefail
