@@ -97,3 +97,21 @@ route must be treated as experimental until all of the following pass:
 The repository intentionally does not claim that such a converter is already
 implemented. The validator regression tests run in Android CI but do not
 download model weights or create an INT8 artifact.
+
+## Preferred next converter prototype
+
+The preferred prototype is now the direct PyTorch route through Google's
+`litert-torch` converter, using PT2E static quantization with representative
+hand crops. This is better grounded than assuming MMDeploy's NCNN `--quant`
+flag creates TFLite.
+
+The published RTMPose-Hand FP16 reference documents a model-specific
+re-authoring step (SafeRMSNorm + GAU broadcast-reduce) before LiteRT conversion.
+Reproduce that wrapper and first prove FP32 parity with the official MMPose
+Hand5 checkpoint. Then apply PT2E static calibration and inspect the resulting
+artifact. A PT2E conversion succeeding does not guarantee INT8 external I/O or
+QNN compatibility; the artifact must pass this repository's validator and
+held-out parity tests before it is called an INT8 candidate.
+
+See [QUANTIZATION_PLAN.md](QUANTIZATION_PLAN.md) for the updated route and
+[Google LiteRT Torch PT2E API](https://github.com/google-ai-edge/litert-torch/blob/main/docs/pytorch_converter/README.md).
