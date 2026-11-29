@@ -70,3 +70,30 @@ The pose model is top-down and accepts one 256x256 crop. The optional detector
 is a separate graph and must not be confused with the pose model. See
 [`SOURCE_MODEL.md`](SOURCE_MODEL.md) and [`QUANTIZATION_PLAN.md`](QUANTIZATION_PLAN.md)
 for calibration and parity requirements.
+
+## Export-path finding (2026-11-29)
+
+The official MMDeploy MMPose deployment guide lists RTMPose export through its
+supported deployment backends, including ONNX Runtime. However, the official
+MMDeploy post-training quantization guide documents its PTQ workflow for NCNN;
+it does not establish a supported RTMPose-to-TFLite/LiteRT INT8 conversion.
+Therefore, do not pass an MMDeploy `--quant` flag and assume it creates a
+LiteRT-compatible INT8 file.
+
+References:
+- [MMDeploy MMPose deployment support](https://mmdeploy.readthedocs.io/en/stable/04-supported-codebases/mmpose.html)
+- [MMDeploy quantization workflow](https://github.com/open-mmlab/mmdeploy/blob/main/docs/en/02-how-to-run/quantize_model.md)
+- [MMPose deployment guide](https://mmpose.readthedocs.io/en/latest/user_guides/how_to_deploy.html)
+
+The remaining engineering task is to prove a conversion route that preserves
+the Hand5 SimCC graph and preprocessing. A candidate ONNX-to-TensorFlow/TFLite
+route must be treated as experimental until all of the following pass:
+1. FP32 exported graph parity against the original PyTorch checkpoint.
+2. TFLite FP32 conversion parity against the exported graph.
+3. Full integer PTQ with representative RGB crops and per-tensor metadata.
+4. Held-out decoded 21-joint parity against PyTorch and existing FP16 LiteRT.
+5. Operator compatibility and strict QNN HTP/DSP placement checks.
+
+The repository intentionally does not claim that such a converter is already
+implemented. The validator regression tests run in Android CI but do not
+download model weights or create an INT8 artifact.
