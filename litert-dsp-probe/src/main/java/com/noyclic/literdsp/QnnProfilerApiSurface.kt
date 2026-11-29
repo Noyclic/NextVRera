@@ -8,7 +8,7 @@ internal object QnnProfilerApiSurface {
         QnnDelegate::class.java.name,
         QnnDelegate.Options::class.java.name,
         "org.tensorflow.lite.Delegate",
-        "org.tensorflow.lite.Interpreter\$Options"
+        "org.tensorflow.lite.Interpreter\\$Options"
     )
 
     fun capture(): String = buildString {
@@ -18,20 +18,20 @@ internal object QnnProfilerApiSurface {
             val type = runCatching {
                 Class.forName(className, false, QnnDelegate::class.java.classLoader)
             }.getOrElse { failure ->
-                appendLine("api.classLoadError=$className:\${failure.javaClass.simpleName}:\${failure.message.orEmpty()}")
+                appendLine("api.classLoadError=$className:${failure.javaClass.simpleName}:${failure.message.orEmpty()}")
                 return@forEach
             }
             type.declaredConstructors
                 .map { constructor ->
-                    "api.constructor=\${Modifier.toString(constructor.modifiers)}(" +
+                    "api.constructor=${Modifier.toString(constructor.modifiers)}(" +
                         constructor.parameterTypes.joinToString(",") { it.typeName } + ")"
                 }
                 .sorted().forEach(::appendLine)
             type.declaredMethods
                 .filterNot { it.isSynthetic || it.isBridge }
                 .map { method ->
-                    val signature = "api.method=\${Modifier.toString(method.modifiers)} " +
-                        "\${method.returnType.typeName} \${method.name}(" +
+                    val signature = "api.method=${Modifier.toString(method.modifiers)} " +
+                        "${method.returnType.typeName} ${method.name}(" +
                         method.parameterTypes.joinToString(",") { it.typeName } + ")"
                     if (PROFILE_TERMS.containsMatchIn(signature)) candidates += signature
                     signature
@@ -40,14 +40,14 @@ internal object QnnProfilerApiSurface {
             type.declaredFields
                 .filterNot { it.isSynthetic }
                 .map { field ->
-                    val signature = "api.field=\${Modifier.toString(field.modifiers)} " +
-                        "\${field.type.typeName} \${field.name}"
+                    val signature = "api.field=${Modifier.toString(field.modifiers)} " +
+                        "${field.type.typeName} ${field.name}"
                     if (PROFILE_TERMS.containsMatchIn(signature)) candidates += signature
                     signature
                 }
                 .sorted().forEach(::appendLine)
         }
-        appendLine("api.profilingCandidates=\${candidates.size}")
+        appendLine("api.profilingCandidates=${candidates.size}")
         candidates.sorted().forEach(::appendLine)
     }
 
@@ -59,7 +59,7 @@ internal object NativeQnnSymbolProbe {
         System.loadLibrary("qnn_dsp_probe_native")
         inspectNative(nativeLibraryDir)
     } catch (failure: Throwable) {
-        "nativeSymbolProbe=unavailable; \${failure.javaClass.simpleName}: \${failure.message.orEmpty()}"
+        "nativeSymbolProbe=unavailable; ${failure.javaClass.simpleName}: ${failure.message.orEmpty()}"
     }
 
     @JvmStatic
