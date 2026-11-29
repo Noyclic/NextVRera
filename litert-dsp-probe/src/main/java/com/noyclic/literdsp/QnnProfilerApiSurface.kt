@@ -8,7 +8,7 @@ internal object QnnProfilerApiSurface {
         QnnDelegate::class.java.name,
         QnnDelegate.Options::class.java.name,
         "org.tensorflow.lite.Delegate",
-        "org.tensorflow.lite.Interpreter\\$Options"
+        "org.tensorflow.lite.Interpreter\$Options"
     )
 
     fun capture(): String = buildString {
