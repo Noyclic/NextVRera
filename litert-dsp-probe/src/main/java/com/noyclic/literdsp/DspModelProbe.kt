@@ -93,9 +93,15 @@ class DspModelProbe(
             delegate = activeDelegate
             journal.stage("QNN_DELEGATE_CREATED")
 
-            stage = "INTERPRETER_CONSTRUCTION"
-            journal.stage(stage, "adding strict DSP delegate")
+            stage = "TFLITE_ADD_DELEGATE"
+            journal.stage(stage, "about to call Interpreter.Options.addDelegate")
             options.addDelegate(activeDelegate)
+            journal.stage("TFLITE_DELEGATE_ADDED")
+
+            // Keep this boundary separate: delegate registration and interpreter graph
+            // construction execute different native code paths and need distinct breadcrumbs.
+            stage = "INTERPRETER_CONSTRUCTOR"
+            journal.stage(stage, "about to construct Interpreter and apply delegate to model graph")
             val active = Interpreter(modelBuffer, options)
             interpreter = active
             journal.stage("INTERPRETER_CREATED")
