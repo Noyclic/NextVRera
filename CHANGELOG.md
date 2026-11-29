@@ -2,6 +2,11 @@
 
 ## 2026-11-29
 
+### LiteRT DSP probe crash-log formatting
+- Separate crash records with real newline characters instead of literal backslash-n text, and avoid a leading blank line in a new crash log.
+- Fix the crash-log copy confirmation/error text to render on separate lines.
+- Align the manifest's requested orientation with the portrait-only diagnostic activity.
+
 ### LiteRT DSP probe phone layout
 - Switch the standalone diagnostic screen to portrait orientation and place all actions plus the diagnostic journal in one vertically scrollable page, so controls remain reachable on phone-sized displays.
 

@@ -259,9 +259,9 @@ class ProbeActivity : Activity() {
         runCatching {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("NextVRera crash log", report))
-            status.text = "$report\\n\\nЛог краша скопирован."
+            status.text = "$report\n\nЛог краша скопирован."
         }.onFailure {
-            status.text = "$report\\n\\nНе удалось скопировать лог краша: ${it.message}"
+            status.text = "$report\n\nНе удалось скопировать лог краша: ${it.message}"
         }
     }
 
