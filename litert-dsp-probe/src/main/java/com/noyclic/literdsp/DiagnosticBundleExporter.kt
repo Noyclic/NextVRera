@@ -24,6 +24,7 @@ object DiagnosticBundleExporter {
         val app = context.applicationContext
         ZipOutputStream(destination.buffered()).use { zip ->
             writeText(zip, "report/dsp-probe-last-report.txt", journal.snapshot())
+            writeText(zip, "report/dsp-probe-crash-log.txt", CrashLogStore(app).snapshot())
             val descriptor = DeviceDescriptorFactory.from(
                 nativeLibraryDir = app.applicationInfo.nativeLibraryDir.orEmpty(),
                 dataDirectory = app.applicationInfo.dataDir.orEmpty()
