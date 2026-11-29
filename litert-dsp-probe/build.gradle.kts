@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.gradle.api.tasks.testing.Test
 
 plugins {
     id("com.android.application")
@@ -43,4 +44,9 @@ dependencies {
     implementation("com.qualcomm.qti:qnn-runtime:2.34.0")
     implementation("com.qualcomm.qti:qnn-litert-delegate:2.34.0")
     testImplementation("junit:junit:4.13.2")
+}
+
+
+tasks.withType<Test>().configureEach {
+    testLogging { showStandardStreams = true }
 }
