@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-29
+
+### NextVRera / RTMPose INT8
+- Added a strict TFLite tensor-contract validator for future RTMPose-Hand INT8 artifacts.
+- Explicitly distinguish the existing FP16 GPU runner from an actual INT8 model; the validator does not claim quantization, numerical parity, or DSP/HTP placement.
+- Documented the independent ROI-detector requirement and staged device acceptance gates before provider registration.
+
+
 ## 2026-11-28
 
 ### NextVRera / emulator smoke coverage
