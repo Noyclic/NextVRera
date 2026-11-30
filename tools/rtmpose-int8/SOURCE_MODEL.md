@@ -1,0 +1,49 @@
+# RTMPose-Hand source model
+
+The INT8 work must start from the original MMPose Hand5 checkpoint, not from
+the already-converted FP16 TFLite file.
+
+## Pinned upstream artifacts
+
+- MMPose config:
+  `configs/hand_2d_keypoint/rtmpose/hand5/rtmpose-m_8xb256-210e_hand5-256x256.py`
+- Pose checkpoint:
+  `https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth`
+- Optional full-frame hand detector (not part of the pose checkpoint):
+  `https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/rtmdet_nano_8xb32-300e_hand-267f9c8f.pth`
+- Detector config:
+  `demo/mmdetection_cfg/rtmdet_nano_320-8xb32_hand.py`
+- Upstream project: OpenMMLab MMPose, Apache-2.0.
+
+These paths are the official MMPose hand demo artifacts. Keep the detector and
+top-down pose model separate: the 21-point RTMPose pose network accepts one
+256x256 hand crop; it is not a full-frame hand detector.
+
+## Calibration requirements
+
+Use representative, consented hand-crop images with the exact production
+preprocessing (RGB, 256x256, MMPose channel mean/std). Calibration must include:
+- left and right hands, different skin tones and lighting;
+- open palm, fist, pinch, pointing and crossed fingers;
+- near/far crops, partial occlusion, motion blur and background clutter;
+- the full range of crop scales expected from the runtime ROI tracker.
+
+Do not use the test/parity set for calibration. Record the dataset source,
+license/consent, crop-generation code and SHA-256 manifest. Do not commit
+private user camera frames to the repository.
+
+## Quantization acceptance
+
+A real INT8 candidate must be produced from the source checkpoint with a
+documented converter/export path and representative dataset. Preserve the
+SimCC output contract. Compare FP32/PyTorch reference, existing FP16 LiteRT,
+and INT8 output on a held-out set. Report:
+- per-keypoint Euclidean error in input pixels and source-image pixels;
+- mean / median / P95 / maximum error;
+- percentage of hands with all 21 keypoints within 2 px and 4 px;
+- argmax-bin agreement for X and Y;
+- failure rates on occlusion, blur, left/right and gesture subsets.
+
+The INT8 artifact is not accepted on tensor shapes alone. Do not convert an
+existing FP16 TFLite file by relabeling or by a second lossy conversion without
+a measured parity report.

@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-11-29
+
+### NextVRera / RTMPose INT8
+- Hardened the TFLite tensor validator against non-finite scales, invalid zero-point ranges, and malformed per-axis quantization metadata.
+- Clarified that the float-tensor inventory includes constants/intermediates and is not an operator-coverage verdict.
+- Added regression tests for valid INT8/UINT8 metadata, invalid scales/ranges/axes, FP16 rejection, SimCC shapes, and float-inventory wording.
+- Added the validator regression suite to the existing Android CI workflow.
+- Recorded the official MMDeploy limitation: RTMPose deployment export is documented, but its documented PTQ workflow does not establish a TFLite/LiteRT INT8 conversion path.
+- Identified Google LiteRT Torch PT2E static quantization as the preferred exporter prototype and recorded the existing RTMPose-Hand SafeRMSNorm/GAU graph rewrites that must be reproduced before parity testing.
+- Added an executable Hand5 PT2E static-quantization exporter prototype with calibration/held-out dataset separation, actual tensor metadata checks, decoded 21-joint parity reports, and optional FP16 reference comparison.
+- Added MIT attribution/license notice for the published RTMPose-Hand LiteRT conversion reference adapted by the exporter prototype; clarified that its upstream script itself produces FP32/FP16, not INT8.
+- Added Python regression and syntax checks to Android CI; these checks do not download model weights or claim that a device INT8 artifact exists.
+- Added a strict TFLite tensor-contract validator for future RTMPose-Hand INT8 artifacts.
+- Explicitly distinguish the existing FP16 GPU runner from an actual INT8 model; the validator does not claim quantization, numerical parity, or DSP/HTP placement.
+- Documented the independent ROI-detector requirement and staged device acceptance gates before provider registration.
+- Pinned the official MMPose Hand5 source checkpoint/config and documented calibration, held-out parity, and strict backend acceptance requirements.
+
+
 ## 2026-11-28
 
 ### NextVRera / emulator smoke coverage
