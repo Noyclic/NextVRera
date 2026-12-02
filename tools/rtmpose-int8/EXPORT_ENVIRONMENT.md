@@ -20,6 +20,9 @@ The pinned PyTorch 2.10 environment uses the documented
 in the export report. TorchAO 0.17.0's Python PT2E API supports PyTorch 2.10. MMEngine 0.10.6 includes the upstream fix for duplicate Adafactor registration introduced by newer PyTorch versions.
 The dependency set is a candidate reproducible environment, not yet a claim
 that every dependency combination is verified on the target Android device.
+The official checkpoint is loaded with PyTorch's safe `weights_only=True`
+loader and a narrow allowlist for NumPy metadata reconstruction; the exporter
+does not disable safe loading or enable unrestricted pickle deserialization.
 
 ## Run the pipeline smoke test
 

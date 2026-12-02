@@ -194,6 +194,7 @@ def build_torch_model(config: Path, checkpoint: str):
     import torch
     import torch.nn as nn
     import torch.nn.functional as functional
+    import numpy as np
 
     original_getsourcefile, injected_stubs = install_mmpose_import_stubs()
     try:
@@ -226,7 +227,18 @@ def build_torch_model(config: Path, checkpoint: str):
 
         ScaleNorm.forward = safe_rms_norm
         RTMCCBlock._forward = gau_broadcast_reduce
-        model = init_model(str(config), checkpoint, device="cpu").eval()
+        # The official OpenMMLab checkpoint contains NumPy objects in its
+        # metadata. Keep PyTorch's safe weights-only loader enabled and allow
+        # only the NumPy reconstruction primitives required by this trusted
+        # checkpoint; never fall back to unrestricted pickle loading.
+        safe_checkpoint_globals = [
+            np.core.multiarray._reconstruct,
+            np.core.multiarray.scalar,
+            np.ndarray,
+            np.dtype,
+        ]
+        with torch.serialization.safe_globals(safe_checkpoint_globals):
+            model = init_model(str(config), checkpoint, device="cpu").eval()
     finally:
         # The reference conversion recipe works around inspect on some
         # MMPose/MMCV combinations. Do not leak that process-wide monkeypatch,
@@ -723,6 +735,7 @@ def main() -> int:
             "resize": "Pillow bilinear from an already-square production hand ROI",
             "crop_contract": "crop generation and rotation must match the Android ROI tracker",
         },
+        "checkpoint_load_policy": "PyTorch weights_only=True with a narrow NumPy safe-global allowlist",
         "export_environment": {
             "python": sys.version.split()[0],
             "torch": str(torch.__version__),

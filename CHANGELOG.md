@@ -11,6 +11,7 @@
 - Audit every calibration/validation crop before export, reject corrupt/tiny/non-square/duplicate images and full-directory split leakage, and use seeded random sampling with per-file SHA-256 manifests instead of filename-prefix sampling.
 - Restore the process-wide `inspect.getsourcefile` hook after MMPose model initialization and avoid replacing already-imported optional modules with import stubs.
 - Add a manually triggered, pinned RTMPose-M Hand export smoke workflow that downloads the official checkpoint/config and tests real PT2E-to-LiteRT conversion with clearly marked synthetic fixtures; smoke artifacts are explicitly blocked from runtime eligibility.
+- Load official OpenMMLab checkpoint metadata using PyTorch's safe weights-only loader with a narrow NumPy safe-global allowlist, avoiding an unrestricted pickle fallback.
 - Added a fail-closed LiteRT operator graph audit: the exporter rejects float-connected compute operators and unsupported non-integer tensor types, and reports quantize/dequantize boundaries separately. Fixed negative/zero validation-limit handling.
 - Added regression tests for parity pass/fail, per-crop outliers, missing validation metrics, undersized validation sets, and invalid NaN/infinite thresholds.
 - Clarified that these thresholds are model-reference regression gates, not labeled ground-truth accuracy or proof of QNN DSP/HTP placement.
