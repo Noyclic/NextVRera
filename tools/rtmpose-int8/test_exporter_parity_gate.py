@@ -11,6 +11,7 @@ GOOD = {
     "image_count": 1,
     "max_image_mean_error_px": 0.8,
     "max_image_p95_error_px": 2.5,
+    "max_error_px": 3.1,
     "mean_error_px": 0.8,
     "p95_error_px": 2.5,
     "joints_within_4px_percent": 98.0,
@@ -23,24 +24,27 @@ class RtmposeParityGateTests(unittest.TestCase):
             metrics, "PyTorch reference", max_mean_error_px=2.0,
             max_p95_error_px=4.0, min_within_4px_percent=95.0,
             max_image_mean_error_px=4.0, max_image_p95_error_px=8.0,
+            max_joint_error_px=12.0,
         )
 
     def test_accepts_reference_parity_inside_thresholds(self):
         self.assertEqual(self.gate(GOOD), [])
 
     def test_thresholds_reject_nan_and_infinity(self):
-        self.assertFalse(parity_thresholds_valid(math.nan, 4.0, 95.0, 4.0, 8.0))
-        self.assertFalse(parity_thresholds_valid(2.0, math.inf, 95.0, 4.0, 8.0))
-        self.assertFalse(parity_thresholds_valid(2.0, 4.0, math.nan, 4.0, 8.0))
-        self.assertFalse(parity_thresholds_valid(2.0, 4.0, 95.0, math.inf, 8.0))
+        self.assertFalse(parity_thresholds_valid(math.nan, 4.0, 95.0, 4.0, 8.0, 12.0))
+        self.assertFalse(parity_thresholds_valid(2.0, math.inf, 95.0, 4.0, 8.0, 12.0))
+        self.assertFalse(parity_thresholds_valid(2.0, 4.0, math.nan, 4.0, 8.0, 12.0))
+        self.assertFalse(parity_thresholds_valid(2.0, 4.0, 95.0, math.inf, 8.0, 12.0))
+        self.assertFalse(parity_thresholds_valid(2.0, 4.0, 95.0, 4.0, 8.0, math.inf))
 
     def test_thresholds_reject_invalid_ranges_and_accept_boundaries(self):
-        self.assertFalse(parity_thresholds_valid(0.0, 4.0, 95.0, 4.0, 8.0))
-        self.assertFalse(parity_thresholds_valid(2.0, -1.0, 95.0, 4.0, 8.0))
-        self.assertFalse(parity_thresholds_valid(2.0, 4.0, 100.1, 4.0, 8.0))
-        self.assertFalse(parity_thresholds_valid(2.0, 4.0, 95.0, 0.0, 8.0))
-        self.assertTrue(parity_thresholds_valid(2.0, 4.0, 0.0, 4.0, 8.0))
-        self.assertTrue(parity_thresholds_valid(2.0, 4.0, 100.0, 4.0, 8.0))
+        self.assertFalse(parity_thresholds_valid(0.0, 4.0, 95.0, 4.0, 8.0, 12.0))
+        self.assertFalse(parity_thresholds_valid(2.0, -1.0, 95.0, 4.0, 8.0, 12.0))
+        self.assertFalse(parity_thresholds_valid(2.0, 4.0, 100.1, 4.0, 8.0, 12.0))
+        self.assertFalse(parity_thresholds_valid(2.0, 4.0, 95.0, 0.0, 8.0, 12.0))
+        self.assertFalse(parity_thresholds_valid(2.0, 4.0, 95.0, 4.0, 8.0, 0.0))
+        self.assertTrue(parity_thresholds_valid(2.0, 4.0, 0.0, 4.0, 8.0, 12.0))
+        self.assertTrue(parity_thresholds_valid(2.0, 4.0, 100.0, 4.0, 8.0, 12.0))
 
     def test_rejects_excessive_mean_error(self):
         errors = self.gate({**GOOD, "mean_error_px": 2.1})
@@ -67,7 +71,7 @@ class RtmposeParityGateTests(unittest.TestCase):
 
     def test_rejects_negative_error_metrics(self):
         for key in ("mean_error_px", "p95_error_px",
-                    "max_image_mean_error_px", "max_image_p95_error_px"):
+                    "max_image_mean_error_px", "max_image_p95_error_px", "max_error_px"):
             with self.subTest(key=key):
                 self.assertTrue(self.gate({**GOOD, key: -0.01}))
 
@@ -91,6 +95,10 @@ class RtmposeParityGateTests(unittest.TestCase):
     def test_rejects_single_crop_p95_outlier(self):
         errors = self.gate({**GOOD, "max_image_p95_error_px": 8.1})
         self.assertTrue(any("worst per-image P95 drift" in item for item in errors))
+
+    def test_rejects_one_catastrophic_joint_hidden_by_global_p95(self):
+        errors = self.gate({**GOOD, "max_error_px": 12.1})
+        self.assertTrue(any("worst single-joint drift" in item for item in errors))
 
 
 if __name__ == "__main__":
