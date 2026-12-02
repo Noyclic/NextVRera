@@ -3,6 +3,7 @@
 ## 2026-12-02
 
 ### RTMPose-M Hand INT8 CI reliability
+- Added a scoped Python 3.11 compatibility alias for legacy `chumpy` import (`inspect.getargspec` → `inspect.getfullargspec`) and immediately restores the original `inspect` API after import. The preceding run installed all pinned dependencies but failed before model preflight because chumpy 0.70 still calls the removed API; this fix is isolated to import-time compatibility.
 - Removed eager imports of `mmdet.structures` and `mmdet.structures.bbox` from the RTMPose-only exporter setup. Upstream MMPose inference uses `mmpose.structures`; MMDetection's detector data-sample/bbox initializer loads mask/RoI operators and `mmcv.ops.roi_align`, which is unrelated to the CSPNeXt hand model and unavailable in `mmcv-lite`. Keep the real MMDetection registry/backbone/utilities.
 - Moved the complete RTMPose exporter/validator Python regression suite into the dedicated smoke workflow before the expensive PyTorch/MMEngine installation, so import-stub regressions fail fast and are verified by the same push-triggered pipeline.
 - Fixed a regression exposed by the Android CI Python suite: an existing `sys.modules[\`mmdet\`]` sentinel without package metadata is preserved but no longer mistaken for an installed MMDetection package. Real MMDetection packages still take the selective upstream CSPNeXt import path; optional import stubs remain limited to missing package modules.
