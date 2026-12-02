@@ -5,6 +5,7 @@
 ### NextVRera / RTMPose INT8
 - Hardened optional MMPose/MMDetection import-stub setup so partial initialization failures restore `inspect.getsourcefile` and remove only temporary modules injected by the failed attempt; added a regression test.
 - Pin and verify the exact official RTMPose-M Hand config, inherited runtime config, and checkpoint SHA-256 before executing the config or applying the narrow PyTorch safe-global allowlist; reject unpinned or remote checkpoint paths.
+- Keep the verified checkpoint as a `Path` for integrity reporting but pass a string to MMPose and serialize its path as text in the JSON report.
 - Hardened the Hand5 PT2E exporter so an exported candidate is rejected when decoded 21-joint parity exceeds explicit mean/P95/fraction-within-4px thresholds against the PyTorch source and optional FP16 reference.
 - Added global and per-crop decoded-keypoint parity gates so one badly degraded crop cannot be hidden by a good dataset average; reject non-finite thresholds and metrics.
 - Hardened parity-report validation against negative pixel errors, out-of-range percentages, and malformed/non-integral sample counts.
