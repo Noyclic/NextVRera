@@ -36,8 +36,9 @@ The validator requires:
 
 The validator reports only a tensor-contract pass. The exporter additionally
 audits operator-connected tensors and rejects a candidate when a compute op is
-connected to float16/float32/bfloat16 tensors (Quantize/Dequantize boundaries
-are reported separately). This is still not proof of QNN support or backend
+connected to float16/float32/bfloat16 or unsupported non-integer tensor types
+(Quantize/Dequantize boundaries are reported separately; int32/int64/bool are
+allowed for accumulators and shape/index plumbing). This is still not proof of QNN support or backend
 placement: strict HTP and DSP device tests remain mandatory.
 
 ## Remaining acceptance gates
