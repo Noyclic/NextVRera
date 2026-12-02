@@ -129,4 +129,19 @@ class EndGvrCompatibilityTest {
 
         assertEquals(EndGvrClassification.NO_GEAR_VR_EVIDENCE, result.classification)
     }
+
+    @Test
+    fun recognizesVrApiAndIntegrationLoaderAsLegacyDependencies() {
+        val result = EndGvrCompatibility.inspect(
+            packageName = "com.example.oldunityvr",
+            metadataKeys = emptyList(),
+            requiredFeatures = emptyList(),
+            archiveEntries = listOf("lib/arm64-v8a/libunity.so"),
+            nativeStringReferences = listOf("libvrapi.so", "libvrintegrationloader.so", "ovrp_GetNativeSDKVersion")
+        )
+
+        assertEquals(EndGvrClassification.LEGACY_OCULUS_MOBILE_SDK, result.classification)
+        assertTrue(result.legacyOculusMarkers.any { it.contains("libvrapi.so") })
+        assertTrue(result.legacyOculusMarkers.any { it.contains("libvrintegrationloader.so") })
+    }
 }

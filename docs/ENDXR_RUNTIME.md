@@ -106,3 +106,8 @@ The OpenSaberVR-Quest source project is an older Unity Android Quest build: its 
 The APK analyzer now classifies libOVRPlugin.so, OVRPlugin AAR/DLL artifacts and selected OVR wrapper/native markers as legacy Oculus Unity XR evidence. It does not treat these as Khronos OpenXR calls. When an APK bundles both an OpenXR loader and OVRPlugin markers, the analyzer retains an OpenXR candidate route but emits a hybrid-provider warning: only runtime telemetry can establish which Unity provider the game actually selected. A legacy-only OVRPlugin build is not sent through the EndXR OpenXR preflight.
 
 This classification is diagnostic only. It does not implement VrApi/OVRPlugin compatibility. To run this old Unity build without rebuilding it, NextVRera would need a separate, substantial OVRPlugin/VrApi compatibility layer (including display lifecycle, tracking, input and native graphics interop). Alternatively, the game would need a source-level rebuild using Khronos OpenXR. Neither path is claimed complete here.
+
+
+### Companion legacy Oculus runtime libraries
+
+The analyzer also treats ELF string-table references to libvrapi.so and libvrintegrationloader.so as legacy Oculus runtime dependencies. The latter is a companion integration library used alongside VrApi by some Unity/Oculus builds. This helps identify a legacy client even when these are system DT_NEEDED dependencies and are not packaged as APK files themselves. The signal remains static evidence only; it does not prove which native entry points are called at runtime.

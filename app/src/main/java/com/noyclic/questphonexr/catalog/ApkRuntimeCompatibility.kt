@@ -703,6 +703,7 @@ object ApkRuntimeCompatibility {
             "ovrmanager",
             "ovrcamerarig",
             "ovrp_",
+            "vrintegrationloader",
             "meta.xr"
         ).any(normalized::contains)
     }
@@ -725,7 +726,7 @@ object ApkRuntimeCompatibility {
     private fun looksLikeSdkRuntimeReference(value: String): Boolean {
         val normalized = value.lowercase()
         return listOf(
-            "vrapi", "ovr", "ovrp_", "oculus", "samsung.android.hmt",
+            "vrapi", "ovr", "ovrp_", "vrintegrationloader", "oculus", "samsung.android.hmt",
             "samsung.android.vr", "gearvr", "gear_vr", "gear-vr",
             "openxr", "openvr", "steamvr"
         ).any { marker -> normalized.contains(marker) }

@@ -3,7 +3,7 @@
 ## 2026-12-02
 
 ### Legacy Oculus Unity XR detection for Quest APK compatibility
-- Extend EndGvr's legacy Oculus classifier beyond libvrapi.so to recognize libOVRPlugin.so, OVRPlugin AAR/DLL payloads, and specific OVRPlugin/OVRManager/OVRCameraRig/ovrp_* markers.
+- Extend EndGvr's legacy Oculus classifier beyond libvrapi.so to recognize libOVRPlugin.so, libvrintegrationloader.so, OVRPlugin AAR/DLL payloads, libvrapi.so/vrintegrationloader DT_NEEDED strings, and specific OVRPlugin/OVRManager/OVRCameraRig/ovrp_* markers.
 - Route legacy-only Oculus Unity XR APKs to the legacy compatibility path instead of incorrectly presenting them as ordinary Quest-runtime candidates for the OpenXR preflight.
 - Keep hybrid APKs containing both OpenXR Loader and legacy OVR markers on the OpenXR candidate route, but add an explicit warning that static packaging cannot prove which Unity XR provider is selected at runtime.
 - Add regression tests for OVRPlugin native library and wrapper markers, update the existing OVR-only route expectation, and preserve the Gear VR vs generic Oculus distinction.
@@ -122,3 +122,5 @@
   on device.
 - Kept camera selection policy unchanged: the front camera remains opt-in and is never enabled
   automatically.
+
+- Extend legacy Oculus dependency detection to include the companion libvrintegrationloader.so and ELF references to libvrapi.so, including system DT_NEEDED strings that are not APK payload files.
