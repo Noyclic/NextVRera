@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-02
+
+### LiteRT DSP Interpreter construction hardening
+- Route strict DSP execution through Qualcomm's packaged Java `QnnDelegate` wrapper, matching the established Interpreter integration pattern already used by the HTP probe with TensorFlow Lite 2.16.1 and QNN 2.34.0.
+- Stop injecting the experimental JNI-created external `TfLiteDelegate*` into `Interpreter.Options`; its exact native ABI compatibility with the pinned Interpreter build has not been independently established.
+- Keep the native external-delegate/profiler bridge in the repository for investigation, but do not instantiate it in the active inference path. Per-op profiling is explicitly disabled rather than inferred from symbol presence.
+- Preserve strict `DSP_BACKEND`, NNAPI/XNNPACK disabled, the UINT8 I/O preflight, and no automatic GPU/CPU fallback.
+- CI compilation and JVM coverage remain required; physical Redmi Note 13 DSP invocation and operator placement are not claimed by this code change.
+
+
 ## 2026-11-29
 
 ### QNN DSP FLOAT32 compatibility gate
