@@ -51,13 +51,27 @@ jobs:
           python -m pip install -r tools/rtmpose-int8/requirements-export.txt
           python -m pip check
           python - <<'PY'
+          import inspect, sys
+          from pathlib import Path
           import torch, torchao, litert_torch
-          from mmpose.apis import init_model
           from ai_edge_litert.interpreter import Interpreter
+
+          sys.path.insert(0, str(Path("tools/rtmpose-int8").resolve()))
+          from export_rtmpose_hand_int8 import install_mmpose_import_stubs
+          original_getsourcefile, injected_stubs = install_mmpose_import_stubs()
+          try:
+              from mmpose.apis import init_model
+              print("MMPose API import with exporter compatibility shim: OK")
+          finally:
+              inspect.getsourcefile = original_getsourcefile
+              for module_name, stub_module in injected_stubs.items():
+                  if sys.modules.get(module_name) is stub_module:
+                      del sys.modules[module_name]
+
           print("torch:", torch.__version__)
           print("torchao:", getattr(torchao, "__version__", "unknown"))
           print("litert_torch:", getattr(litert_torch, "__version__", "unknown"))
-          print("MMPose and LiteRT interpreter imports: OK")
+          print("LiteRT interpreter import: OK")
           PY
 
       - name: Download official RTMPose-M Hand source files
