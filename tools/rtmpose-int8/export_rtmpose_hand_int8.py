@@ -318,8 +318,7 @@ def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
             # the detector-only NMS/RoI operators.
             load_real_mmdet_cspnext()
             for name in (
-                "mmdet.models.utils", "mmdet.structures",
-                "mmdet.structures.bbox", "mmdet.utils",
+                "mmdet.structures", "mmdet.structures.bbox", "mmdet.utils",
             ):
                 register(name)
         else:
