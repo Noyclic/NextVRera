@@ -1,3 +1,17 @@
+## 2026-12-02
+
+### Align the isolated DSP probe with Qualcomm QAIRT 2.42
+- Upgrade only `:litert-dsp-probe` to TensorFlow Lite Interpreter 2.17.0, QNN Runtime 2.42.0 and QNN LiteRT Delegate 2.42.0, matching the Qualcomm hand-gesture W8A8 release toolchain.
+- Keep the strict `DSP_BACKEND` route, MobileNet INT8 control, explicit CPU reference action, and the existing V66 skeleton preflight. No HTP selection or automatic fallback is introduced.
+- Emit the pinned runtime/delegate/Interpreter dependency versions in each diagnostic report so device results can be tied to the exact APK.
+- Bump the isolated probe APK to 0.5.0. The main NextVRera app, MediaPipe default tracker and HTP probe dependencies are unchanged.
+- This is a compatibility upgrade to validate on-device, not a claim that the new runtime already passes on the Redmi or that the FLOAT32 hand models have become DSP-compatible.
+
+### Remove the inactive native delegate-construction prototype
+- Replace the unused custom JNI `TfLiteDelegate*` creation/profiling bridge with a read-only QNN library/symbol inspector.
+- Stop calling the unverified native delegate ABI or the guessed delegate API-version function signature. The active inference path continues to use Qualcomm's packaged Java `QnnDelegate`.
+- Per-op profiling remains disabled and operator placement remains `NOT_VERIFIED` until a supported profile path is independently validated.
+
 # Changelog
 
 ## 2026-12-02
