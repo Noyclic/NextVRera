@@ -267,7 +267,7 @@ def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
         raise
 
 
-def build_torch_model(config: Path, checkpoint: str):
+def build_torch_model(config: Path, checkpoint: str | Path):
     import torch
     import torch.nn as nn
     import torch.nn.functional as functional
@@ -323,7 +323,7 @@ def build_torch_model(config: Path, checkpoint: str):
         if uint8_dtype is not None:
             safe_checkpoint_globals.append(uint8_dtype)
         with torch.serialization.safe_globals(safe_checkpoint_globals):
-            model = init_model(str(config), checkpoint, device="cpu").eval()
+            model = init_model(str(config), str(checkpoint), device="cpu").eval()
     finally:
         # The reference conversion recipe works around inspect on some
         # MMPose/MMCV combinations. Do not leak that process-wide monkeypatch,
@@ -847,7 +847,7 @@ def main() -> int:
         "model_size_bytes": args.output.stat().st_size,
         "model_sha256": sha256_file(args.output),
         "source_config": str(args.config),
-        "source_checkpoint": args.checkpoint,
+        "source_checkpoint": str(args.checkpoint),
         "source_checkpoint_sha256": source_hashes["checkpoint"],
         "source_config_sha256": source_hashes["config"],
         "source_base_runtime_sha256": source_hashes["base_runtime"],
