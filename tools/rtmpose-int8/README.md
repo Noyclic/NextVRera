@@ -160,11 +160,12 @@ but QNN HTP/DSP compatibility still requires physical-device testing. Exit code 
 or parity gate; exit code 3 means conversion or inference failed.
 
 Default reference-parity gates are mean decoded-joint drift <= 2 px, global
-P95 drift <= 4 px, at least 95% of decoded joints within 4 px, and per-crop
-mean/P95 drift <= 4/8 px. The per-crop limits prevent one badly degraded hand
-from disappearing inside a large global validation average. These are
-configurable with `--max-mean-error-px`, `--max-p95-error-px`, and
-`--min-within-4px-percent`. They are engineering regression thresholds, not
+P95 drift <= 4 px, at least 95% of decoded joints within 4 px, per-crop
+mean/P95 drift <= 4/8 px, and no single joint drifting by more than 12 px.
+The per-crop and single-joint limits prevent a badly degraded hand or one
+catastrophic landmark from disappearing inside a global validation average.
+These are configurable with `--max-mean-error-px`, `--max-p95-error-px`,
+`--min-within-4px-percent`, and `--max-joint-error-px`. They are engineering regression thresholds, not
 ground-truth accuracy claims: parity only measures agreement with the source
 model. A passing candidate still needs labeled accuracy review and strict QNN
 HTP and DSP device tests before runtime integration.
