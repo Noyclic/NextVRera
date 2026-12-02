@@ -70,6 +70,59 @@ class TensorRecordTests(unittest.TestCase):
         self.assertTrue(record["has_valid_affine_quantization"])
 
 
+class FakeInterpreter:
+    def __init__(self, tensors, ops, expose=True):
+        self._tensors = tensors
+        self._ops = ops
+        if not expose:
+            self._get_ops_details = None
+
+    def get_tensor_details(self):
+        return self._tensors
+
+    def _get_ops_details(self):
+        return self._ops
+
+
+class GraphAuditTests(unittest.TestCase):
+    def make_tensor(self, index, dtype):
+        return {
+            "name": f"tensor_{index}", "index": index, "shape": [1],
+            "dtype": dtype,
+            "quantization_parameters": {
+                "scales": [0.1] if dtype in ("int8", "uint8") else [],
+                "zero_points": [0] if dtype in ("int8", "uint8") else [],
+                "quantized_dimension": 0,
+            },
+        }
+
+    def test_accepts_integer_compute_with_quantize_dequantize_boundaries(self):
+        interpreter = FakeInterpreter(
+            [self.make_tensor(0, "int8"), self.make_tensor(1, "float32"),
+             self.make_tensor(2, "int8")],
+            [{"op_name": "DEQUANTIZE", "inputs": [0], "outputs": [1]},
+             {"op_name": "QUANTIZE", "inputs": [1], "outputs": [2]}],
+        )
+        report = validator.audit_operator_graph(interpreter)
+        self.assertEqual(report["status"], "FULL_INTEGER_GRAPH_PASS")
+        self.assertEqual(report["float_compute_operator_count"], 0)
+
+    def test_rejects_float_compute_operator(self):
+        interpreter = FakeInterpreter(
+            [self.make_tensor(0, "float32"), self.make_tensor(1, "float32")],
+            [{"op_name": "CONV_2D", "inputs": [0], "outputs": [1]}],
+        )
+        report = validator.audit_operator_graph(interpreter)
+        self.assertEqual(report["status"], "REJECTED")
+        self.assertEqual(report["float_compute_operator_count"], 1)
+
+    def test_fails_closed_when_operator_details_unavailable(self):
+        interpreter = FakeInterpreter([], [], expose=False)
+        report = validator.audit_operator_graph(interpreter)
+        self.assertEqual(report["status"], "UNVERIFIED")
+        self.assertTrue(report["errors"])
+
+
 class ContractTests(unittest.TestCase):
     def setUp(self):
         self.inputs = [tensor("image", (1, 3, 256, 256), index=0)]
