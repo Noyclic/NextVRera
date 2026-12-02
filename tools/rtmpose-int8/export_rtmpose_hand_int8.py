@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and validate an RTMPose-Hand INT8 LiteRT candidate from official MMPose weights.
+"""Build and validate an RTMPose-M Hand INT8 LiteRT candidate from official MMPose weights.
 
 The model wrapper and SafeRMSNorm/GAU rewrites are adapted from the published
 john-rocky/LiteRT-Models RTMPose-Hand conversion recipe (MIT; see
@@ -140,7 +140,7 @@ def build_torch_model(config: Path, checkpoint: str):
 
     model = init_model(str(config), checkpoint, device="cpu").eval()
 
-    class Hand5Wrapper(nn.Module):
+    class RTMPoseMHandWrapper(nn.Module):
         def __init__(self, source):
             super().__init__()
             self.backbone = source.backbone
@@ -155,10 +155,10 @@ def build_torch_model(config: Path, checkpoint: str):
                 features if isinstance(features, (list, tuple)) else (features,)
             )
             if not isinstance(outputs, (list, tuple)) or len(outputs) != 2:
-                raise RuntimeError("RTMPose Hand5 head must return ordered SimCC X/Y outputs.")
+                raise RuntimeError("RTMPose-M Hand head must return ordered SimCC X/Y outputs.")
             return outputs[0], outputs[1]
 
-    return Hand5Wrapper(model).eval()
+    return RTMPoseMHandWrapper(model).eval()
 
 
 def interpreter_class():
@@ -327,7 +327,7 @@ def parity_gate_errors(metrics: dict | None, label: str, *, max_mean_error_px: f
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, required=True, help="Official MMPose Hand5 config.")
+    parser.add_argument("--config", type=Path, required=True, help="Official MMPose RTMPose-M Hand config (Hand5-trained). ")
     parser.add_argument("--checkpoint", required=True, help="Official .pth path or URL.")
     parser.add_argument("--calibration-dir", type=Path, required=True,
                         help="Directory of representative, already-cropped hand ROIs.")
