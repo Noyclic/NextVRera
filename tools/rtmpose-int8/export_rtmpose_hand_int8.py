@@ -304,8 +304,21 @@ def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
         # Otherwise provide narrowly scoped import-only stubs for unrelated
         # optional MMPose imports. Do not mask dependency errors inside mmdet.
         try:
-            importlib.import_module("mmdet")
-            has_mmdet = True
+            mmdet_module = importlib.import_module("mmdet")
+            # A pre-existing module object is not proof that the real
+            # MMDetection distribution is installed. Test doubles and other
+            # integrations may reserve sys.modules["mmdet"] without package
+            # metadata. Preserve that object, but do not attempt to resolve
+            # upstream source paths from a module that is not a package.
+            mmdet_paths = getattr(mmdet_module, "__path__", None)
+            mmdet_file = getattr(mmdet_module, "__file__", None)
+            has_mmdet = bool(
+                mmdet_paths
+                and (
+                    mmdet_file is None
+                    or Path(mmdet_file).is_file()
+                )
+            )
         except ModuleNotFoundError as exc:
             if exc.name != "mmdet":
                 raise
