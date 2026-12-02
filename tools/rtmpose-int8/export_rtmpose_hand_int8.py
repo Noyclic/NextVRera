@@ -292,6 +292,39 @@ def tensor_record(detail: dict) -> dict:
     }
 
 
+def parity_gate_errors(metrics: dict | None, label: str, *, max_mean_error_px: float,
+                       max_p95_error_px: float, min_within_4px_percent: float) -> list[str]:
+    """Require bounded decoded-keypoint parity; this is not a ground-truth accuracy score."""
+    if metrics is None:
+        return [f"{label}: parity metrics are missing"]
+    required = ("joint_count", "mean_error_px", "p95_error_px", "joints_within_4px_percent")
+    missing = [key for key in required if key not in metrics]
+    if missing:
+        return [f"{label}: missing parity metric(s): {', '.join(missing)}"]
+    if int(metrics["joint_count"]) < 21:
+        return [f"{label}: parity set contains fewer than 21 decoded joints"]
+    values = {key: float(metrics[key]) for key in required[1:]}
+    if not all(math.isfinite(value) for value in values.values()):
+        return [f"{label}: parity metrics contain NaN or infinity"]
+    errors = []
+    if values["mean_error_px"] > max_mean_error_px:
+        errors.append(
+            f"{label}: mean decoded-joint drift {values['mean_error_px']:.3f}px exceeds "
+            f"{max_mean_error_px:.3f}px"
+        )
+    if values["p95_error_px"] > max_p95_error_px:
+        errors.append(
+            f"{label}: P95 decoded-joint drift {values['p95_error_px']:.3f}px exceeds "
+            f"{max_p95_error_px:.3f}px"
+        )
+    if values["joints_within_4px_percent"] < min_within_4px_percent:
+        errors.append(
+            f"{label}: only {values['joints_within_4px_percent']:.2f}% of joints are within "
+            f"4px; minimum is {min_within_4px_percent:.2f}%"
+        )
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True, help="Official MMPose Hand5 config.")
@@ -305,6 +338,12 @@ def main() -> int:
                         help="Optional existing RTMPose-Hand FP16 .tflite for parity comparison.")
     parser.add_argument("--calibration-limit", type=int, default=512)
     parser.add_argument("--validation-limit", type=int, default=128)
+    parser.add_argument("--max-mean-error-px", type=float, default=2.0,
+                        help="Maximum mean decoded-joint drift against PyTorch reference.")
+    parser.add_argument("--max-p95-error-px", type=float, default=4.0,
+                        help="Maximum P95 decoded-joint drift against PyTorch reference.")
+    parser.add_argument("--min-within-4px-percent", type=float, default=95.0,
+                        help="Minimum percentage of decoded joints within 4 px of reference.")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
 
@@ -318,6 +357,9 @@ def main() -> int:
         parser.error("Calibration and held-out validation sets must both contain images.")
     if args.calibration_limit < 1 or args.validation_limit < 1:
         parser.error("Image limits must be positive.")
+    if (args.max_mean_error_px <= 0 or args.max_p95_error_px <= 0
+            or not 0.0 <= args.min_within_4px_percent <= 100.0):
+        parser.error("Parity thresholds must be positive; percentage must be in [0, 100].")
 
     calibration_hashes = {sha256_file(p) for p in calibration}
     validation_hashes = {sha256_file(p) for p in validation}
@@ -415,8 +457,29 @@ def main() -> int:
             ),
         }
 
+    torch_parity = aggregate(torch_metrics)
+    fp16_parity = aggregate(fp16_metrics)
+    errors.extend(parity_gate_errors(
+        torch_parity, "PyTorch reference",
+        max_mean_error_px=args.max_mean_error_px,
+        max_p95_error_px=args.max_p95_error_px,
+        min_within_4px_percent=args.min_within_4px_percent,
+    ))
+    if fp16_interpreter is not None:
+        errors.extend(parity_gate_errors(
+            fp16_parity, "FP16 LiteRT reference",
+            max_mean_error_px=args.max_mean_error_px,
+            max_p95_error_px=args.max_p95_error_px,
+            min_within_4px_percent=args.min_within_4px_percent,
+        ))
+
     report = {
-        "status": "INT8_IO_CONTRACT_PASS" if not errors else "REJECTED",
+        "status": "INT8_REFERENCE_PARITY_PASS" if not errors else "REJECTED",
+        "parity_thresholds": {
+            "max_mean_error_px": args.max_mean_error_px,
+            "max_p95_error_px": args.max_p95_error_px,
+            "min_within_4px_percent": args.min_within_4px_percent,
+        },
         "errors": errors,
         "model": str(args.output.resolve()),
         "model_size_bytes": args.output.stat().st_size,
@@ -429,8 +492,8 @@ def main() -> int:
         "validation_sha256": sorted(validation_hashes),
         "inputs": input_records,
         "outputs": output_records,
-        "parity_vs_pytorch": aggregate(torch_metrics),
-        "parity_vs_fp16": aggregate(fp16_metrics),
+        "parity_vs_pytorch": torch_parity,
+        "parity_vs_fp16": fp16_parity,
         "limitations": [
             "Parity is measured against the PyTorch source and optional FP16 model, not ground-truth annotations.",
             "Passing tensor I/O validation does not prove a fully integer internal graph or QNN operator coverage.",
