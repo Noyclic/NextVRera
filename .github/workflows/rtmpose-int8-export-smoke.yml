@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/rtmpose-int8-export-smoke.yml"
       - "tools/rtmpose-int8/export_rtmpose_hand_int8.py"
+      - "tools/rtmpose-int8/validate_model.py"
       - "tools/rtmpose-int8/requirements-export.txt"
       - "tools/rtmpose-int8/prepare_export_smoke_data.py"
 
