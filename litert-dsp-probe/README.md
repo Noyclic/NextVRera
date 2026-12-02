@@ -37,31 +37,18 @@ This check prevents a known FastRPC visibility failure from being mistaken for a
 
 Reference: [AOSP native library namespaces](https://source.android.com/docs/core/permissions/namespaces_libraries).
 
-## QNN per-operation profiling
+## QNN delegate construction and profiling status
 
-The strict DSP probe first checks the packaged `libQnnTFLiteDelegate.so` for the external-delegate factory/destructor and QNN profiling result/clear functions.
+The strict DSP execution path uses Qualcomm's packaged Java `QnnDelegate` API directly:
 
-- When all required symbols are exported, it creates the QNN delegate through Qualcomm's TensorFlow Lite external-delegate interface with `backend_type=dsp`, the packaged `libQnnDsp.so`, the extracted Hexagon skeleton directory, and `profiling=2` (Per Op Profiling).
-- It passes the resulting `TfLiteDelegate*` to the TensorFlow Lite Java `Delegate` interface, invokes the model, copies the profiling result buffer before clearing it, and closes the delegate through the matching external-delegate destructor.
-- The profiling result is bounded to 32 MiB and stored app-privately with a SHA-256 digest. The probe clears the warm-up profile before measurement; use `--num_warmup 0` for that exported profile. If the clear fails, the report records that the viewer should skip one warm-up execution instead. The user-triggered ZIP includes recent raw profile files under `qnn-profiles/`.
-- The report records whether profiling was enabled, whether the warm-up profile was cleared, whether a non-empty profile was returned, its size/hash, and a suggested `qtld-profile-viewer` command. Measured latency includes profiling overhead whenever Per Op Profiling is enabled; it is not directly comparable to an unprofiled run.
-- If the required profiling symbols are absent, the probe retains the existing Java `QnnDelegate` DSP path. It does not switch to CPU or GPU, and operator placement remains `NOT_VERIFIED`.
-- If external delegate creation fails for any other reason, the strict DSP run fails with the captured diagnostic rather than silently switching paths.
+- Configure `QnnDelegate.Options` with `DSP_BACKEND` and the verified app-private Hexagon skeleton directory.
+- Add that delegate to the TensorFlow Lite `Interpreter.Options` and construct the Interpreter using the same Java integration pattern as the existing HTP Interpreter probe.
+- NNAPI and XNNPACK remain disabled. There is no automatic GPU or CPU fallback.
+- The active path does not construct a `TfLiteDelegate*` through the custom JNI external-delegate wrapper. That experimental wrapper remains in the source tree for ABI research, but it is not instantiated or passed to the Interpreter until its compatibility with the pinned TFLite/QNN binaries is independently verified.
 
-Qualcomm documents `profiling=2` as Per Op Profiling and exposes `TfLiteQnnDelegateGetProfilingResult()` / `TfLiteQnnDelegateClearProfilingResult()` in `QnnTFLiteDelegate.h`. The online API documentation may describe a newer QAIRT release than the 2.34.0 libraries bundled in this probe; runtime symbol checks are therefore mandatory and the device report remains the source of truth for the actual packaged library.
+Per-op profiling is intentionally disabled in this execution path. The probe still records the packaged Java API surface and native profiler-symbol inventory as read-only diagnostics, but it does not call profiler functions or claim that a profile was captured. This prioritizes a known Qualcomm Java delegate construction route over an unverified hand-built native delegate bridge.
 
-To decode an exported profile on a machine with the matching QAIRT tools installed:
-
-```bash
-qtld-profile-viewer --input_profile_data qnn-profiles/<profile-file.bin> --topK 20 --output profiling_output.txt --num_warmup 0
-```
-
-References:
-- [Qualcomm QNN TFLite delegate API](https://docs.qualcomm.com/nav/home/api-rst_file_include_QNN_QnnTFLiteDelegate_h.html)
-- [Qualcomm external delegate options](https://docs.qualcomm.com/nav/home/options.html?product=1601111740009302)
-- [Qualcomm profiling tutorial and qtld-profile-viewer](https://docs.qualcomm.com/nav/home/tutorial_qtld_net_run.html?product=1601111740010412)
-
-A non-empty profile is necessary evidence for analysis, but the raw binary must still be decoded and checked for actual DSP node execution before reporting operator placement as verified.
+A successful delegate constructor or Interpreter invocation is still not proof of DSP placement. Operator placement remains `NOT_VERIFIED` until a supported profile is captured, decoded and independently reviewed.
 
 ## Crash recovery
 
