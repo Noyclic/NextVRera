@@ -8,7 +8,7 @@ GitHub Actions workflow. It uses Linux x86_64 and CPython 3.11.
 - PyTorch 2.5.1 CPU / torchvision 0.20.1 CPU
 - TorchAO 0.7.0 (PT2E)
 - LiteRT Torch 0.10.0
-- ai-edge-litert 2.4.1
+- ai-edge-litert 2.3.0
 - MMPose 1.3.2, MMEngine 0.10.5, MMCV-Lite 2.1.0
 - NumPy 1.26.4 and Pillow 11.1.0
 
