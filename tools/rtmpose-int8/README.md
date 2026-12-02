@@ -132,13 +132,13 @@ a candidate, inspects actual LiteRT input/output metadata, and measures decoded
 comparison.
 
 Run it in a Linux Python 3.11 environment with mutually compatible PyTorch and
-TorchAO versions, plus `litert-torch`, `ai-edge-litert`, `torchao`,
+TorchAO versions, plus `Pillow`, `litert-torch`, `ai-edge-litert`, `torchao`,
 `mmengine`, `mmcv-lite`, `mmpose`, `Pillow`, and the MMPose optional
 dependencies `munkres` and `json_tricks`. Install the exact RTMPose-M Hand config
 through MMPose/MIM and download the pinned checkpoint from `SOURCE_MODEL.md`.
 
 Example (the two image directories must contain already-cropped square hand
-ROIs; do not put the same images in both directories):
+ROIs; do not put the same images in either directory or across splits):
 
 ```bash
 python tools/rtmpose-int8/export_rtmpose_hand_int8.py \
@@ -149,6 +149,13 @@ python tools/rtmpose-int8/export_rtmpose_hand_int8.py \
   --fp16-reference rtmpose-hand-fp16.tflite \
   --output build/rtmpose-hand-int8.tflite
 ```
+
+Before sampling, the exporter decodes and audits every image in both folders,
+rejects corrupt/non-square/tiny images and duplicate content, and checks for
+cross-split leakage across the complete directories (not just the sampled
+prefix). It then chooses a deterministic random subset without replacement;
+the seed and selected per-file SHA-256 manifest are recorded in the report.
+Use `--seed` to reproduce a particular calibration/validation sample.
 
 The script writes a JSON report beside the model by default. Exit code 0
 requires both the public INT8 I/O tensor contract and decoded-keypoint parity
