@@ -56,7 +56,7 @@ internal object QnnProfilerApiSurface {
 
 internal object NativeQnnSymbolProbe {
     fun inspect(nativeLibraryDir: String): String = try {
-        NativeQnnExternalDelegate.inspect(nativeLibraryDir)
+        NativeQnnSymbolInspector.inspect(nativeLibraryDir)
     } catch (failure: Throwable) {
         "nativeSymbolProbe=unavailable; ${failure.javaClass.simpleName}: ${failure.message.orEmpty()}"
     }
