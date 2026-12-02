@@ -169,10 +169,19 @@ def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
         # registry and makes the official CSPNeXt backbone impossible to build.
         if name in sys.modules:
             return
+        parent_name = name.rpartition(".")[0]
+        parent = sys.modules.get(parent_name) if parent_name else None
         try:
+            if parent is not None and not hasattr(parent, "__path__"):
+                raise ModuleNotFoundError(
+                    f"Parent module {parent_name} is not a package", name=name
+                )
             module = importlib.import_module(name)
         except ModuleNotFoundError as exc:
-            if exc.name != name:
+            # Missing parent packages (e.g. mmcv for mmcv.ops) are equivalent
+            # to the optional submodule being unavailable. Errors raised from
+            # inside an installed dependency are still surfaced, not hidden.
+            if exc.name not in (name, parent_name):
                 raise
             module = Stub(name)
             for key, value in attributes.items():
