@@ -185,6 +185,7 @@ class ContractTests(unittest.TestCase):
 
 class OptionalDependencyStubTests(unittest.TestCase):
     def test_existing_real_module_is_never_replaced(self):
+        import inspect
         import sys
         import types
         from pathlib import Path
@@ -195,11 +196,17 @@ class OptionalDependencyStubTests(unittest.TestCase):
         fake = types.ModuleType("mmdet")
         original = sys.modules.get("mmdet")
         sys.modules["mmdet"] = fake
+        original_getsourcefile = inspect.getsourcefile
+        injected = {}
         try:
-            _, injected = install_mmpose_import_stubs()
+            hook, injected = install_mmpose_import_stubs()
             self.assertIs(sys.modules["mmdet"], fake)
             self.assertNotIn("mmdet", injected)
         finally:
+            inspect.getsourcefile = original_getsourcefile
+            for module_name, stub_module in injected.items():
+                if sys.modules.get(module_name) is stub_module:
+                    del sys.modules[module_name]
             sys.modules.pop("mmdet", None)
             if original is not None:
                 sys.modules["mmdet"] = original
