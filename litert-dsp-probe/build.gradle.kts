@@ -10,14 +10,17 @@ android {
     namespace = "com.noyclic.literdsp"
     compileSdk = 36
     ndkVersion = "27.2.12479018"
-    buildFeatures { prefab = true }
+    buildFeatures { prefab = true; buildConfig = true }
     defaultConfig {
         applicationId = "com.noyclic.literdsp"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        buildConfigField("String", "QNN_RUNTIME_VERSION", "\"2.42.0\"")
+        buildConfigField("String", "QNN_DELEGATE_VERSION", "\"2.42.0\"")
+        buildConfigField("String", "TFLITE_VERSION", "\"2.17.0\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild {
             cmake { cppFlags += listOf("-std=c++17") }
@@ -40,9 +43,9 @@ android {
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
 
 dependencies {
-    implementation("org.tensorflow:tensorflow-lite:2.16.1")
-    implementation("com.qualcomm.qti:qnn-runtime:2.34.0")
-    implementation("com.qualcomm.qti:qnn-litert-delegate:2.34.0")
+    implementation("org.tensorflow:tensorflow-lite:2.17.0")
+    implementation("com.qualcomm.qti:qnn-runtime:2.42.0")
+    implementation("com.qualcomm.qti:qnn-litert-delegate:2.42.0")
     testImplementation("junit:junit:4.13.2")
 }
 
