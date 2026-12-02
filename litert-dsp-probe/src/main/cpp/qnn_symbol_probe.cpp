@@ -25,11 +25,11 @@ void inspect_library(std::ostringstream& output, const std::string& directory,
     if (handle == nullptr) {
         const char* error = dlerror();
         output << "native.library=" << library_name << "; load=failed; error="
-               << (error == nullptr ? "unknown" : error) << '\\n';
+               << (error == nullptr ? "unknown" : error) << '\n';
         return;
     }
 
-    output << "native.library=" << library_name << "; load=ok\\n";
+    output << "native.library=" << library_name << "; load=ok\n";
     for (const char* symbol : symbols) {
         dlerror();
         void* address = dlsym(handle, symbol);
@@ -37,7 +37,7 @@ void inspect_library(std::ostringstream& output, const std::string& directory,
         output << "native.symbol=" << library_name << ":" << symbol
                << "; exported=" << ((address != nullptr && error == nullptr) ? "true" : "false");
         if (error != nullptr) output << "; detail=" << error;
-        output << '\\n';
+        output << '\n';
     }
     dlclose(handle);
 }
