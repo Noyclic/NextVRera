@@ -212,14 +212,29 @@ class OptionalDependencyStubTests(unittest.TestCase):
                     exporter.verify_official_source_artifacts(config, checkpoint)
 
     def test_official_source_hash_gate_rejects_remote_or_missing_checkpoint(self):
+        import hashlib
+        import tempfile
         from pathlib import Path
+        from unittest.mock import patch
         import export_rtmpose_hand_int8 as exporter
 
-        with self.assertRaisesRegex(ValueError, "Official checkpoint file is missing"):
-            exporter.verify_official_source_artifacts(
-                Path("configs/hand_2d_keypoint/rtmpose/hand5/model.py"),
-                Path("https://example.invalid/model.pth"),
-            )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = root / "configs/hand_2d_keypoint/rtmpose/hand5/model.py"
+            base = root / "configs/_base_/default_runtime.py"
+            config.parent.mkdir(parents=True, exist_ok=True)
+            base.parent.mkdir(parents=True, exist_ok=True)
+            config.write_bytes(b"official config fixture")
+            base.write_bytes(b"official base fixture")
+            hashes = {
+                "OFFICIAL_CONFIG_SHA256": hashlib.sha256(config.read_bytes()).hexdigest(),
+                "OFFICIAL_BASE_RUNTIME_SHA256": hashlib.sha256(base.read_bytes()).hexdigest(),
+            }
+            with patch.multiple(exporter, **hashes):
+                with self.assertRaisesRegex(ValueError, "Official checkpoint file is missing"):
+                    exporter.verify_official_source_artifacts(
+                        config, Path("https://example.invalid/model.pth")
+                    )
 
     def test_stub_setup_failure_restores_inspect_and_removes_partial_stubs(self):
         import inspect
