@@ -1,11 +1,11 @@
-# RTMPose-Hand INT8 quantization workflow
+# RTMPose-M Hand INT8 quantization workflow
 
 ## Why the FP16 TFLite file is not the quantization source
 
 The current LiteRT community artifact is a 28 MB FP16 conversion. It documents
 a 256x256 NCHW RGB input and two float SimCC outputs `[1,21,512]`. It is useful
 as an Android GPU baseline, but converting that file again is not the preferred
-way to create the INT8 candidate. Start from the original MMPose Hand5 checkpoint
+way to create the INT8 candidate. Start from the original MMPose RTMPose-M Hand checkpoint (trained on Hand5)
 and its exact config (see `SOURCE_MODEL.md`).
 
 ## Conversion stages
@@ -29,7 +29,7 @@ and its exact config (see `SOURCE_MODEL.md`).
 
 ## Why this repository does not yet contain a one-command converter
 
-The upstream model is a MMPose/PyTorch checkpoint with RTMPose-specific modules.
+The upstream RTMPose-M Hand model is an MMPose/PyTorch checkpoint with RTMPose-specific modules.
 A generic TFLite post-training quantizer cannot ingest that checkpoint directly,
 and the existing FP16 LiteRT file does not include the PyTorch source graph.
 The exact export path must first be reproduced and numerically validated. This
@@ -62,7 +62,7 @@ the official MMPose family, with two model-specific graph rewrites:
 
 The reference implementation is maintained in `john-rocky/LiteRT-Models` and is MIT-licensed; its exact hand conversion script is pinned in the exporter source header and its license notice is preserved in `third_party/licenses/LiteRT-Models-MIT.txt`. Its published conversion script creates FP32 and FP16 artifacts; it does not itself implement the PT2E INT8 path added here.
 
-The hand model has no neck/PixelShuffle path. The reference reports
+The RTMPose-M Hand model has no neck/PixelShuffle path. The reference reports
 `[1,3,256,256]` input and ordered `simcc_x` / `simcc_y` outputs
 `[1,21,512]`, and documents high PyTorch/LiteRT parity on its tested devices.
 Those numbers are reference-device results, not Redmi/Snapdragon 685 results.
