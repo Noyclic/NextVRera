@@ -25,6 +25,10 @@ from typing import Any
 
 from validate_model import audit_operator_graph
 
+OFFICIAL_CONFIG_SHA256 = "bda61adbc430825b176a5d5a45e3ee620105cc8c3096d7e2a06a847c3d9d2366"
+OFFICIAL_BASE_RUNTIME_SHA256 = "bb7df18270b1ca337192faae7a416b2dea23b45e798e832caab5781f41189d06"
+OFFICIAL_CHECKPOINT_SHA256 = "b74fb5941684fe13c337b8d4fce644293e12903fed5407f8b27921f107dc6003"
+
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 MEAN = (123.675, 116.28, 103.53)
 STD = (58.395, 57.12, 57.375)
@@ -43,6 +47,32 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def verify_official_source_artifacts(config_path: Path, checkpoint_path: Path) -> dict[str, str]:
+    """Verify exact upstream source bytes before executing config or allowlisting checkpoint metadata."""
+    config_path = config_path.resolve()
+    checkpoint_path = checkpoint_path.resolve()
+    base_runtime_path = (
+        config_path.parent / "../../../_base_/default_runtime.py"
+    ).resolve()
+    expected = {
+        "config": (config_path, OFFICIAL_CONFIG_SHA256),
+        "base_runtime": (base_runtime_path, OFFICIAL_BASE_RUNTIME_SHA256),
+        "checkpoint": (checkpoint_path, OFFICIAL_CHECKPOINT_SHA256),
+    }
+    verified = {}
+    for label, (path, expected_sha256) in expected.items():
+        if not path.is_file():
+            raise ValueError(f"Official {label} file is missing: {path}")
+        actual_sha256 = sha256_file(path)
+        if actual_sha256 != expected_sha256:
+            raise ValueError(
+                f"Official {label} SHA-256 mismatch for {path}: "
+                f"expected {expected_sha256}, got {actual_sha256}"
+            )
+        verified[label] = actual_sha256
+    return verified
 
 
 def audit_image_directory(directory: Path) -> list[dict]:
@@ -580,7 +610,7 @@ def parity_gate_errors(metrics: dict | None, label: str, *, max_mean_error_px: f
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True, help="Official MMPose RTMPose-M Hand config (Hand5-trained).")
-    parser.add_argument("--checkpoint", required=True, help="Official .pth path or URL.")
+    parser.add_argument("--checkpoint", type=Path, required=True, help="Local official MMPose .pth file; SHA-256 is pinned and verified before loading.")
     parser.add_argument("--calibration-dir", type=Path, required=True,
                         help="Directory of representative, already-cropped hand ROIs.")
     parser.add_argument("--validation-dir", type=Path, required=True,
@@ -613,6 +643,10 @@ def main() -> int:
 
     if not args.config.is_file():
         parser.error(f"MMPose config not found: {args.config}")
+    try:
+        source_hashes = verify_official_source_artifacts(args.config, args.checkpoint)
+    except ValueError as exc:
+        parser.error(str(exc))
     if not args.calibration_dir.is_dir() or not args.validation_dir.is_dir():
         parser.error("Both calibration and validation directories must exist.")
     if args.calibration_limit < 1 or args.validation_limit < 1:
@@ -772,7 +806,7 @@ def main() -> int:
 
     import PIL
     import torchao
-    checkpoint_path = Path(args.checkpoint)
+    checkpoint_path = args.checkpoint
     report = {
         "status": (
             "REJECTED" if errors else
@@ -814,10 +848,9 @@ def main() -> int:
         "model_sha256": sha256_file(args.output),
         "source_config": str(args.config),
         "source_checkpoint": args.checkpoint,
-        "source_checkpoint_sha256": (
-            sha256_file(checkpoint_path) if checkpoint_path.is_file() else None
-        ),
-        "source_config_sha256": sha256_file(args.config),
+        "source_checkpoint_sha256": source_hashes["checkpoint"],
+        "source_config_sha256": source_hashes["config"],
+        "source_base_runtime_sha256": source_hashes["base_runtime"],
         "dataset_sampling": {
             "seed": args.seed,
             "strategy": "deterministic random sample without replacement; selected paths sorted before inference",
