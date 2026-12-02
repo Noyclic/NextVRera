@@ -181,5 +181,29 @@ class ContractTests(unittest.TestCase):
         self.assertTrue(any("exactly 2 SimCC outputs" in error for error in report["errors"]))
 
 
+
+
+class OptionalDependencyStubTests(unittest.TestCase):
+    def test_existing_real_module_is_never_replaced(self):
+        import sys
+        import types
+        from pathlib import Path
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from export_rtmpose_hand_int8 import install_mmpose_import_stubs
+
+        fake = types.ModuleType("mmdet")
+        original = sys.modules.get("mmdet")
+        sys.modules["mmdet"] = fake
+        try:
+            _, injected = install_mmpose_import_stubs()
+            self.assertIs(sys.modules["mmdet"], fake)
+            self.assertNotIn("mmdet", injected)
+        finally:
+            sys.modules.pop("mmdet", None)
+            if original is not None:
+                sys.modules["mmdet"] = original
+
+
 if __name__ == "__main__":
     unittest.main()

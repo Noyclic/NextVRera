@@ -7,6 +7,7 @@ litert-torch==0.10.0
 ai-edge-litert==2.3.0
 mmengine==0.10.6
 mmcv-lite==2.1.0
+mmdet==3.3.0
 mmpose==1.3.2
 munkres==1.1.4
 json_tricks==3.17.3

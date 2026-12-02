@@ -163,30 +163,58 @@ def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
             return lambda *args, **kwargs: None
 
     def register(name: str, **attributes):
-        # Never replace a real optional dependency already imported by the host.
-        module = sys.modules.get(name)
-        if module is None:
+        # Respect installed dependencies even when they have not been imported
+        # into sys.modules yet. Stubbing an installed mmdet package hides its
+        # registry and makes the official CSPNeXt backbone impossible to build.
+        if name in sys.modules:
+            return
+        try:
+            module = importlib.import_module(name)
+        except ModuleNotFoundError as exc:
+            if exc.name != name:
+                raise
             module = Stub(name)
             for key, value in attributes.items():
                 setattr(module, key, value)
             sys.modules[name] = module
             injected[name] = module
-            return
-        # A real installed dependency is never mutated to resemble a stub.
 
-    for name in (
-        "mmdet", "mmdet.models", "mmdet.models.utils", "mmdet.structures",
-        "mmdet.structures.bbox", "mmcv.ops",
-    ):
-        register(name)
-    register(
-        "mmdet.utils", ConfigType=dict, OptConfigType=dict, MultiConfig=dict,
-        reduce_mean=lambda value: value, InstanceList=list, OptInstanceList=list,
-    )
+    # If MMDetection is installed, load its real registry/backbone modules.
+    # Otherwise provide narrowly scoped import-only stubs for unrelated
+    # optional MMPose imports. Do not mask dependency errors inside mmdet.
     try:
-        __import__("chumpy")
-    except Exception:
-        register("chumpy")
+        importlib.import_module("mmdet")
+        has_mmdet = True
+    except ModuleNotFoundError as exc:
+        if exc.name != "mmdet":
+            raise
+        has_mmdet = False
+
+    if has_mmdet:
+        for name in (
+            "mmdet.models", "mmdet.models.utils", "mmdet.structures",
+            "mmdet.structures.bbox", "mmdet.utils", "mmcv.ops",
+        ):
+            register(name)
+    else:
+        for name in (
+            "mmdet", "mmdet.models", "mmdet.models.utils", "mmdet.structures",
+            "mmdet.structures.bbox",
+        ):
+            register(name)
+        register(
+            "mmdet.utils", ConfigType=dict, OptConfigType=dict, MultiConfig=dict,
+            reduce_mean=lambda value: value, InstanceList=list, OptInstanceList=list,
+        )
+        register("mmcv.ops")
+
+    try:
+        importlib.import_module("chumpy")
+    except ModuleNotFoundError as exc:
+        if exc.name == "chumpy":
+            register("chumpy")
+        else:
+            raise
     return original, injected
 
 
@@ -237,6 +265,14 @@ def build_torch_model(config: Path, checkpoint: str):
             np.ndarray,
             np.dtype,
         ]
+        # Newer NumPy releases expose concrete dtype classes used by metadata
+        # inside the official OpenMMLab checkpoint. Allow only the UInt8 dtype
+        # class when it exists; keep weights_only=True and do not permit globals
+        # from arbitrary checkpoint pickle payloads.
+        numpy_dtypes = getattr(np, "dtypes", None)
+        uint8_dtype = getattr(numpy_dtypes, "UInt8DType", None)
+        if uint8_dtype is not None:
+            safe_checkpoint_globals.append(uint8_dtype)
         with torch.serialization.safe_globals(safe_checkpoint_globals):
             model = init_model(str(config), checkpoint, device="cpu").eval()
     finally:

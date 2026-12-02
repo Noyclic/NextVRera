@@ -61,7 +61,8 @@ jobs:
           original_getsourcefile, injected_stubs = install_mmpose_import_stubs()
           try:
               from mmpose.apis import init_model
-              print("MMPose API import with exporter compatibility shim: OK")
+              from mmdet.models.backbones import CSPNeXt
+              print("MMPose API and real MMDetection CSPNeXt import: OK")
           finally:
               inspect.getsourcefile = original_getsourcefile
               for module_name, stub_module in injected_stubs.items():
