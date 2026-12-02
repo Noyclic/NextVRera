@@ -8,6 +8,8 @@
 - Hardened parity-report validation against negative pixel errors, out-of-range percentages, and malformed/non-integral sample counts.
 - Require exactly 21 decoded joints per validation image in parity reports, preventing internally inconsistent sample totals from passing.
 - Add a maximum single-joint drift gate so one catastrophic landmark error cannot hide below the global P95 and per-crop average thresholds.
+- Audit every calibration/validation crop before export, reject corrupt/tiny/non-square/duplicate images and full-directory split leakage, and use seeded random sampling with per-file SHA-256 manifests instead of filename-prefix sampling.
+- Restore the process-wide `inspect.getsourcefile` hook after MMPose model initialization and avoid replacing already-imported optional modules with import stubs.
 - Added a fail-closed LiteRT operator graph audit: the exporter rejects float-connected compute operators and unsupported non-integer tensor types, and reports quantize/dequantize boundaries separately. Fixed negative/zero validation-limit handling.
 - Added regression tests for parity pass/fail, per-crop outliers, missing validation metrics, undersized validation sets, and invalid NaN/infinite thresholds.
 - Clarified that these thresholds are model-reference regression gates, not labeled ground-truth accuracy or proof of QNN DSP/HTP placement.
