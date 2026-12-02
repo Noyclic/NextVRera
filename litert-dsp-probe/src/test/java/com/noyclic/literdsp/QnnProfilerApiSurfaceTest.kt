@@ -103,7 +103,15 @@ class QnnProfilerApiSurfaceTest {
     @Test
     fun qnnDspModelContractRejectsFloatModelsAndAcceptsUint8Io() {
         fun tensor(index: Int, name: String, type: String) =
-            TensorSnapshot(index, name, listOf(1, 256, 256, 3), type, 1)
+            TensorSnapshot(
+                index,
+                name,
+                listOf(1, 256, 256, 3),
+                type,
+                1,
+                quantizationScale = if (type == "UINT8" || type == "INT8") 0.0078f else 0f,
+                quantizationZeroPoint = if (type == "UINT8") 128 else 0
+            )
         val floatContract = QnnDspTensorCompatibility(
             inputs = listOf(tensor(0, "image", "FLOAT32")),
             outputs = listOf(tensor(0, "scores", "FLOAT32"))
