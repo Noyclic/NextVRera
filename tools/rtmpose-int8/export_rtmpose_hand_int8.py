@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import sys
 import types
 import inspect
@@ -41,6 +42,83 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def audit_image_directory(directory: Path) -> list[dict]:
+    """Decode and inventory every crop, rejecting corrupt, tiny, non-square or duplicate files."""
+    from PIL import Image
+
+    files = image_paths(directory)
+    if not files:
+        raise ValueError(f"No supported hand-crop images found in {directory}")
+
+    entries = []
+    digest_to_path: dict[str, Path] = {}
+    errors = []
+    for path in files:
+        try:
+            digest = sha256_file(path)
+            with Image.open(path) as source:
+                source.verify()
+            with Image.open(path) as source:
+                width, height = source.size
+                source.load()
+            if width != height:
+                errors.append(f"{path}: crop must be square, got {width}x{height}")
+                continue
+            if min(width, height) < 64:
+                errors.append(f"{path}: crop is too small ({width}x{height}); minimum is 64x64")
+                continue
+            previous = digest_to_path.get(digest)
+            if previous is not None:
+                errors.append(f"{path}: duplicate image content also exists at {previous}")
+                continue
+            digest_to_path[digest] = path
+            entries.append({
+                "path": path, "sha256": digest,
+                "width": int(width), "height": int(height),
+            })
+        except Exception as exc:
+            errors.append(f"{path}: cannot decode image ({type(exc).__name__}: {exc})")
+
+    if errors:
+        preview = "\n".join(f"  - {item}" for item in errors[:20])
+        remainder = len(errors) - min(len(errors), 20)
+        suffix = f"\n  - ... and {remainder} more issue(s)" if remainder else ""
+        raise ValueError(
+            f"Dataset audit failed for {directory}: {len(errors)} issue(s)\n"
+            f"{preview}{suffix}"
+        )
+    return entries
+
+
+def select_image_entries(entries: list[dict], limit: int, seed: int) -> list[dict]:
+    """Choose a reproducible random subset rather than a filename-biased prefix."""
+    if limit < 1:
+        raise ValueError("Image selection limit must be positive")
+    if not entries:
+        raise ValueError("Cannot sample an empty image inventory")
+    selected = random.Random(seed).sample(entries, k=min(limit, len(entries)))
+    return sorted(selected, key=lambda item: item["path"].as_posix())
+
+
+def cross_split_duplicate_hashes(calibration: list[dict], validation: list[dict]) -> list[str]:
+    return sorted(
+        {item["sha256"] for item in calibration}
+        & {item["sha256"] for item in validation}
+    )
+
+
+def manifest_entries(entries: list[dict], root: Path) -> list[dict]:
+    return [
+        {
+            "path": item["path"].relative_to(root).as_posix(),
+            "sha256": item["sha256"],
+            "width": item["width"],
+            "height": item["height"],
+        }
+        for item in entries
+    ]
 
 
 def load_crop(path: Path):
@@ -84,10 +162,14 @@ def install_mmpose_import_stubs() -> None:
             return lambda *args, **kwargs: None
 
     def register(name: str, **attributes):
-        module = Stub(name)
+        # Never replace a real optional dependency already imported by the host.
+        module = sys.modules.get(name)
+        if module is None:
+            module = Stub(name)
+            sys.modules[name] = module
         for key, value in attributes.items():
-            setattr(module, key, value)
-        sys.modules[name] = module
+            if not hasattr(module, key):
+                setattr(module, key, value)
 
     for name in (
         "mmdet", "mmdet.models", "mmdet.models.utils", "mmdet.structures",
@@ -102,6 +184,7 @@ def install_mmpose_import_stubs() -> None:
         __import__("chumpy")
     except Exception:
         register("chumpy")
+    return original
 
 
 def build_torch_model(config: Path, checkpoint: str):
@@ -109,7 +192,7 @@ def build_torch_model(config: Path, checkpoint: str):
     import torch.nn as nn
     import torch.nn.functional as functional
 
-    install_mmpose_import_stubs()
+    original_getsourcefile = install_mmpose_import_stubs()
     from mmpose.apis import init_model
     from mmpose.models.utils.transformer import ScaleNorm
     from mmpose.models.utils.rtmcc_block import RTMCCBlock, rope
@@ -140,7 +223,12 @@ def build_torch_model(config: Path, checkpoint: str):
     ScaleNorm.forward = safe_rms_norm
     RTMCCBlock._forward = gau_broadcast_reduce
 
-    model = init_model(str(config), checkpoint, device="cpu").eval()
+    try:
+        model = init_model(str(config), checkpoint, device="cpu").eval()
+    finally:
+        # The reference conversion recipe works around inspect on some
+        # MMPose/MMCV combinations. Do not leak that process-wide monkeypatch.
+        inspect.getsourcefile = original_getsourcefile
 
     class RTMPoseMHandWrapper(nn.Module):
         def __init__(self, source):
@@ -409,6 +497,8 @@ def main() -> int:
                         help="Optional existing RTMPose-Hand FP16 .tflite for parity comparison.")
     parser.add_argument("--calibration-limit", type=int, default=512)
     parser.add_argument("--validation-limit", type=int, default=128)
+    parser.add_argument("--seed", type=int, default=20261202,
+                        help="Seed for reproducible random calibration/validation sampling.")
     parser.add_argument("--max-mean-error-px", type=float, default=2.0,
                         help="Maximum mean decoded-joint drift against PyTorch reference.")
     parser.add_argument("--max-p95-error-px", type=float, default=4.0,
@@ -430,10 +520,25 @@ def main() -> int:
         parser.error("Both calibration and validation directories must exist.")
     if args.calibration_limit < 1 or args.validation_limit < 1:
         parser.error("Image limits must be positive.")
-    calibration = image_paths(args.calibration_dir)[:args.calibration_limit]
-    validation = image_paths(args.validation_dir)[:args.validation_limit]
-    if not calibration or not validation:
-        parser.error("Calibration and held-out validation sets must both contain images.")
+    try:
+        calibration_inventory = audit_image_directory(args.calibration_dir)
+        validation_inventory = audit_image_directory(args.validation_dir)
+    except ValueError as exc:
+        parser.error(str(exc))
+    overlap = cross_split_duplicate_hashes(calibration_inventory, validation_inventory)
+    if overlap:
+        parser.error(
+            f"Calibration/validation leakage: {len(overlap)} identical image(s) "
+            "found across the complete directories."
+        )
+    calibration_entries = select_image_entries(
+        calibration_inventory, args.calibration_limit, args.seed
+    )
+    validation_entries = select_image_entries(
+        validation_inventory, args.validation_limit, args.seed + 1
+    )
+    calibration = [item["path"] for item in calibration_entries]
+    validation = [item["path"] for item in validation_entries]
     if not parity_thresholds_valid(
         args.max_mean_error_px, args.max_p95_error_px, args.min_within_4px_percent,
         args.max_image_mean_error_px, args.max_image_p95_error_px,
@@ -443,11 +548,8 @@ def main() -> int:
             "Parity thresholds must be finite and positive; percentage must be in [0, 100]."
         )
 
-    calibration_hashes = {sha256_file(p) for p in calibration}
-    validation_hashes = {sha256_file(p) for p in validation}
-    overlap = calibration_hashes & validation_hashes
-    if overlap:
-        parser.error(f"Calibration/validation leakage: {len(overlap)} identical image(s).")
+    calibration_hashes = {item["sha256"] for item in calibration_entries}
+    validation_hashes = {item["sha256"] for item in validation_entries}
 
     import numpy as np
     import torch
@@ -585,6 +687,16 @@ def main() -> int:
         "model_sha256": sha256_file(args.output),
         "source_config": str(args.config),
         "source_checkpoint": args.checkpoint,
+        "dataset_sampling": {
+            "seed": args.seed,
+            "strategy": "deterministic random sample without replacement; selected paths sorted before inference",
+            "calibration_available_count": len(calibration_inventory),
+            "validation_available_count": len(validation_inventory),
+            "calibration_selected_count": len(calibration_entries),
+            "validation_selected_count": len(validation_entries),
+            "calibration": manifest_entries(calibration_entries, args.calibration_dir),
+            "validation": manifest_entries(validation_entries, args.validation_dir),
+        },
         "calibration_count": len(calibration),
         "validation_count": len(validation),
         "calibration_sha256": sorted(calibration_hashes),
