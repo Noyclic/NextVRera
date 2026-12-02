@@ -674,8 +674,27 @@ def main() -> int:
             max_joint_error_px=args.max_joint_error_px,
         ))
 
+    import PIL
+    import torchao
+    checkpoint_path = Path(args.checkpoint)
     report = {
         "status": "INT8_IO_FULL_INTEGER_GRAPH_AND_REFERENCE_PARITY_PASS" if not errors else "REJECTED",
+        "preprocessing": {
+            "input_shape_nchw": EXPECTED_INPUT,
+            "source_color_order": "RGB",
+            "normalization_mean": list(MEAN),
+            "normalization_std": list(STD),
+            "resize": "Pillow bilinear from an already-square production hand ROI",
+            "crop_contract": "crop generation and rotation must match the Android ROI tracker",
+        },
+        "export_environment": {
+            "python": sys.version.split()[0],
+            "torch": str(torch.__version__),
+            "torchao": str(getattr(torchao, "__version__", "unknown")),
+            "litert_torch": str(getattr(litert_torch, "__version__", "unknown")),
+            "numpy": str(np.__version__),
+            "pillow": str(PIL.__version__),
+        },
         "parity_thresholds": {
             "max_mean_error_px": args.max_mean_error_px,
             "max_p95_error_px": args.max_p95_error_px,
@@ -690,6 +709,10 @@ def main() -> int:
         "model_sha256": sha256_file(args.output),
         "source_config": str(args.config),
         "source_checkpoint": args.checkpoint,
+        "source_checkpoint_sha256": (
+            sha256_file(checkpoint_path) if checkpoint_path.is_file() else None
+        ),
+        "source_config_sha256": sha256_file(args.config),
         "dataset_sampling": {
             "seed": args.seed,
             "strategy": "deterministic random sample without replacement; selected paths sorted before inference",
@@ -716,6 +739,7 @@ def main() -> int:
         ],
     }
     report_path = args.report or args.output.with_suffix(".report.json")
+    report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))
     return 0 if not errors else 2
