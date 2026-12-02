@@ -130,13 +130,11 @@ class DspModelProbe(
             stage = ProbeStage.QNN_DELEGATE_CONSTRUCTING
             machine.advance(
                 stage,
-                "construct Qualcomm Java QnnDelegate for DSP_BACKEND; experimental external-delegate JNI path is disabled"
+                "construct Qualcomm Java QnnDelegate for DSP_BACKEND; native JNI is read-only symbol inspection"
             )
 
-            // Match the existing HTP Interpreter integration: let Qualcomm's packaged Java
-            // wrapper own delegate creation and native-handle lifetime. The custom external
-            // delegate bridge is deliberately not injected into Interpreter.Options while its
-            // exact ABI compatibility with this TFLite build remains unverified.
+            // Match the existing Interpreter integration: Qualcomm's packaged Java wrapper owns
+            // delegate creation and native-handle lifetime. The JNI library only inspects symbols.
             val qnnOptions = QnnDelegate.Options().apply {
                 setBackendType(QnnDelegate.Options.BackendType.DSP_BACKEND)
                 setSkelLibraryDir(skeletonDirectory)
