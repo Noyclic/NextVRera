@@ -1,0 +1,52 @@
+import math
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from export_rtmpose_hand_int8 import parity_gate_errors
+
+GOOD = {
+    "joint_count": 21,
+    "mean_error_px": 0.8,
+    "p95_error_px": 2.5,
+    "joints_within_4px_percent": 98.0,
+}
+
+
+class RtmposeParityGateTests(unittest.TestCase):
+    def gate(self, metrics):
+        return parity_gate_errors(
+            metrics, "PyTorch reference", max_mean_error_px=2.0,
+            max_p95_error_px=4.0, min_within_4px_percent=95.0,
+        )
+
+    def test_accepts_reference_parity_inside_thresholds(self):
+        self.assertEqual(self.gate(GOOD), [])
+
+    def test_rejects_excessive_mean_error(self):
+        errors = self.gate({**GOOD, "mean_error_px": 2.1})
+        self.assertTrue(any("mean decoded-joint drift" in item for item in errors))
+
+    def test_rejects_excessive_p95_error(self):
+        errors = self.gate({**GOOD, "p95_error_px": 4.1})
+        self.assertTrue(any("P95 decoded-joint drift" in item for item in errors))
+
+    def test_rejects_low_fraction_within_four_pixels(self):
+        errors = self.gate({**GOOD, "joints_within_4px_percent": 94.9})
+        self.assertTrue(any("within 4px" in item for item in errors))
+
+    def test_rejects_missing_or_too_small_validation_set(self):
+        self.assertTrue(self.gate(None))
+        self.assertTrue(self.gate({
+            "joint_count": 20, "mean_error_px": 0.1,
+            "p95_error_px": 0.2, "joints_within_4px_percent": 100.0,
+        }))
+
+    def test_rejects_non_finite_metrics(self):
+        errors = self.gate({**GOOD, "p95_error_px": math.inf})
+        self.assertTrue(any("NaN or infinity" in item for item in errors))
+
+
+if __name__ == "__main__":
+    unittest.main()
