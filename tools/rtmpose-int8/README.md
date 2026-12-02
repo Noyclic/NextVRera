@@ -1,4 +1,4 @@
-# RTMPose-Hand INT8 validation gate
+# RTMPose-M Hand INT8 validation gate
 
 This folder is the first acceptance gate for the RTMPose INT8 workstream.
 
@@ -60,8 +60,9 @@ INT8, QNN, DSP, HTP or performance support on SM6225 / Snapdragon 685.
 
 ## Exact upstream source checkpoint
 
-Use the MMPose Hand5 pose checkpoint and config, not the existing FP16 TFLite
-file, as the quantization source:
+Use the **RTMPose-M Hand** pose checkpoint and config, not the existing FP16 TFLite
+file, as the quantization source. `Hand5` is the training-dataset/config identifier;
+`rtmpose-m` identifies the model scale/architecture:
 - Config: `configs/hand_2d_keypoint/rtmpose/hand5/rtmpose-m_8xb256-210e_hand5-256x256.py`
 - Weights: [official MMPose Hand5 checkpoint](https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth)
 - Optional separate detector: [RTMDet-Nano hand checkpoint](https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/rtmdet_nano_8xb32-300e_hand-267f9c8f.pth)
@@ -86,7 +87,7 @@ References:
 - [MMPose deployment guide](https://mmpose.readthedocs.io/en/latest/user_guides/how_to_deploy.html)
 
 The remaining engineering task is to prove a conversion route that preserves
-the Hand5 SimCC graph and preprocessing. A candidate ONNX-to-TensorFlow/TFLite
+the RTMPose-M Hand SimCC graph and preprocessing. A candidate ONNX-to-TensorFlow/TFLite
 route must be treated as experimental until all of the following pass:
 1. FP32 exported graph parity against the original PyTorch checkpoint.
 2. TFLite FP32 conversion parity against the exported graph.
@@ -108,7 +109,7 @@ flag creates TFLite.
 The published RTMPose-Hand FP16 reference documents a model-specific
 re-authoring step (SafeRMSNorm + GAU broadcast-reduce) before LiteRT conversion.
 Reproduce that wrapper and first prove FP32 parity with the official MMPose
-Hand5 checkpoint. Then apply PT2E static calibration and inspect the resulting
+RTMPose-M Hand checkpoint (trained on Hand5). Then apply PT2E static calibration and inspect the resulting
 artifact. A PT2E conversion succeeding does not guarantee INT8 external I/O or
 QNN compatibility; the artifact must pass this repository's validator and
 held-out parity tests before it is called an INT8 candidate.
@@ -120,7 +121,7 @@ See [QUANTIZATION_PLAN.md](QUANTIZATION_PLAN.md) for the updated route and
 
 A first executable exporter now exists at
 [`export_rtmpose_hand_int8.py`](export_rtmpose_hand_int8.py). It loads the
-official Hand5 checkpoint, reproduces the published LiteRT-Hand SafeRMSNorm and
+official RTMPose-M Hand checkpoint (Hand5-trained), reproduces the published LiteRT-Hand SafeRMSNorm and
 GAU broadcast-reduce graph rewrites, applies PT2E static quantization, exports
 a candidate, inspects actual LiteRT input/output metadata, and measures decoded
 21-joint parity against PyTorch. An optional FP16 reference adds a second parity
@@ -129,7 +130,7 @@ comparison.
 Run it in a Linux Python 3.11 environment with mutually compatible PyTorch and
 TorchAO versions, plus `litert-torch`, `ai-edge-litert`, `torchao`,
 `mmengine`, `mmcv-lite`, `mmpose`, `Pillow`, and the MMPose optional
-dependencies `munkres` and `json_tricks`. Install the exact Hand5 config
+dependencies `munkres` and `json_tricks`. Install the exact RTMPose-M Hand config
 through MMPose/MIM and download the pinned checkpoint from `SOURCE_MODEL.md`.
 
 Example (the two image directories must contain already-cropped square hand
