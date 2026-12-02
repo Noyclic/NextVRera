@@ -5,7 +5,7 @@ GitHub Actions workflow. It uses Linux x86_64 and CPython 3.11.
 
 ## Pinned stack
 
-- PyTorch 2.10.0 CPU / torchvision 0.25.0 CPU
+- PyTorch 2.9.1 CPU / torchvision 0.24.1 CPU
 - TorchAO 0.17.0 (PT2E)
 - LiteRT Torch 0.10.0
 - ai-edge-litert 2.3.0
@@ -17,7 +17,7 @@ quantization sequence: capture, prepare, representative calibration,
 `convert_pt2e(..., fold_quantize=False)`, and `litert_torch.convert`.
 The pinned PyTorch 2.10 environment uses the documented
 `torch.export.export(...).module()` path. The selected capture API is recorded
-in the export report. TorchAO 0.17.0's Python PT2E API supports PyTorch 2.10.
+in the export report. TorchAO 0.17.0's Python PT2E API supports PyTorch 2.9.1. This pairing also avoids a duplicate Adafactor registry collision between PyTorch 2.10 and the pinned MMEngine 0.10.5.
 The dependency set is a candidate reproducible environment, not yet a claim
 that every dependency combination is verified on the target Android device.
 
