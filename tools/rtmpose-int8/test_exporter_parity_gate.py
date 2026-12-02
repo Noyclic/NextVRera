@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from export_rtmpose_hand_int8 import parity_gate_errors
+from export_rtmpose_hand_int8 import parity_gate_errors, parity_thresholds_valid
 
 GOOD = {
     "joint_count": 21,
@@ -23,6 +23,18 @@ class RtmposeParityGateTests(unittest.TestCase):
 
     def test_accepts_reference_parity_inside_thresholds(self):
         self.assertEqual(self.gate(GOOD), [])
+
+    def test_thresholds_reject_nan_and_infinity(self):
+        self.assertFalse(parity_thresholds_valid(math.nan, 4.0, 95.0))
+        self.assertFalse(parity_thresholds_valid(2.0, math.inf, 95.0))
+        self.assertFalse(parity_thresholds_valid(2.0, 4.0, math.nan))
+
+    def test_thresholds_reject_invalid_ranges_and_accept_boundaries(self):
+        self.assertFalse(parity_thresholds_valid(0.0, 4.0, 95.0))
+        self.assertFalse(parity_thresholds_valid(2.0, -1.0, 95.0))
+        self.assertFalse(parity_thresholds_valid(2.0, 4.0, 100.1))
+        self.assertTrue(parity_thresholds_valid(2.0, 4.0, 0.0))
+        self.assertTrue(parity_thresholds_valid(2.0, 4.0, 100.0))
 
     def test_rejects_excessive_mean_error(self):
         errors = self.gate({**GOOD, "mean_error_px": 2.1})
