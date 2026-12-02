@@ -474,7 +474,7 @@ def main() -> int:
         ))
 
     report = {
-        "status": "INT8_REFERENCE_PARITY_PASS" if not errors else "REJECTED",
+        "status": "INT8_IO_AND_REFERENCE_PARITY_PASS" if not errors else "REJECTED",
         "parity_thresholds": {
             "max_mean_error_px": args.max_mean_error_px,
             "max_p95_error_px": args.max_p95_error_px,
