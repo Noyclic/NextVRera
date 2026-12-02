@@ -65,7 +65,7 @@ class DspModelProbe(
             modelBuffer.rewind()
 
             stage = ProbeStage.MODEL_TENSOR_PREFLIGHT
-            machine.advance(stage, "inspect model input/output types with a temporary no-delegate Interpreter; no inference is run")
+            machine.advance(stage, "inspect model input/output types and quantization metadata with a temporary no-delegate Interpreter; no inference is run")
             val tensorCompatibility = inspectModelTensorCompatibility(modelBuffer)
             journal.appendBlock("MODEL_TENSOR_COMPATIBILITY", tensorCompatibility.summary())
             machine.advance(
@@ -74,9 +74,9 @@ class DspModelProbe(
             )
             stage = ProbeStage.MODEL_TENSOR_PREFLIGHT_COMPLETE
             check(tensorCompatibility.isCompatible) {
-                "This model is not compatible with QNN DSP_BACKEND's quantized UINT8 I/O contract. " +
+                "This model is not compatible with QNN DSP_BACKEND's quantized INT8/UINT8 I/O contract. " +
                     tensorCompatibility.summary() +
-                    ". The pinned Qualcomm hand models are FLOAT32; use a fully UINT8-quantized model. " +
+                    ". The pinned Qualcomm hand models are FLOAT32; use a fully INT8/UINT8-quantized model. " +
                     "No QNN delegate was created and no CPU inference fallback was run."
             }
 
@@ -186,8 +186,12 @@ class DspModelProbe(
             outputInfo.forEach { journal.info("output.tensor.${it.index}", it.compact()) }
 
             stage = ProbeStage.INPUT_PREPARATION
-            machine.advance(stage, "zero-filled input; no camera or detection-quality claim")
+            machine.advance(stage, "deterministic synthetic byte pattern matching the legacy MobileNet hardware probe; no camera or detection-quality claim")
             val input = ByteBuffer.allocateDirect(inputInfo.bytes).order(ByteOrder.nativeOrder())
+            for (index in 0 until input.capacity()) {
+                input.put(index, ((index * 31 + 17) and 0xff).toByte())
+            }
+            journal.info("input.pattern", "byte[i]=(i*31+17)&0xff; same deterministic pattern as the legacy Hardware Probe")
             val outputBuffers = outputInfo.associate { it.index to ByteBuffer.allocateDirect(it.bytes).order(ByteOrder.nativeOrder()) }
             val outputs = outputBuffers.mapValues { it.value as Any }.toMutableMap()
 
@@ -319,8 +323,18 @@ class DspModelProbe(
         return assessment
     }
 
-    private fun org.tensorflow.lite.Tensor.toSnapshot(index: Int) =
-        TensorSnapshot(index, name(), shape().toList(), dataType().name, numBytes())
+    private fun org.tensorflow.lite.Tensor.toSnapshot(index: Int): TensorSnapshot {
+        val quantization = quantizationParams()
+        return TensorSnapshot(
+            index = index,
+            name = name(),
+            shape = shape().toList(),
+            type = dataType().name,
+            bytes = numBytes(),
+            quantizationScale = quantization.scale,
+            quantizationZeroPoint = quantization.zeroPoint
+        )
+    }
 
     companion object {
         private const val NANOS_PER_MS = 1_000_000.0

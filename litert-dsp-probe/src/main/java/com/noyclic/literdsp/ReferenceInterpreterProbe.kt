@@ -64,8 +64,11 @@ class ReferenceInterpreterProbe(
                 .map { active.getOutputTensor(it).toSnapshot(it) }
             check(inputInfo.bytes > 0 && outputs.all { it.bytes > 0 })
 
-            machine.advance(ProbeStage.INPUT_PREPARATION, "zero-filled input; this is a runtime control, not a detection test")
+            machine.advance(ProbeStage.INPUT_PREPARATION, "deterministic synthetic byte pattern matching the legacy Hardware Probe; runtime control only")
             val input = ByteBuffer.allocateDirect(inputInfo.bytes).order(ByteOrder.nativeOrder())
+            for (index in 0 until input.capacity()) {
+                input.put(index, ((index * 31 + 17) and 0xff).toByte())
+            }
             val outputBuffers = outputs.associate { it.index to ByteBuffer.allocateDirect(it.bytes).order(ByteOrder.nativeOrder()) }
             val outputMap = outputBuffers.mapValues { it.value as Any }.toMutableMap()
 
@@ -119,6 +122,16 @@ class ReferenceInterpreterProbe(
         interpreter = null
     }
 
-    private fun org.tensorflow.lite.Tensor.toSnapshot(index: Int) =
-        TensorSnapshot(index, name(), shape().toList(), dataType().name, numBytes())
+    private fun org.tensorflow.lite.Tensor.toSnapshot(index: Int): TensorSnapshot {
+        val quantization = quantizationParams()
+        return TensorSnapshot(
+            index = index,
+            name = name(),
+            shape = shape().toList(),
+            type = dataType().name,
+            bytes = numBytes(),
+            quantizationScale = quantization.scale,
+            quantizationZeroPoint = quantization.zeroPoint
+        )
+    }
 }

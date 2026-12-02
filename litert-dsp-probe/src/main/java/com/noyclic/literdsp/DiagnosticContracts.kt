@@ -131,17 +131,31 @@ data class TensorSnapshot(
     val name: String,
     val shape: List<Int>,
     val type: String,
-    val bytes: Int
+    val bytes: Int,
+    val quantizationScale: Float = 0f,
+    val quantizationZeroPoint: Int = 0
 ) {
-    fun compact(): String = "#$index $name shape=${shape.joinToString("x")} type=$type bytes=$bytes"
+    fun compact(): String =
+        "#$index $name shape=${shape.joinToString("x")} type=$type bytes=$bytes " +
+            "scale=$quantizationScale zeroPoint=$quantizationZeroPoint"
 }
 
 data class QnnDspTensorCompatibility(
     val inputs: List<TensorSnapshot>,
     val outputs: List<TensorSnapshot>
 ) {
+    private fun TensorSnapshot.isValidQuantized8Bit(): Boolean {
+        val typeValid = type.equals("UINT8", ignoreCase = true) || type.equals("INT8", ignoreCase = true)
+        val zeroPointValid = when {
+            type.equals("UINT8", ignoreCase = true) -> quantizationZeroPoint in 0..255
+            type.equals("INT8", ignoreCase = true) -> quantizationZeroPoint in -128..127
+            else -> false
+        }
+        return typeValid && quantizationScale.isFinite() && quantizationScale > 0f && zeroPointValid
+    }
+
     val unsupportedTensors: List<TensorSnapshot>
-        get() = (inputs + outputs).filterNot { it.type.equals("UINT8", ignoreCase = true) }
+        get() = (inputs + outputs).filterNot { it.isValidQuantized8Bit() }
 
     val isCompatible: Boolean
         get() = inputs.size == 1 && outputs.isNotEmpty() && unsupportedTensors.isEmpty()
@@ -149,7 +163,7 @@ data class QnnDspTensorCompatibility(
     fun summary(): String = buildString {
         append("inputs=").append(inputs.joinToString { it.compact() }.ifBlank { "NONE" })
         append("; outputs=").append(outputs.joinToString { it.compact() }.ifBlank { "NONE" })
-        append("; QNN_DSP_UINT8_IO=").append(isCompatible)
+        append("; QNN_DSP_QUANTIZED_8BIT_IO=").append(isCompatible)
         if (unsupportedTensors.isNotEmpty()) {
             append("; unsupportedIO=").append(unsupportedTensors.joinToString { it.compact() })
         }

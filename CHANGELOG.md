@@ -2,11 +2,17 @@
 
 ## 2026-12-02
 
+### Reuse the previously validated MobileNet INT8 DSP control
+- Add the exact MobileNet V1 224 quantized model used by the earlier Hardware Probe as a control inside the existing DSP probe; pin its immutable Git revision, 4,276,352-byte size and Git blob SHA-1.
+- Run the MobileNet control first through the same Qualcomm Java `QnnDelegate` and TFLite Interpreter path, with the original deterministic synthetic byte pattern and a 100-inference stability sample.
+- Keep the CPU reference action separate and explicit; it is never an automatic fallback.
+- Accept both signed INT8 and unsigned UINT8 tensors only when quantization scale and zero point are valid. Continue to reject FLOAT32 hand models before QNN delegate creation.
+
 ### LiteRT DSP Interpreter construction hardening
 - Route strict DSP execution through Qualcomm's packaged Java `QnnDelegate` wrapper, matching the established Interpreter integration pattern already used by the HTP probe with TensorFlow Lite 2.16.1 and QNN 2.34.0.
 - Stop injecting the experimental JNI-created external `TfLiteDelegate*` into `Interpreter.Options`; its exact native ABI compatibility with the pinned Interpreter build has not been independently established.
 - Keep the native external-delegate/profiler bridge in the repository for investigation, but do not instantiate it in the active inference path. Per-op profiling is explicitly disabled rather than inferred from symbol presence.
-- Preserve strict `DSP_BACKEND`, NNAPI/XNNPACK disabled, the UINT8 I/O preflight, and no automatic GPU/CPU fallback.
+- Preserve strict `DSP_BACKEND`, NNAPI/XNNPACK disabled, the INT8/UINT8 I/O preflight, and no automatic GPU/CPU fallback.
 - CI compilation and JVM coverage remain required; physical Redmi Note 13 DSP invocation and operator placement are not claimed by this code change.
 
 
@@ -15,7 +21,7 @@
 ### QNN DSP FLOAT32 compatibility gate
 - Map QNN datatype code `0x0232` to `FLOAT32` using the QNN datatype encoding cross-checked against ONNX Runtime's QNN datatype conversion table.
 - Add a no-delegate, metadata-only TFLite interpreter preflight before any QNN initialization; it records input/output tensor contracts but never invokes the model or performs CPU fallback inference.
-- Require the QNN DSP probe model's input/output tensors to be UINT8 and stop early with a clear conversion requirement for FLOAT32 models.
+- Require the QNN DSP probe model's input/output tensors to be INT8/UINT8 and stop early with a clear conversion requirement for FLOAT32 models.
 - Add explicit stage-machine transitions and tests for tensor compatibility, datatype decoding and strict preflight ordering.
 - Qualcomm's current QNN acceleration support documentation states the DSP backend supports quantized UINT8, while FLOAT32 models target other backends/precision paths. The current pinned MediaPipe hand assets are the FLOAT TFLite export.
 - Keep this a diagnostic guard, not a claim that a quantized model is already available or that DSP operator placement is verified.

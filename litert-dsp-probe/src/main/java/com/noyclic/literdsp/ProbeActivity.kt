@@ -60,7 +60,7 @@ class ProbeActivity : Activity() {
             typeface = android.graphics.Typeface.MONOSPACE
         })
         page.addView(TextView(this).apply {
-            text = "Изолированный тест двух Qualcomm hand-моделей. Камера не используется; MediaPipe и основное приложение не затрагиваются."
+            text = "MobileNet INT8 control + две Qualcomm hand-модели. Камера не используется; MediaPipe и основное приложение не затрагиваются."
             textSize = 13f
             setTextColor(0xffb8c5d0.toInt())
             setPadding(0, 8, 0, 8)
@@ -72,7 +72,7 @@ class ProbeActivity : Activity() {
             setPadding(0, 0, 0, 10)
         })
         install = Button(this).apply {
-            text = "СКАЧАТЬ МОДЕЛИ · ~15 МБ"
+            text = "СКАЧАТЬ МОДЕЛИ · ~20 МБ"
             setOnClickListener { downloadModels() }
         }
         page.addView(install)
@@ -161,7 +161,7 @@ class ProbeActivity : Activity() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
                     updateButtons()
-                    if (ready) status.text = journal.snapshot() + "\n\nОбе модели установлены и SHA-256 проверены."
+                    if (ready) status.text = journal.snapshot() + "\n\nВсе 3 модели установлены и проверены (2 SHA-256 + 1 Git blob SHA-1)."
                 }
             }
         }
@@ -169,7 +169,10 @@ class ProbeActivity : Activity() {
 
     private fun downloadModels() {
         executeExclusive("DOWNLOAD_START", "Загрузка закреплённых Qualcomm моделей…") {
-            journal.stage("MODEL_DOWNLOAD_BEGIN", "revision=${ModelStore.REVISION}")
+            journal.stage(
+                "MODEL_DOWNLOAD_BEGIN",
+                "handModelRevision=${ModelStore.REVISION}; mobileNetGitRevision=${ModelStore.MOBILENET_REVISION}"
+            )
             val pair = ModelStore.download(this) { name, done, total ->
                 updateStatus("$name: ${if (total > 0) done * 100 / total else 0}% ($done / $total bytes)")
             }
@@ -177,7 +180,11 @@ class ProbeActivity : Activity() {
             journal.stage("MODEL_DOWNLOAD_COMPLETE")
             journal.info("detector", "${pair.detector.name} bytes=${pair.detector.length()}")
             journal.info("landmark", "${pair.landmark.name} bytes=${pair.landmark.length()}")
-            updateStatus(journal.snapshot() + "\nМодели проверены. Выбери отдельный тестовый режим.")
+            journal.info(
+                "mobileNetControl",
+                "${pair.mobileNetControl.name} bytes=${pair.mobileNetControl.length()} gitBlobSha1=${ModelStore.MOBILENET_GIT_BLOB_SHA1}"
+            )
+            updateStatus(journal.snapshot() + "\nВсе модели проверены. Сначала строгий DSP-тест выполнит известный INT8 контроль.")
         }
     }
 
@@ -188,18 +195,52 @@ class ProbeActivity : Activity() {
             val pair = checkNotNull(ModelStore.installed(this)) {
                 "Model files are missing or SHA-256 verification failed."
             }
-            val modelResults = listOf(
+            journal.stage(
+                "MOBILENET_INT8_DSP_CONTROL_BEGIN",
+                "${pair.mobileNetControl.name}; 100 iterations; pinned legacy hardware-probe model"
+            )
+            updateStatus(journal.snapshot())
+            val controlResult = DspModelProbe(this, pair.mobileNetControl, journal).use {
+                it.run(iterations = DiagnosticLimits.MAX_ITERATIONS)
+            }
+            journal.info("mobilenet.control.verdict", controlResult.verdict.name)
+            journal.info("mobilenet.control.backendEvidence", controlResult.backendEvidence.name)
+            journal.info("mobilenet.control.detail", controlResult.detail)
+            check(controlResult.backendEvidence == BackendEvidence.INVOCATION_COMPLETED) {
+                "Known-good MobileNet control did not complete a QNN DSP invocation."
+            }
+
+            val handModels = listOf(
                 "PALM DETECTOR" to pair.detector,
                 "HAND LANDMARK" to pair.landmark
             )
-            for ((label, model) in modelResults) {
-                journal.stage("MODEL_BEGIN", "$label · ${model.name}")
+            val expectedPreflightMessage =
+                "not compatible with QNN DSP_BACKEND's quantized INT8/UINT8 I/O contract"
+            for ((label, model) in handModels) {
+                journal.stage("HAND_MODEL_PREFLIGHT_BEGIN", "$label · ${model.name}")
                 updateStatus(journal.snapshot())
-                DspModelProbe(this, model, journal).use { it.run() }
+                val outcome = runCatching { DspModelProbe(this, model, journal).use { it.run() } }
+                val error = outcome.exceptionOrNull() ?: continue
+                val isExpectedFloatModelRejection = generateSequence(error) { it.cause }
+                    .any { it.message?.contains(expectedPreflightMessage) == true }
+                if (!isExpectedFloatModelRejection) throw error
+                journal.info(
+                    "handModel.${label.lowercase().replace(' ', '_')}.result",
+                    "REJECTED before QNN delegate creation: current pinned hand model is FLOAT32"
+                )
             }
-            journal.stage("RUN_COMPLETE", "Both strict QNN model invocations returned")
-            journal.info("result", "PASS means invocation completed; DSP operator placement remains NOT_VERIFIED")
-            updateStatus(journal.snapshot() + "\n\nСтрогий DSP тест завершён. Operator placement: NOT_VERIFIED.")
+            journal.stage(
+                "RUN_COMPLETE",
+                "Known-good MobileNet INT8 DSP control invoked; hand-model tensor contracts recorded"
+            )
+            journal.info(
+                "result",
+                "MobileNet QNN DSP invocation completed. Current hand models remain FLOAT32 and are rejected before delegate creation; no hand-tracking inference is claimed."
+            )
+            updateStatus(
+                journal.snapshot() +
+                    "\n\nMobileNet DSP control завершён. Hand-модели пока FLOAT32 и отклонены до QNN; трекинг ещё не запускался."
+            )
         }
     }
 
@@ -211,6 +252,7 @@ class ProbeActivity : Activity() {
                 "Model files are missing or SHA-256 verification failed."
             }
             for ((label, model) in listOf(
+                "MOBILENET V1 INT8 CONTROL" to pair.mobileNetControl,
                 "PALM DETECTOR" to pair.detector,
                 "HAND LANDMARK" to pair.landmark
             )) {

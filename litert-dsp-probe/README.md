@@ -99,3 +99,10 @@ No camera is opened. The probe does not alter MediaPipe, the main app or EndXR r
 6. Compare the last durable stage with Android process-exit metadata.
 
 A failure is a valid diagnostic result. Preserve evidence; do not silently retry with another backend.
+
+
+## Known-good MobileNet DSP control
+
+The existing strict DSP action now runs the same MobileNet V1 224 quantized model used by the earlier `feature/hardware-probe-apk` test before it checks the two hand models. The model is pinned to immutable Git revision `4207d29a88279998c4931ea33507dad9c62ecc63`, exact size `4,276,352` bytes and Git blob SHA-1 `437640b069407fc49dba3eb2c14753eb456567a9`.
+
+The control uses the same deterministic byte pattern as the old hardware probe and runs 100 QNN DSP invocations. It is a runtime/backend control, not a hand-tracking model. The two currently pinned hand models remain FLOAT32 and are expected to be rejected before QNN delegate creation. The separate CPU reference action can run the same control model but is never used as an automatic fallback.
