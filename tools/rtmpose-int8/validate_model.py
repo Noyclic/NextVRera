@@ -113,6 +113,8 @@ def audit_operator_graph(interpreter: Any) -> dict:
             "errors": [f"Could not inspect LiteRT operator graph: {type(exc).__name__}: {exc}"],
         }
 
+    if not operators:
+        errors.append("LiteRT interpreter returned an empty operator graph; full-integer graph cannot be verified.")
     if float_compute_ops:
         sample = ", ".join(f"{item['index']}:{item['name']}" for item in float_compute_ops[:20])
         errors.append(
