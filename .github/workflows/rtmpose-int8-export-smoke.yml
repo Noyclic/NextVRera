@@ -76,15 +76,20 @@ jobs:
 
       - name: Download official RTMPose-M Hand source files
         run: |
-          mkdir -p weights
+          CONFIG_PATH=configs/hand_2d_keypoint/rtmpose/hand5/rtmpose-m_8xb256-210e_hand5-256x256.py
+          mkdir -p "$(dirname "$CONFIG_PATH")" configs/_base_ weights
+          # Preserve the official config's relative _base_ inheritance layout.
           curl --fail --location --retry 4 --retry-all-errors \
             https://raw.githubusercontent.com/open-mmlab/mmpose/v1.3.2/configs/hand_2d_keypoint/rtmpose/hand5/rtmpose-m_8xb256-210e_hand5-256x256.py \
-            --output weights/rtmpose-m_8xb256-210e_hand5-256x256.py
+            --output "$CONFIG_PATH"
+          curl --fail --location --retry 4 --retry-all-errors \
+            https://raw.githubusercontent.com/open-mmlab/mmpose/v1.3.2/configs/_base_/default_runtime.py \
+            --output configs/_base_/default_runtime.py
           curl --fail --location --retry 4 --retry-all-errors \
             https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth \
             --output weights/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth
           test "$(stat -c%s weights/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth)" -gt 10000000
-          sha256sum weights/*
+          sha256sum "$CONFIG_PATH" configs/_base_/default_runtime.py weights/*
 
       - name: Generate synthetic smoke-only hand crops
         run: |
@@ -95,7 +100,7 @@ jobs:
       - name: Run real-checkpoint PT2E to LiteRT INT8 smoke export
         run: |
           python tools/rtmpose-int8/export_rtmpose_hand_int8.py \
-            --config weights/rtmpose-m_8xb256-210e_hand5-256x256.py \
+            --config configs/hand_2d_keypoint/rtmpose/hand5/rtmpose-m_8xb256-210e_hand5-256x256.py \
             --checkpoint weights/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth \
             --calibration-dir build/rtmpose-smoke-data/calibration \
             --validation-dir build/rtmpose-smoke-data/validation \
