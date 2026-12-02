@@ -3,7 +3,7 @@
 ## 2026-12-02
 
 ### NextVRera / RTMPose INT8
-- Fix the RTMPose exporter smoke import blocker by loading the real MMDetection 3.3.0 CSPNeXt, CSP layer and SPP bottleneck from their upstream modules without executing eager package initializers that import unrelated compiled `mmcv.ops`; retain real registry registration and fail closed if the actual CSPNeXt class is not registered.
+- Fix the RTMPose exporter smoke import blocker by loading the real MMDetection 3.3.0 CSPNeXt, CSP layer and SPP bottleneck from their upstream modules without executing eager package initializers that import unrelated compiled `mmcv.ops`; also avoid the broad `mmdet.models.utils` initializer because its mask-only point-sampling import requires `mmcv._ext`. Retain real registry registration and fail closed if the actual CSPNeXt class is not registered.
 - Strengthen the exporter preflight to assert the imported CSPNeXt comes from `mmdet.models.backbones.cspnext` and is the exact class registered in `mmdet.registry.MODELS`; do not treat an `mmcv-lite` placeholder or fake backbone as a successful import.
 - Hardened optional MMPose/MMDetection import-stub setup so partial initialization failures restore `inspect.getsourcefile` and remove only temporary modules injected by the failed attempt; added a regression test.
 - Pin and verify the exact official RTMPose-M Hand config, inherited runtime config, and checkpoint SHA-256 before executing the config or applying the narrow PyTorch safe-global allowlist; reject unpinned or remote checkpoint paths.
