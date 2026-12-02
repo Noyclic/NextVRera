@@ -11,15 +11,12 @@ on:
       - "tools/rtmpose-int8/validate_model.py"
       - "tools/rtmpose-int8/requirements-export.txt"
       - "tools/rtmpose-int8/prepare_export_smoke_data.py"
+  # Push is the reliable trigger while this workflow itself is still introduced
+  # by PR #57 and therefore is not yet present on the base branch. Run on every
+  # branch update so documentation/config-only commits cannot silently skip it.
   push:
     branches:
-      - tracking/rtmpose-int8-quality-gate-20261202
-    paths:
-      - ".github/workflows/rtmpose-int8-export-smoke.yml"
-      - "tools/rtmpose-int8/export_rtmpose_hand_int8.py"
-      - "tools/rtmpose-int8/validate_model.py"
-      - "tools/rtmpose-int8/requirements-export.txt"
-      - "tools/rtmpose-int8/prepare_export_smoke_data.py"
+      - "tracking/**"
 
 permissions:
   contents: read
