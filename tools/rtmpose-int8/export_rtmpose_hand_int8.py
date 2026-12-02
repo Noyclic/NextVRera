@@ -152,80 +152,89 @@ def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
             return None
 
     inspect.getsourcefile = safe_getsourcefile
+    try:
 
-    class Stub(types.ModuleType):
-        __file__ = "<unused-mmpose-import-stub>"
-        __spec__ = None
-        __path__ = []
+        class Stub(types.ModuleType):
+            __file__ = "<unused-mmpose-import-stub>"
+            __spec__ = None
+            __path__ = []
 
-        def __getattr__(self, name):
-            if name.startswith("__"):
-                raise AttributeError(name)
-            return lambda *args, **kwargs: None
+            def __getattr__(self, name):
+                if name.startswith("__"):
+                    raise AttributeError(name)
+                return lambda *args, **kwargs: None
 
-    def register(name: str, **attributes):
-        # Respect installed dependencies even when they have not been imported
-        # into sys.modules yet. Stubbing an installed mmdet package hides its
-        # registry and makes the official CSPNeXt backbone impossible to build.
-        if name in sys.modules:
-            return
-        parent_name = name.rpartition(".")[0]
-        parent = sys.modules.get(parent_name) if parent_name else None
+        def register(name: str, **attributes):
+            # Respect installed dependencies even when they have not been imported
+            # into sys.modules yet. Stubbing an installed mmdet package hides its
+            # registry and makes the official CSPNeXt backbone impossible to build.
+            if name in sys.modules:
+                return
+            parent_name = name.rpartition(".")[0]
+            parent = sys.modules.get(parent_name) if parent_name else None
+            try:
+                if parent is not None and not hasattr(parent, "__path__"):
+                    raise ModuleNotFoundError(
+                        f"Parent module {parent_name} is not a package", name=name
+                    )
+                module = importlib.import_module(name)
+            except ModuleNotFoundError as exc:
+                # Missing parent packages (e.g. mmcv for mmcv.ops) are equivalent
+                # to the optional submodule being unavailable. Errors raised from
+                # inside an installed dependency are still surfaced, not hidden.
+                if exc.name not in (name, parent_name):
+                    raise
+                module = Stub(name)
+                for key, value in attributes.items():
+                    setattr(module, key, value)
+                sys.modules[name] = module
+                injected[name] = module
+
+        # If MMDetection is installed, load its real registry/backbone modules.
+        # Otherwise provide narrowly scoped import-only stubs for unrelated
+        # optional MMPose imports. Do not mask dependency errors inside mmdet.
         try:
-            if parent is not None and not hasattr(parent, "__path__"):
-                raise ModuleNotFoundError(
-                    f"Parent module {parent_name} is not a package", name=name
-                )
-            module = importlib.import_module(name)
+            importlib.import_module("mmdet")
+            has_mmdet = True
         except ModuleNotFoundError as exc:
-            # Missing parent packages (e.g. mmcv for mmcv.ops) are equivalent
-            # to the optional submodule being unavailable. Errors raised from
-            # inside an installed dependency are still surfaced, not hidden.
-            if exc.name not in (name, parent_name):
+            if exc.name != "mmdet":
                 raise
-            module = Stub(name)
-            for key, value in attributes.items():
-                setattr(module, key, value)
-            sys.modules[name] = module
-            injected[name] = module
+            has_mmdet = False
 
-    # If MMDetection is installed, load its real registry/backbone modules.
-    # Otherwise provide narrowly scoped import-only stubs for unrelated
-    # optional MMPose imports. Do not mask dependency errors inside mmdet.
-    try:
-        importlib.import_module("mmdet")
-        has_mmdet = True
-    except ModuleNotFoundError as exc:
-        if exc.name != "mmdet":
-            raise
-        has_mmdet = False
-
-    if has_mmdet:
-        for name in (
-            "mmdet.models", "mmdet.models.utils", "mmdet.structures",
-            "mmdet.structures.bbox", "mmdet.utils", "mmcv.ops",
-        ):
-            register(name)
-    else:
-        for name in (
-            "mmdet", "mmdet.models", "mmdet.models.utils", "mmdet.structures",
-            "mmdet.structures.bbox",
-        ):
-            register(name)
-        register(
-            "mmdet.utils", ConfigType=dict, OptConfigType=dict, MultiConfig=dict,
-            reduce_mean=lambda value: value, InstanceList=list, OptInstanceList=list,
-        )
-        register("mmcv.ops")
-
-    try:
-        importlib.import_module("chumpy")
-    except ModuleNotFoundError as exc:
-        if exc.name == "chumpy":
-            register("chumpy")
+        if has_mmdet:
+            for name in (
+                "mmdet.models", "mmdet.models.utils", "mmdet.structures",
+                "mmdet.structures.bbox", "mmdet.utils", "mmcv.ops",
+            ):
+                register(name)
         else:
-            raise
-    return original, injected
+            for name in (
+                "mmdet", "mmdet.models", "mmdet.models.utils", "mmdet.structures",
+                "mmdet.structures.bbox",
+            ):
+                register(name)
+            register(
+                "mmdet.utils", ConfigType=dict, OptConfigType=dict, MultiConfig=dict,
+                reduce_mean=lambda value: value, InstanceList=list, OptInstanceList=list,
+            )
+            register("mmcv.ops")
+
+        try:
+            importlib.import_module("chumpy")
+        except ModuleNotFoundError as exc:
+            if exc.name == "chumpy":
+                register("chumpy")
+            else:
+                raise
+        return original, injected
+    except BaseException:
+        # Installation can fail before the caller receives the cleanup handles.
+        # Restore the process-wide hook and remove only stubs created here.
+        inspect.getsourcefile = original
+        for module_name, stub_module in injected.items():
+            if sys.modules.get(module_name) is stub_module:
+                del sys.modules[module_name]
+        raise
 
 
 def build_torch_model(config: Path, checkpoint: str):
