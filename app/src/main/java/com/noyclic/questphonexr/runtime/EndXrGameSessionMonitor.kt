@@ -12,7 +12,6 @@ import android.os.SystemClock
  * row to its own UID. No permission is granted to the game by reading it.
  */
 internal object EndXrGameSessionMonitor {
-    private val URI: Uri = Uri.parse(EndXrRuntimeEventContentProvider.CONTENT_URI)
     private val PROJECTION = arrayOf(
         "sequence", "event_name", "event_elapsed_realtime_nanos", "caller_package",
         "runtime_pid", "instance_id", "session_id", "instance_created",
@@ -25,7 +24,15 @@ internal object EndXrGameSessionMonitor {
         context: Context,
         nowElapsedRealtimeNanos: Long = SystemClock.elapsedRealtimeNanos()
     ): EndXrGameSessionReadResult = try {
-        val cursor = context.contentResolver.query(URI, PROJECTION, null, null, null)
+        // Keep Android framework calls out of object initialization: the pure state
+        // classifier is also exercised by local JVM tests without Android stubs.
+        val cursor = context.contentResolver.query(
+            Uri.parse(EndXrRuntimeEventContentProvider.CONTENT_URI),
+            PROJECTION,
+            null,
+            null,
+            null
+        )
             ?: return EndXrGameSessionReadResult.Unavailable("ContentProvider вернул null cursor.")
         cursor.use {
             if (!it.moveToFirst()) return EndXrGameSessionReadResult.NoEvents
