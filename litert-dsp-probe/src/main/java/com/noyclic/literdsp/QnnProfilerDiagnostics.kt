@@ -103,9 +103,18 @@ internal class QnnLogCapture(val modelName: String) {
 
     companion object {
         private const val MAX_LINES = 1_500
-        private val DELEGATION_PATTERN = Regex(
-            "(\\d+)\\s+nodes delegated out of\\s+(\\d+)\\s+nodes with\\s+(\\d+)\\s+partitions",
-            RegexOption.IGNORE_CASE
+        // Qualcomm/TFLite versions emit two equivalent summaries. The device report
+        // uses "Replacing 31 out of 31 node(s) ... yielding 1 partitions", not the
+        // older "31 nodes delegated out of 31 nodes with 1 partitions" wording.
+        private val DELEGATION_PATTERNS = listOf(
+            Regex(
+                "(\\d+)\\s+nodes delegated out of\\s+(\\d+)\\s+nodes with\\s+(\\d+)\\s+partitions",
+                RegexOption.IGNORE_CASE
+            ),
+            Regex(
+                "Replacing\\s+(\\d+)\\s+out of\\s+(\\d+)\\s+node\\(s\\)\\s+with delegate.*?yielding\\s+(\\d+)\\s+partitions?",
+                RegexOption.IGNORE_CASE
+            )
         )
         private val DATATYPE_PATTERN = Regex("incorrect\\s+Datatype\\s+0x([0-9a-f]+)", RegexOption.IGNORE_CASE)
         private val BACKEND_INIT_PATTERN = Regex(
@@ -149,7 +158,7 @@ internal class QnnLogCapture(val modelName: String) {
 
         fun parseDelegationSummary(lines: List<String>): QnnDelegationSummary? =
             lines.mapNotNull { line ->
-                val match = DELEGATION_PATTERN.find(line) ?: return@mapNotNull null
+                val match = DELEGATION_PATTERNS.firstNotNullOfOrNull { it.find(line) } ?: return@mapNotNull null
                 val delegated = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
                 val total = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
                 val partitions = match.groupValues[3].toIntOrNull() ?: return@mapNotNull null
