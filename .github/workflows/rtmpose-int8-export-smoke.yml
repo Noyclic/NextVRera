@@ -58,12 +58,17 @@ jobs:
           from ai_edge_litert.interpreter import Interpreter
 
           sys.path.insert(0, str(Path("tools/rtmpose-int8").resolve()))
-          from export_rtmpose_hand_int8 import install_mmpose_import_stubs
+          from export_rtmpose_hand_int8 import (
+              install_mmpose_import_stubs, load_real_mmdet_cspnext,
+          )
           original_getsourcefile, injected_stubs = install_mmpose_import_stubs()
           try:
               from mmpose.apis import init_model
-              from mmdet.models.backbones import CSPNeXt
-              print("MMPose API and real MMDetection CSPNeXt import: OK")
+              from mmdet.registry import MODELS
+              CSPNeXt = load_real_mmdet_cspnext()
+              assert CSPNeXt.__module__ == "mmdet.models.backbones.cspnext"
+              assert MODELS.module_dict.get("CSPNeXt") is CSPNeXt
+              print("MMPose API and registered upstream MMDetection CSPNeXt import: OK")
           finally:
               inspect.getsourcefile = original_getsourcefile
               for module_name, stub_module in injected_stubs.items():
