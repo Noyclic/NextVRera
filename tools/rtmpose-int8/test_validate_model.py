@@ -184,6 +184,34 @@ class ContractTests(unittest.TestCase):
 
 
 class OptionalDependencyStubTests(unittest.TestCase):
+    def test_stub_setup_failure_restores_inspect_and_removes_partial_stubs(self):
+        import inspect
+        import sys
+        from unittest.mock import patch
+        import export_rtmpose_hand_int8 as exporter
+
+        original_getsourcefile = inspect.getsourcefile
+        original_import_module = exporter.importlib.import_module
+
+        def fail_during_mmdet_setup(name, *args, **kwargs):
+            if name == "mmdet":
+                raise ModuleNotFoundError("simulated missing mmdet", name="mmdet")
+            if name == "mmdet.models":
+                raise RuntimeError("simulated failure after creating the mmdet stub")
+            return original_import_module(name, *args, **kwargs)
+
+        prior_mmdet = sys.modules.pop("mmdet", None)
+        try:
+            with patch.object(exporter.importlib, "import_module", side_effect=fail_during_mmdet_setup):
+                with self.assertRaisesRegex(RuntimeError, "simulated failure"):
+                    exporter.install_mmpose_import_stubs()
+            self.assertIs(inspect.getsourcefile, original_getsourcefile)
+            self.assertNotIn("mmdet", sys.modules)
+        finally:
+            sys.modules.pop("mmdet", None)
+            if prior_mmdet is not None:
+                sys.modules["mmdet"] = prior_mmdet
+
     def test_existing_real_module_is_never_replaced(self):
         import inspect
         import sys
