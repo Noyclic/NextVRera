@@ -39,6 +39,13 @@ jobs:
           python -m pip install --index-url https://download.pytorch.org/whl/cpu \
             torch==2.10.0+cpu torchvision==0.25.0+cpu
 
+      - name: Prepare legacy MMPose optional dependency
+        run: |
+          # chumpy 0.70's setup.py imports pip; build it in the active
+          # environment instead of an isolated PEP 517 build environment.
+          python -m pip install numpy==1.26.4
+          python -m pip install --no-build-isolation chumpy==0.70
+
       - name: Install RTMPose and LiteRT exporter dependencies
         run: |
           python -m pip install -r tools/rtmpose-int8/requirements-export.txt
