@@ -70,6 +70,66 @@ def tensor_record(detail: dict) -> dict:
     }
 
 
+
+
+FLOAT_COMPUTE_DTYPES = {"float16", "float32", "bfloat16"}
+QUANTIZATION_BOUNDARY_OPS = {"QUANTIZE", "DEQUANTIZE"}
+
+
+def audit_operator_graph(interpreter: Any) -> dict:
+    """Inspect actual operator-connected tensors; fail closed if graph details are unavailable."""
+    get_ops = getattr(interpreter, "_get_ops_details", None)
+    if not callable(get_ops):
+        return {
+            "status": "UNVERIFIED", "operator_count": 0,
+            "float_compute_operator_count": None, "operators": [],
+            "errors": ["LiteRT interpreter does not expose operator details; full-integer graph is unverified."],
+        }
+
+    tensors = {
+        int(item.get("index", -1)): tensor_record(item)
+        for item in interpreter.get_tensor_details()
+    }
+    float_compute_ops = []
+    operators = []
+    errors = []
+    try:
+        raw_ops = get_ops()
+        for ordinal, op in enumerate(raw_ops):
+            name = str(op.get("op_name", "UNKNOWN")).upper()
+            indices = [int(i) for i in list(op.get("inputs", [])) + list(op.get("outputs", [])) if int(i) >= 0]
+            unknown = [i for i in indices if i not in tensors]
+            if unknown:
+                errors.append(f"operator {ordinal} ({name}) references unknown tensor indices: {unknown}")
+            float_indices = sorted({i for i in indices if i in tensors and tensors[i]["dtype"] in FLOAT_COMPUTE_DTYPES})
+            record = {"index": ordinal, "name": name, "float_tensor_indices": float_indices}
+            operators.append(record)
+            if float_indices and name not in QUANTIZATION_BOUNDARY_OPS:
+                float_compute_ops.append(record)
+    except Exception as exc:
+        return {
+            "status": "UNVERIFIED", "operator_count": 0,
+            "float_compute_operator_count": None, "operators": [],
+            "errors": [f"Could not inspect LiteRT operator graph: {type(exc).__name__}: {exc}"],
+        }
+
+    if float_compute_ops:
+        sample = ", ".join(f"{item['index']}:{item['name']}" for item in float_compute_ops[:20])
+        errors.append(
+            f"Found {len(float_compute_ops)} operator(s) connected to float tensors; "
+            f"graph is not proven fully integer. Examples: {sample}"
+        )
+    return {
+        "status": "FULL_INTEGER_GRAPH_PASS" if not errors else "REJECTED",
+        "operator_count": len(operators),
+        "float_compute_operator_count": len(float_compute_ops),
+        "float_compute_operators": float_compute_ops[:50],
+        "operators": operators,
+        "errors": errors,
+        "acceptance_note": "Quantize/Dequantize boundary operators are listed but excluded; any other operator connected to float16/float32/bfloat16 tensors rejects the full-integer claim.",
+    }
+
+
 def validate_contract(inputs: list[dict], outputs: list[dict],
                       all_tensors: list[dict]) -> dict:
     errors: list[str] = []
