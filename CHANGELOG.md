@@ -19,6 +19,7 @@
 - Refresh the live session panel whenever the user returns to the Game Library and provide a manual refresh action; do not start a second diagnostic APK or auto-grant game permissions.
 - Document Android's third-party Activity embedding boundary: Jetpack Activity Embedding does not embed arbitrary foreign-app activities across process/task ownership. Keep the game as a separate Android process while NextVRera owns launch, permissions, session visibility, and return-to-library diagnostics.
 - Preserve the existing EndXR runtime, MediaPipe default, FP16 runner, and INT8 work without changing runtime selection or camera policy.
+- Fix JVM test isolation by deferring Android `Uri.parse()` until `EndXrGameSessionMonitor.read()` is called; pure lifecycle classification no longer invokes Android framework stubs during object initialization.
 
 ## 2026-11-29
 
