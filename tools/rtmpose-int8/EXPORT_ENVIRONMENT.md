@@ -5,8 +5,8 @@ GitHub Actions workflow. It uses Linux x86_64 and CPython 3.11.
 
 ## Pinned stack
 
-- PyTorch 2.5.1 CPU / torchvision 0.20.1 CPU
-- TorchAO 0.7.0 (PT2E)
+- PyTorch 2.10.0 CPU / torchvision 0.25.0 CPU
+- TorchAO 0.17.0 (PT2E)
 - LiteRT Torch 0.10.0
 - ai-edge-litert 2.3.0
 - MMPose 1.3.2, MMEngine 0.10.5, MMCV-Lite 2.1.0
@@ -15,10 +15,9 @@ GitHub Actions workflow. It uses Linux x86_64 and CPython 3.11.
 The PT2E code follows the Google LiteRT Torch converter's documented static
 quantization sequence: capture, prepare, representative calibration,
 `convert_pt2e(..., fold_quantize=False)`, and `litert_torch.convert`.
-For PyTorch 2.5 and earlier it uses the documented
-`torch._export.capture_pre_autograd_graph` path; PyTorch 2.6+ uses
-`torch.export.export(...).module()`. The selected capture API is recorded in
-the export report.
+The pinned PyTorch 2.10 environment uses the documented
+`torch.export.export(...).module()` path. The selected capture API is recorded
+in the export report. TorchAO 0.17.0's Python PT2E API supports PyTorch 2.10.
 The dependency set is a candidate reproducible environment, not yet a claim
 that every dependency combination is verified on the target Android device.
 
