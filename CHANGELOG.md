@@ -5,6 +5,7 @@
 ### NextVRera / RTMPose INT8
 - Hardened the Hand5 PT2E exporter so an exported candidate is rejected when decoded 21-joint parity exceeds explicit mean/P95/fraction-within-4px thresholds against the PyTorch source and optional FP16 reference.
 - Added global and per-crop decoded-keypoint parity gates so one badly degraded crop cannot be hidden by a good dataset average; reject non-finite thresholds and metrics.
+- Added a fail-closed LiteRT operator graph audit: the exporter rejects float-connected compute operators and reports quantize/dequantize boundaries separately. Fixed negative/zero validation-limit handling.
 - Added regression tests for parity pass/fail, per-crop outliers, missing validation metrics, undersized validation sets, and invalid NaN/infinite thresholds.
 - Clarified that these thresholds are model-reference regression gates, not labeled ground-truth accuracy or proof of QNN DSP/HTP placement.
 
