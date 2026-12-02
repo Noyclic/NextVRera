@@ -170,6 +170,85 @@ def load_crop(path: Path):
     return np.transpose(pixels, (2, 0, 1))[None, ...].astype(np.float32)
 
 
+def _ensure_mmdet_namespace_package(name: str, package_dir: Path) -> types.ModuleType:
+    """Expose an installed MMDetection package directory without running its eager __init__."""
+    current = sys.modules.get(name)
+    if current is not None:
+        if not hasattr(current, "__path__"):
+            raise RuntimeError(
+                f"Cannot selectively load {name}: an existing non-package module "
+                f"occupies sys.modules[{name!r}]."
+            )
+        return current
+
+    spec = importlib.machinery.ModuleSpec(name, loader=None, is_package=True)
+    spec.submodule_search_locations = [str(package_dir)]
+    package = types.ModuleType(name)
+    package.__file__ = str(package_dir / "__init__.py")
+    package.__package__ = name
+    package.__path__ = [str(package_dir)]
+    package.__spec__ = spec
+    sys.modules[name] = package
+
+    parent_name, _, child_name = name.rpartition(".")
+    if parent_name and parent_name in sys.modules:
+        setattr(sys.modules[parent_name], child_name, package)
+    return package
+
+
+def load_real_mmdet_cspnext():
+    """Import the real CSPNeXt implementation without MMDetection's unrelated eager op imports.
+
+    MMDetection 3.3's mmdet.models and mmdet.models.layers package initializers
+    eagerly import the entire detection catalogue. That catalogue imports
+    mmcv.ops (NMS, RoI and other compiled operators) even though RTMPose-M Hand
+    only needs CSPNeXt's convolutional backbone. mmcv-lite intentionally omits
+    mmcv._ext, so importing the catalogue fails before the required backbone is
+    reached. We expose the installed package directories as namespace packages,
+    then import the exact upstream Python modules used by CSPNeXt. No model
+    classes or forward operations are replaced.
+    """
+    import mmdet
+    mmdet_root = Path(mmdet.__file__).resolve().parent
+    models_package = _ensure_mmdet_namespace_package(
+        "mmdet.models", mmdet_root / "models"
+    )
+    layers_package = _ensure_mmdet_namespace_package(
+        "mmdet.models.layers", mmdet_root / "models" / "layers"
+    )
+    _ensure_mmdet_namespace_package(
+        "mmdet.models.backbones", mmdet_root / "models" / "backbones"
+    )
+
+    # Load the actual CSP layer first. The upstream CSPDarknet/CSPNeXt modules
+    # import CSPLayer from the package namespace, normally populated by the
+    # broad layers/__init__.py that we deliberately avoid.
+    csp_layer_module = importlib.import_module(
+        "mmdet.models.layers.csp_layer"
+    )
+    layers_package.CSPLayer = csp_layer_module.CSPLayer
+
+    # CSPNeXt uses SPPBottleneck from the real CSPDarknet source module.
+    importlib.import_module("mmdet.models.backbones.csp_darknet")
+    backbone_module = importlib.import_module(
+        "mmdet.models.backbones.cspnext"
+    )
+    backbone_class = backbone_module.CSPNeXt
+
+    from mmdet.registry import MODELS as MMDET_MODELS
+    registered_class = MMDET_MODELS.module_dict.get("CSPNeXt")
+    if registered_class is not backbone_class:
+        raise RuntimeError(
+            "The real MMDetection CSPNeXt class did not register in "
+            "mmdet.registry.MODELS."
+        )
+    # Preserve the familiar public package attribute without executing its
+    # eager __init__.py and importing unrelated mmcv.ops extensions.
+    setattr(sys.modules["mmdet.models.backbones"], "CSPNeXt", backbone_class)
+    setattr(models_package, "CSPNeXt", backbone_class)
+    return backbone_class
+
+
 def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
     """Install temporary optional-import stubs and return the exact modules to undo."""
     original = inspect.getsourcefile
@@ -232,9 +311,14 @@ def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
             has_mmdet = False
 
         if has_mmdet:
+            # Register the actual CSPNeXt implementation through its narrowly
+            # required upstream modules. Do not import mmcv.ops: mmcv-lite
+            # intentionally has no compiled mmcv._ext and RTMPose does not use
+            # the detector-only NMS/RoI operators.
+            load_real_mmdet_cspnext()
             for name in (
-                "mmdet.models", "mmdet.models.utils", "mmdet.structures",
-                "mmdet.structures.bbox", "mmdet.utils", "mmcv.ops",
+                "mmdet.models.utils", "mmdet.structures",
+                "mmdet.structures.bbox", "mmdet.utils",
             ):
                 register(name)
         else:
