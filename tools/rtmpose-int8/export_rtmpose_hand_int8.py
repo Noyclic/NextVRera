@@ -139,9 +139,10 @@ def load_crop(path: Path):
     return np.transpose(pixels, (2, 0, 1))[None, ...].astype(np.float32)
 
 
-def install_mmpose_import_stubs() -> Any:
-    """Match the reference recipe's optional unused mmdet/mmcv.ops import stubs."""
+def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
+    """Install temporary optional-import stubs and return the exact modules to undo."""
     original = inspect.getsourcefile
+    injected: dict[str, types.ModuleType] = {}
 
     def safe_getsourcefile(obj):
         try:
@@ -169,10 +170,9 @@ def install_mmpose_import_stubs() -> Any:
             for key, value in attributes.items():
                 setattr(module, key, value)
             sys.modules[name] = module
+            injected[name] = module
             return
-        for key, value in attributes.items():
-            if not hasattr(module, key):
-                setattr(module, key, value)
+        # A real installed dependency is never mutated to resemble a stub.
 
     for name in (
         "mmdet", "mmdet.models", "mmdet.models.utils", "mmdet.structures",
@@ -187,7 +187,7 @@ def install_mmpose_import_stubs() -> Any:
         __import__("chumpy")
     except Exception:
         register("chumpy")
-    return original
+    return original, injected
 
 
 def build_torch_model(config: Path, checkpoint: str):
@@ -195,7 +195,7 @@ def build_torch_model(config: Path, checkpoint: str):
     import torch.nn as nn
     import torch.nn.functional as functional
 
-    original_getsourcefile = install_mmpose_import_stubs()
+    original_getsourcefile, injected_stubs = install_mmpose_import_stubs()
     try:
         from mmpose.apis import init_model
         from mmpose.models.utils.transformer import ScaleNorm
@@ -232,6 +232,9 @@ def build_torch_model(config: Path, checkpoint: str):
         # MMPose/MMCV combinations. Do not leak that process-wide monkeypatch,
         # including when one of the MMPose imports or checkpoint loading fails.
         inspect.getsourcefile = original_getsourcefile
+        for module_name, stub_module in injected_stubs.items():
+            if sys.modules.get(module_name) is stub_module:
+                del sys.modules[module_name]
 
     class RTMPoseMHandWrapper(nn.Module):
         def __init__(self, source):
@@ -252,6 +255,26 @@ def build_torch_model(config: Path, checkpoint: str):
             return outputs[0], outputs[1]
 
     return RTMPoseMHandWrapper(model).eval()
+
+
+def capture_model_for_pt2e(model, sample_args, torch):
+    """Use the capture API documented for the installed PyTorch generation."""
+    version_text = str(torch.__version__).split("+", 1)[0]
+    try:
+        version = tuple(int(part) for part in version_text.split(".")[:2])
+    except ValueError as exc:
+        raise RuntimeError(f"Cannot parse PyTorch version: {torch.__version__}") from exc
+
+    if version >= (2, 6):
+        return torch.export.export(model, sample_args).module(), "torch.export.export"
+    try:
+        from torch._export import capture_pre_autograd_graph
+    except ImportError as exc:
+        raise RuntimeError(
+            f"PyTorch {torch.__version__} needs torch._export.capture_pre_autograd_graph "
+            "for the documented PT2E capture path."
+        ) from exc
+    return capture_pre_autograd_graph(model, sample_args), "torch._export.capture_pre_autograd_graph"
 
 
 def interpreter_class():
@@ -576,7 +599,7 @@ def main() -> int:
     pt2e_quantizer = PT2EQuantizer().set_global(
         get_symmetric_quantization_config(is_per_channel=True, is_dynamic=False)
     )
-    exported = torch.export.export(model, sample_args).module()
+    exported, pt2e_capture_api = capture_model_for_pt2e(model, sample_args, torch)
     prepared = prepare_pt2e(exported, pt2e_quantizer)
     for image_path in calibration:
         prepared(torch.from_numpy(load_crop(image_path)))
@@ -703,6 +726,7 @@ def main() -> int:
         "export_environment": {
             "python": sys.version.split()[0],
             "torch": str(torch.__version__),
+            "pt2e_capture_api": pt2e_capture_api,
             "torchao": str(getattr(torchao, "__version__", "unknown")),
             "litert_torch": str(getattr(litert_torch, "__version__", "unknown")),
             "numpy": str(np.__version__),

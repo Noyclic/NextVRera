@@ -13,8 +13,12 @@ GitHub Actions workflow. It uses Linux x86_64 and CPython 3.11.
 - NumPy 1.26.4 and Pillow 11.1.0
 
 The PT2E code follows the Google LiteRT Torch converter's documented static
-quantization sequence: export, prepare, representative calibration,
+quantization sequence: capture, prepare, representative calibration,
 `convert_pt2e(..., fold_quantize=False)`, and `litert_torch.convert`.
+For PyTorch 2.5 and earlier it uses the documented
+`torch._export.capture_pre_autograd_graph` path; PyTorch 2.6+ uses
+`torch.export.export(...).module()`. The selected capture API is recorded in
+the export report.
 The dependency set is a candidate reproducible environment, not yet a claim
 that every dependency combination is verified on the target Android device.
 
