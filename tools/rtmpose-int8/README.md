@@ -154,7 +154,9 @@ not mean every internal graph operation is INT8. Exit code 2 means the candidate
 or parity gate; exit code 3 means conversion or inference failed.
 
 Default reference-parity gates are mean decoded-joint drift <= 2 px, global
-P95 drift <= 4 px, and at least 95% of decoded joints within 4 px. These are
+P95 drift <= 4 px, at least 95% of decoded joints within 4 px, and per-crop
+mean/P95 drift <= 4/8 px. The per-crop limits prevent one badly degraded hand
+from disappearing inside a large global validation average. These are
 configurable with `--max-mean-error-px`, `--max-p95-error-px`, and
 `--min-within-4px-percent`. They are engineering regression thresholds, not
 ground-truth accuracy claims: parity only measures agreement with the source
