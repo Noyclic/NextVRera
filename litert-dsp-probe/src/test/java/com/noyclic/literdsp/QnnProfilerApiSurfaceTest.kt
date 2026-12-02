@@ -47,6 +47,24 @@ class QnnProfilerApiSurfaceTest {
     }
 
     @Test
+    fun parsesObservedQualcommReplacingNodeSummaryAsFullDelegation() {
+        val line = "I tflite: Replacing 31 out of 31 node(s) with delegate (TfLiteQnnDelegate) node, yielding 1 partitions for the whole graph"
+        val summary = QnnLogCapture.parseDelegationSummary(listOf(line))
+        assertEquals(31, summary?.delegatedNodes)
+        assertEquals(31, summary?.totalNodes)
+        assertEquals(1, summary?.partitions)
+
+        val assessment = QnnLogCapture.assess(
+            listOf(
+                "I adsprpc: remote_handle64_open: Successfully opened handle for libQnnDspV66Skel.so",
+                line
+            )
+        )
+        assertTrue(assessment.hasFullDelegation)
+        assertTrue(assessment.isCleanInvocation)
+    }
+
+    @Test
     fun logcatStartsAtFreshTailAndRemainsPidScoped() {
         assertEquals(
             listOf("/system/bin/logcat", "-v", "threadtime", "-T", "1", "--pid=1234"),
