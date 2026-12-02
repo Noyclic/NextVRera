@@ -139,7 +139,7 @@ def load_crop(path: Path):
     return np.transpose(pixels, (2, 0, 1))[None, ...].astype(np.float32)
 
 
-def install_mmpose_import_stubs() -> None:
+def install_mmpose_import_stubs() -> Any:
     """Match the reference recipe's optional unused mmdet/mmcv.ops import stubs."""
     original = inspect.getsourcefile
 
@@ -166,7 +166,10 @@ def install_mmpose_import_stubs() -> None:
         module = sys.modules.get(name)
         if module is None:
             module = Stub(name)
+            for key, value in attributes.items():
+                setattr(module, key, value)
             sys.modules[name] = module
+            return
         for key, value in attributes.items():
             if not hasattr(module, key):
                 setattr(module, key, value)
@@ -193,41 +196,41 @@ def build_torch_model(config: Path, checkpoint: str):
     import torch.nn.functional as functional
 
     original_getsourcefile = install_mmpose_import_stubs()
-    from mmpose.apis import init_model
-    from mmpose.models.utils.transformer import ScaleNorm
-    from mmpose.models.utils.rtmcc_block import RTMCCBlock, rope
-
-    def safe_rms_norm(self, value):
-        scaled = value * (1.0 / 64.0)
-        norm = torch.sqrt(
-            (scaled * scaled).sum(dim=-1, keepdim=True) + 1e-12
-        ) * (64.0 * self.scale)
-        return value / norm.clamp(min=self.eps) * self.g
-
-    def gau_broadcast_reduce(self, inputs):
-        value = self.ln(inputs)
-        uv = self.act_fn(self.uv(value))
-        u, v, base = torch.split(uv, [self.e, self.e, self.s], dim=2)
-        base = base.unsqueeze(2) * self.gamma[None, None, :] + self.beta
-        if self.pos_enc:
-            base = rope(base, dim=1)
-        query, key = torch.unbind(base, dim=2)
-        query_key = (query.unsqueeze(2) * key.unsqueeze(1)).sum(-1)
-        if self.use_rel_bias:
-            bias = self.rel_pos_bias(query.size(1))
-            query_key = query_key + bias[:, :query.size(1), :key.size(1)]
-        kernel = torch.square(functional.relu(query_key / self.sqrt_s))
-        value = u * (kernel.unsqueeze(-1) * v.unsqueeze(1)).sum(2)
-        return self.o(value)
-
-    ScaleNorm.forward = safe_rms_norm
-    RTMCCBlock._forward = gau_broadcast_reduce
-
     try:
+        from mmpose.apis import init_model
+        from mmpose.models.utils.transformer import ScaleNorm
+        from mmpose.models.utils.rtmcc_block import RTMCCBlock, rope
+
+        def safe_rms_norm(self, value):
+            scaled = value * (1.0 / 64.0)
+            norm = torch.sqrt(
+                (scaled * scaled).sum(dim=-1, keepdim=True) + 1e-12
+            ) * (64.0 * self.scale)
+            return value / norm.clamp(min=self.eps) * self.g
+
+        def gau_broadcast_reduce(self, inputs):
+            value = self.ln(inputs)
+            uv = self.act_fn(self.uv(value))
+            u, v, base = torch.split(uv, [self.e, self.e, self.s], dim=2)
+            base = base.unsqueeze(2) * self.gamma[None, None, :] + self.beta
+            if self.pos_enc:
+                base = rope(base, dim=1)
+            query, key = torch.unbind(base, dim=2)
+            query_key = (query.unsqueeze(2) * key.unsqueeze(1)).sum(-1)
+            if self.use_rel_bias:
+                bias = self.rel_pos_bias(query.size(1))
+                query_key = query_key + bias[:, :query.size(1), :key.size(1)]
+            kernel = torch.square(functional.relu(query_key / self.sqrt_s))
+            value = u * (kernel.unsqueeze(-1) * v.unsqueeze(1)).sum(2)
+            return self.o(value)
+
+        ScaleNorm.forward = safe_rms_norm
+        RTMCCBlock._forward = gau_broadcast_reduce
         model = init_model(str(config), checkpoint, device="cpu").eval()
     finally:
         # The reference conversion recipe works around inspect on some
-        # MMPose/MMCV combinations. Do not leak that process-wide monkeypatch.
+        # MMPose/MMCV combinations. Do not leak that process-wide monkeypatch,
+        # including when one of the MMPose imports or checkpoint loading fails.
         inspect.getsourcefile = original_getsourcefile
 
     class RTMPoseMHandWrapper(nn.Module):
