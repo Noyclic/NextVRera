@@ -292,6 +292,18 @@ def tensor_record(detail: dict) -> dict:
     }
 
 
+def parity_thresholds_valid(max_mean_error_px: float, max_p95_error_px: float,
+                            min_within_4px_percent: float) -> bool:
+    """Reject NaN/inf as well as nonsensical parity thresholds."""
+    values = (max_mean_error_px, max_p95_error_px, min_within_4px_percent)
+    return (
+        all(math.isfinite(value) for value in values)
+        and max_mean_error_px > 0.0
+        and max_p95_error_px > 0.0
+        and 0.0 <= min_within_4px_percent <= 100.0
+    )
+
+
 def parity_gate_errors(metrics: dict | None, label: str, *, max_mean_error_px: float,
                        max_p95_error_px: float, min_within_4px_percent: float) -> list[str]:
     """Require bounded decoded-keypoint parity; this is not a ground-truth accuracy score."""
@@ -327,7 +339,7 @@ def parity_gate_errors(metrics: dict | None, label: str, *, max_mean_error_px: f
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, required=True, help="Official MMPose RTMPose-M Hand config (Hand5-trained). ")
+    parser.add_argument("--config", type=Path, required=True, help="Official MMPose RTMPose-M Hand config (Hand5-trained).")
     parser.add_argument("--checkpoint", required=True, help="Official .pth path or URL.")
     parser.add_argument("--calibration-dir", type=Path, required=True,
                         help="Directory of representative, already-cropped hand ROIs.")
@@ -357,9 +369,13 @@ def main() -> int:
         parser.error("Calibration and held-out validation sets must both contain images.")
     if args.calibration_limit < 1 or args.validation_limit < 1:
         parser.error("Image limits must be positive.")
-    if (args.max_mean_error_px <= 0 or args.max_p95_error_px <= 0
-            or not 0.0 <= args.min_within_4px_percent <= 100.0):
-        parser.error("Parity thresholds must be positive; percentage must be in [0, 100].")
+    if not parity_thresholds_valid(
+        args.max_mean_error_px, args.max_p95_error_px, args.min_within_4px_percent
+    ):
+        parser.error(
+            "Parity thresholds must be finite; mean/P95 must be positive and "
+            "percentage must be in [0, 100]."
+        )
 
     calibration_hashes = {sha256_file(p) for p in calibration}
     validation_hashes = {sha256_file(p) for p in validation}
