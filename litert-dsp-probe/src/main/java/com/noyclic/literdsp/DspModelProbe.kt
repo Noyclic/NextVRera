@@ -37,6 +37,9 @@ class DspModelProbe(
         var stage = ProbeStage.SESSION_STARTED
         var qnnLogCapture: QnnLogCapture? = null
         try {
+            journal.info("build.qnnRuntimeVersion", BuildConfig.QNN_RUNTIME_VERSION)
+            journal.info("build.qnnDelegateVersion", BuildConfig.QNN_DELEGATE_VERSION)
+            journal.info("build.tfliteVersion", BuildConfig.TFLITE_VERSION)
             machine.advance(ProbeStage.SESSION_STARTED, "mode=STRICT_QNN_DSP")
             stage = ProbeStage.PREFLIGHT
             machine.advance(stage, "model=${file.name}")
