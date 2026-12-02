@@ -330,10 +330,14 @@ def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
             # intentionally has no compiled mmcv._ext and RTMPose does not use
             # the detector-only NMS/RoI operators.
             load_real_mmdet_cspnext()
-            for name in (
-                "mmdet.structures", "mmdet.structures.bbox", "mmdet.utils",
-            ):
-                register(name)
+            # MMPose's RTMPose inference path uses mmpose.structures, not
+            # MMDetection's detector data structures. Importing
+            # mmdet.structures.bbox eagerly loads mask structures, which in
+            # turn imports mmcv.ops.roi_align and requires the unavailable
+            # compiled mmcv._ext binary. Do not import this unrelated
+            # detection-only package; retain the real MMDetection registry,
+            # backbone and utility modules needed by the hand model.
+            register("mmdet.utils")
         else:
             for name in (
                 "mmdet", "mmdet.models", "mmdet.models.utils", "mmdet.structures",
