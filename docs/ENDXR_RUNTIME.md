@@ -86,3 +86,14 @@ The initial target is 20–30 FPS on the Redmi Note 13 4G. This is a goal, not a
 ## Camera lens privacy default
 
 All QuestPhoneXR hand-tracking entry points share `HandCameraPreference`. The rear camera is the default, including Sandbox, diagnostics and the persistent EndXR foreground service. The front camera is selected only after the user enables **Разрешить фронтальную камеру** in Sandbox settings. The choice is stored in app preferences and reused by service restarts; it is never inferred from camera availability. If the requested front lens is unavailable, the app stays on the rear lens. If the rear lens is unavailable, camera startup fails rather than silently enabling the front camera.
+
+
+## Managed Quest APK launch and in-app Game Host status (2026-12-02)
+
+NextVRera's Game Library now acts as the in-app control center for managed third-party launches. The library reads the app-owned EndXR runtime-event provider when it resumes and displays the most recent authorized game's package, instance/session lifecycle, successful projection-composition count, last event age, runtime PID, and the first/last trace stages when available. This is evidence from the actual third-party process, not a synthetic Sandbox result.
+
+The frame counter is intentionally described as successful EndXR projection composition: the native runtime has validated the two eye swapchain images and completed its GLES blit into the game's current EGL draw surface before emitting the periodic \`xr_end_frame\` event. It does **not** prove Android display scan-out, optical stereo correctness, or a playable game. A stale event while the session is marked running is reported as a stalled/unknown frame flow rather than silently treated as active rendering.
+
+The APK still runs as its own Android application/process. NextVRera can initiate and supervise the launch, grant package-scoped EndXR input/lifecycle access after explicit confirmation, and show session evidence on return; it cannot re-parent an arbitrary third-party Quest Activity into its own Activity. Android's Activity Embedding API is restricted to activities in the host task and same process, so it is not a general foreign-APK embedding mechanism. A true single-window presentation would require a separately engineered capture/compositor path or OS-level privileges and is not claimed by this patch.
+
+The Game Host panel is read-only and does not auto-grant permissions, start the camera, alter the selected camera, or change runtime selection. Ordinary launch remains separate from the managed EndXR preflight. Existing MediaPipe, FP16, and INT8 tracking routes are untouched.

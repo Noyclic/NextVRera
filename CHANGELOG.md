@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-02
+
+### NextVRera / EndXR Game Host and live third-party session visibility
+- Promote the existing Game Library to the in-app control center for Quest APK launches and EndXR session supervision; relabel the APK entry point so the managed launch route is discoverable.
+- Add a read-only session monitor over the existing package-scoped EndXR runtime-event provider. Surface the actual game package, runtime PID, instance/session lifecycle, last event age, periodic successfully composed projection-frame count, and available trace failure/success stages.
+- Classify no events, instance-only, session-ready, waiting-for-first-frame, active composition, stale frame flow, and stopped sessions with explicit stale thresholds; never infer physical display scan-out from xrEndFrame telemetry.
+- Refresh the live session panel whenever the user returns to the Game Library and provide a manual refresh action; do not start a second diagnostic APK or auto-grant game permissions.
+- Document Android's third-party Activity embedding boundary: Jetpack Activity Embedding does not embed arbitrary foreign-app activities across process/task ownership. Keep the game as a separate Android process while NextVRera owns launch, permissions, session visibility, and return-to-library diagnostics.
+- Preserve the existing EndXR runtime, MediaPipe default, FP16 runner, and INT8 work without changing runtime selection or camera policy.
+
 ## 2026-11-29
 
 ### NextVRera / RTMPose INT8
