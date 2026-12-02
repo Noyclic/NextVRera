@@ -11,6 +11,7 @@ assume that conversion success implies integer I/O or QNN compatibility.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import importlib
 import importlib.machinery
 import hashlib
@@ -250,6 +251,42 @@ def load_real_mmdet_cspnext():
     return backbone_class
 
 
+@contextmanager
+def legacy_chumpy_import_compatibility():
+    """Temporarily restore Python/NumPy aliases required by legacy chumpy 0.70."""
+    import numpy as np
+
+    original_getargspec = getattr(inspect, "getargspec", None)
+    added_numpy_aliases: list[str] = []
+    numpy_aliases = {
+        "bool": np.bool_,
+        "int": np.int_,
+        "float": np.float64,
+        "complex": np.complex128,
+        "object": np.object_,
+        "unicode": np.str_,
+        "str": np.str_,
+    }
+    try:
+        if original_getargspec is None:
+            inspect.getargspec = inspect.getfullargspec
+        for name, value in numpy_aliases.items():
+            # Check the module dictionary directly: NumPy 1.24+ deliberately
+            # warns/raises for removed aliases through its module __getattr__.
+            if name not in vars(np):
+                setattr(np, name, value)
+                added_numpy_aliases.append(name)
+        yield
+    finally:
+        for name in added_numpy_aliases:
+            try:
+                delattr(np, name)
+            except AttributeError:
+                pass
+        if original_getargspec is None and hasattr(inspect, "getargspec"):
+            delattr(inspect, "getargspec")
+
+
 def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
     """Install temporary optional-import stubs and return the exact modules to undo."""
     original = inspect.getsourcefile
@@ -350,25 +387,16 @@ def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
             )
             register("mmcv.ops")
 
-        # chumpy 0.70 is an optional legacy MMPose dependency whose import
-        # still calls inspect.getargspec, removed in Python 3.11. It only
-        # needs the historical .args attribute during class/decorator setup.
-        # Provide a narrowly scoped compatibility alias while importing it;
-        # do not mutate inspect for the rest of the exporter process.
-        original_getargspec = getattr(inspect, "getargspec", None)
-        if original_getargspec is None:
-            inspect.getargspec = inspect.getfullargspec
+        # chumpy 0.70 also imports removed NumPy aliases (np.bool/np.int/etc.).
+        # Restore those aliases only while its legacy module initializer runs.
         try:
-            try:
+            with legacy_chumpy_import_compatibility():
                 importlib.import_module("chumpy")
-            except ModuleNotFoundError as exc:
-                if exc.name == "chumpy":
-                    register("chumpy")
-                else:
-                    raise
-        finally:
-            if original_getargspec is None:
-                delattr(inspect, "getargspec")
+        except ModuleNotFoundError as exc:
+            if exc.name == "chumpy":
+                register("chumpy")
+            else:
+                raise
         return original, injected
     except BaseException:
         # Installation can fail before the caller receives the cleanup handles.
