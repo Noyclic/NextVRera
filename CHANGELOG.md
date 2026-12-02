@@ -7,6 +7,7 @@
 - Added global and per-crop decoded-keypoint parity gates so one badly degraded crop cannot be hidden by a good dataset average; reject non-finite thresholds and metrics.
 - Hardened parity-report validation against negative pixel errors, out-of-range percentages, and malformed/non-integral sample counts.
 - Require exactly 21 decoded joints per validation image in parity reports, preventing internally inconsistent sample totals from passing.
+- Add a maximum single-joint drift gate so one catastrophic landmark error cannot hide below the global P95 and per-crop average thresholds.
 - Added a fail-closed LiteRT operator graph audit: the exporter rejects float-connected compute operators and unsupported non-integer tensor types, and reports quantize/dequantize boundaries separately. Fixed negative/zero validation-limit handling.
 - Added regression tests for parity pass/fail, per-crop outliers, missing validation metrics, undersized validation sets, and invalid NaN/infinite thresholds.
 - Clarified that these thresholds are model-reference regression gates, not labeled ground-truth accuracy or proof of QNN DSP/HTP placement.
