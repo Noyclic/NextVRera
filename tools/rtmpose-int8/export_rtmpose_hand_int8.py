@@ -293,29 +293,42 @@ def tensor_record(detail: dict) -> dict:
 
 
 def parity_thresholds_valid(max_mean_error_px: float, max_p95_error_px: float,
-                            min_within_4px_percent: float) -> bool:
-    """Reject NaN/inf as well as nonsensical parity thresholds."""
-    values = (max_mean_error_px, max_p95_error_px, min_within_4px_percent)
+                            min_within_4px_percent: float,
+                            max_image_mean_error_px: float,
+                            max_image_p95_error_px: float) -> bool:
+    """Reject NaN/inf as well as nonsensical global and per-image thresholds."""
+    values = (
+        max_mean_error_px, max_p95_error_px, min_within_4px_percent,
+        max_image_mean_error_px, max_image_p95_error_px,
+    )
     return (
         all(math.isfinite(value) for value in values)
         and max_mean_error_px > 0.0
         and max_p95_error_px > 0.0
+        and max_image_mean_error_px > 0.0
+        and max_image_p95_error_px > 0.0
         and 0.0 <= min_within_4px_percent <= 100.0
     )
 
 
 def parity_gate_errors(metrics: dict | None, label: str, *, max_mean_error_px: float,
-                       max_p95_error_px: float, min_within_4px_percent: float) -> list[str]:
+                       max_p95_error_px: float, min_within_4px_percent: float,
+                       max_image_mean_error_px: float,
+                       max_image_p95_error_px: float) -> list[str]:
     """Require bounded decoded-keypoint parity; this is not a ground-truth accuracy score."""
     if metrics is None:
         return [f"{label}: parity metrics are missing"]
-    required = ("joint_count", "mean_error_px", "p95_error_px", "joints_within_4px_percent")
+    required = (
+        "joint_count", "image_count", "mean_error_px", "p95_error_px",
+        "joints_within_4px_percent", "max_image_mean_error_px",
+        "max_image_p95_error_px",
+    )
     missing = [key for key in required if key not in metrics]
     if missing:
         return [f"{label}: missing parity metric(s): {', '.join(missing)}"]
-    if int(metrics["joint_count"]) < 21:
-        return [f"{label}: parity set contains fewer than 21 decoded joints"]
-    values = {key: float(metrics[key]) for key in required[1:]}
+    if int(metrics["joint_count"]) < 21 or int(metrics["image_count"]) < 1:
+        return [f"{label}: parity set contains fewer than 21 decoded joints or no images"]
+    values = {key: float(metrics[key]) for key in required[2:]}
     if not all(math.isfinite(value) for value in values.values()):
         return [f"{label}: parity metrics contain NaN or infinity"]
     errors = []
@@ -333,6 +346,16 @@ def parity_gate_errors(metrics: dict | None, label: str, *, max_mean_error_px: f
         errors.append(
             f"{label}: only {values['joints_within_4px_percent']:.2f}% of joints are within "
             f"4px; minimum is {min_within_4px_percent:.2f}%"
+        )
+    if values["max_image_mean_error_px"] > max_image_mean_error_px:
+        errors.append(
+            f"{label}: worst per-image mean drift {values['max_image_mean_error_px']:.3f}px "
+            f"exceeds {max_image_mean_error_px:.3f}px"
+        )
+    if values["max_image_p95_error_px"] > max_image_p95_error_px:
+        errors.append(
+            f"{label}: worst per-image P95 drift {values['max_image_p95_error_px']:.3f}px "
+            f"exceeds {max_image_p95_error_px:.3f}px"
         )
     return errors
 
@@ -356,6 +379,10 @@ def main() -> int:
                         help="Maximum P95 decoded-joint drift against PyTorch reference.")
     parser.add_argument("--min-within-4px-percent", type=float, default=95.0,
                         help="Minimum percentage of decoded joints within 4 px of reference.")
+    parser.add_argument("--max-image-mean-error-px", type=float, default=4.0,
+                        help="Maximum mean decoded-joint drift on any single validation crop.")
+    parser.add_argument("--max-image-p95-error-px", type=float, default=8.0,
+                        help="Maximum P95 decoded-joint drift on any single validation crop.")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
 
@@ -370,7 +397,8 @@ def main() -> int:
     if args.calibration_limit < 1 or args.validation_limit < 1:
         parser.error("Image limits must be positive.")
     if not parity_thresholds_valid(
-        args.max_mean_error_px, args.max_p95_error_px, args.min_within_4px_percent
+        args.max_mean_error_px, args.max_p95_error_px, args.min_within_4px_percent,
+        args.max_image_mean_error_px, args.max_image_p95_error_px
     ):
         parser.error(
             "Parity thresholds must be finite; mean/P95 must be positive and "
@@ -457,8 +485,13 @@ def main() -> int:
             [value for row in rows for value in row["_joint_errors_px"]],
             dtype=np.float32,
         )
+        image_means = [float(row["mean_error_px"]) for row in rows]
+        image_p95s = [float(row["p95_error_px"]) for row in rows]
         return {
             "joint_count": int(joint_errors.size),
+            "image_count": len(rows),
+            "max_image_mean_error_px": max(image_means),
+            "max_image_p95_error_px": max(image_p95s),
             "mean_error_px": float(np.mean(joint_errors)),
             "median_error_px": float(np.median(joint_errors)),
             "p95_error_px": float(np.percentile(joint_errors, 95)),
@@ -480,6 +513,8 @@ def main() -> int:
         max_mean_error_px=args.max_mean_error_px,
         max_p95_error_px=args.max_p95_error_px,
         min_within_4px_percent=args.min_within_4px_percent,
+        max_image_mean_error_px=args.max_image_mean_error_px,
+        max_image_p95_error_px=args.max_image_p95_error_px,
     ))
     if fp16_interpreter is not None:
         errors.extend(parity_gate_errors(
@@ -487,6 +522,8 @@ def main() -> int:
             max_mean_error_px=args.max_mean_error_px,
             max_p95_error_px=args.max_p95_error_px,
             min_within_4px_percent=args.min_within_4px_percent,
+            max_image_mean_error_px=args.max_image_mean_error_px,
+            max_image_p95_error_px=args.max_image_p95_error_px,
         ))
 
     report = {
@@ -495,6 +532,8 @@ def main() -> int:
             "max_mean_error_px": args.max_mean_error_px,
             "max_p95_error_px": args.max_p95_error_px,
             "min_within_4px_percent": args.min_within_4px_percent,
+            "max_image_mean_error_px": args.max_image_mean_error_px,
+            "max_image_p95_error_px": args.max_image_p95_error_px,
         },
         "errors": errors,
         "model": str(args.output.resolve()),
