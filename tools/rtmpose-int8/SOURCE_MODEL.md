@@ -1,6 +1,7 @@
-# RTMPose-Hand source model
+# RTMPose-M Hand source model
 
-The INT8 work must start from the original MMPose Hand5 checkpoint, not from
+The INT8 work must start from the original MMPose **RTMPose-M Hand** checkpoint
+(trained on the Hand5 dataset), not from
 the already-converted FP16 TFLite file.
 
 ## Pinned upstream artifacts
@@ -14,6 +15,10 @@ the already-converted FP16 TFLite file.
 - Detector config:
   `demo/mmdetection_cfg/rtmdet_nano_320-8xb32_hand.py`
 - Upstream project: OpenMMLab MMPose, Apache-2.0.
+
+The `rtmpose-m` portion identifies the M-sized RTMPose architecture; `hand5`
+identifies the hand training dataset/configuration. This is the M Hand model we
+intend to quantize, not a separate smaller “Hand5” architecture.
 
 These paths are the official MMPose hand demo artifacts. Keep the detector and
 top-down pose model separate: the 21-point RTMPose pose network accepts one
