@@ -21,6 +21,8 @@ import inspect
 from pathlib import Path
 from typing import Any
 
+from validate_model import audit_operator_graph
+
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 MEAN = (123.675, 116.28, 103.53)
 STD = (58.395, 57.12, 57.375)
@@ -390,12 +392,12 @@ def main() -> int:
         parser.error(f"MMPose config not found: {args.config}")
     if not args.calibration_dir.is_dir() or not args.validation_dir.is_dir():
         parser.error("Both calibration and validation directories must exist.")
+    if args.calibration_limit < 1 or args.validation_limit < 1:
+        parser.error("Image limits must be positive.")
     calibration = image_paths(args.calibration_dir)[:args.calibration_limit]
     validation = image_paths(args.validation_dir)[:args.validation_limit]
     if not calibration or not validation:
         parser.error("Calibration and held-out validation sets must both contain images.")
-    if args.calibration_limit < 1 or args.validation_limit < 1:
-        parser.error("Image limits must be positive.")
     if not parity_thresholds_valid(
         args.max_mean_error_px, args.max_p95_error_px, args.min_within_4px_percent,
         args.max_image_mean_error_px, args.max_image_p95_error_px
@@ -451,6 +453,9 @@ def main() -> int:
         errors.append(f"input contract mismatch: {input_records}")
     if len(output_records) != 2 or [x["shape"] for x in output_records] != EXPECTED_OUTPUTS:
         errors.append(f"SimCC output contract mismatch: {output_records}")
+    graph_audit = audit_operator_graph(interpreter)
+    errors.extend(graph_audit["errors"])
+
     for label, records in (("input", input_records), ("output", output_records)):
         for record in records:
             if record["dtype"] not in ("int8", "uint8"):
@@ -527,7 +532,7 @@ def main() -> int:
         ))
 
     report = {
-        "status": "INT8_IO_AND_REFERENCE_PARITY_PASS" if not errors else "REJECTED",
+        "status": "INT8_IO_FULL_INTEGER_GRAPH_AND_REFERENCE_PARITY_PASS" if not errors else "REJECTED",
         "parity_thresholds": {
             "max_mean_error_px": args.max_mean_error_px,
             "max_p95_error_px": args.max_p95_error_px,
@@ -547,6 +552,7 @@ def main() -> int:
         "validation_sha256": sorted(validation_hashes),
         "inputs": input_records,
         "outputs": output_records,
+        "operator_graph_audit": graph_audit,
         "parity_vs_pytorch": torch_parity,
         "parity_vs_fp16": fp16_parity,
         "limitations": [
