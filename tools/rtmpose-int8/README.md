@@ -34,8 +34,11 @@ The validator requires:
 - int8/uint8 input and outputs;
 - valid affine quantization scales and zero points.
 
-A pass is only a tensor-contract pass. Float tensors, unsupported operators,
-accuracy drift and backend partitioning still require separate evidence.
+The validator reports only a tensor-contract pass. The exporter additionally
+audits operator-connected tensors and rejects a candidate when a compute op is
+connected to float16/float32/bfloat16 tensors (Quantize/Dequantize boundaries
+are reported separately). This is still not proof of QNN support or backend
+placement: strict HTP and DSP device tests remain mandatory.
 
 ## Remaining acceptance gates
 
@@ -149,8 +152,10 @@ python tools/rtmpose-int8/export_rtmpose_hand_int8.py \
 The script writes a JSON report beside the model by default. Exit code 0
 requires both the public INT8 I/O tensor contract and decoded-keypoint parity
 against the PyTorch source (and against the optional FP16 reference when
-provided). The report status is `INT8_IO_AND_REFERENCE_PARITY_PASS`; it does
-not mean every internal graph operation is INT8. Exit code 2 means the candidate was exported but failed a contract
+provided). The report status is `INT8_IO_FULL_INTEGER_GRAPH_AND_REFERENCE_PARITY_PASS`;
+the exporter fails closed if it cannot inspect operator details or finds
+floating-point compute operators. Quantize/Dequantize boundaries are allowed,
+but QNN HTP/DSP compatibility still requires physical-device testing. Exit code 2 means the candidate was exported but failed a contract
 or parity gate; exit code 3 means conversion or inference failed.
 
 Default reference-parity gates are mean decoded-joint drift <= 2 px, global
