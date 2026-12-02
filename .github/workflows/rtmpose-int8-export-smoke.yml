@@ -76,7 +76,8 @@ jobs:
                   features = CSPNeXt().eval()(torch.zeros(1, 3, 64, 64))
               assert len(features) == 3
               assert [tuple(x.shape[-2:]) for x in features] == [(8, 8), (4, 4), (2, 2)]
-              print("MMPose API, registered upstream CSPNeXt and CPU forward: OK")
+              assert "mmcv._ext" not in sys.modules
+              print("MMPose API, registered upstream CSPNeXt and CPU forward (without mmcv._ext): OK")
           finally:
               inspect.getsourcefile = original_getsourcefile
               for module_name, stub_module in injected_stubs.items():
