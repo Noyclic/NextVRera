@@ -20,6 +20,26 @@ The `rtmpose-m` portion identifies the M-sized RTMPose architecture; `hand5`
 identifies the hand training dataset/configuration. This is the M Hand model we
 intend to quantize, not a separate smaller “Hand5” architecture.
 
+The official Hand5 config combines five public hand-keypoint sources:
+- COCO-WholeBody-Hand
+- OneHand10K
+- FreiHand2d
+- RHD2d
+- Halpe
+
+The MMPose model zoo reports upstream FP32 model metrics of PCK@0.2 = 0.964,
+AUC = 0.839 and EPE = 5.06 on its Hand5 evaluation. These are source-model
+benchmark figures, not INT8 results and not measurements on the Redmi Note 13.
+See the [official MMPose hand model zoo](https://mmpose.readthedocs.io/en/latest/model_zoo/hand_2d_keypoint.html)
+and [Hand5 config](https://github.com/open-mmlab/mmpose/blob/main/configs/hand_2d_keypoint/rtmpose/hand5/rtmpose-m_8xb256-210e_hand5-256x256.py).
+
+The config defines a 256x256 input, RGB conversion, ImageNet mean/std
+(`[123.675, 116.28, 103.53]` / `[58.395, 57.12, 57.375]`) and SimCC split
+ratio 2. The exporter expects an already-square ROI from the runtime cropper;
+it does not recreate MMPose's original detector/bounding-box affine pipeline.
+Calibration and held-out crops must therefore be produced with the same crop
+and rotation policy that the Android tracker will use.
+
 These paths are the official MMPose hand demo artifacts. Keep the detector and
 top-down pose model separate: the 21-point RTMPose pose network accepts one
 256x256 hand crop; it is not a full-frame hand detector.
