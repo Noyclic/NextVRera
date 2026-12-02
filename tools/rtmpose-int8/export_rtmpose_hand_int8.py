@@ -350,13 +350,25 @@ def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
             )
             register("mmcv.ops")
 
+        # chumpy 0.70 is an optional legacy MMPose dependency whose import
+        # still calls inspect.getargspec, removed in Python 3.11. It only
+        # needs the historical .args attribute during class/decorator setup.
+        # Provide a narrowly scoped compatibility alias while importing it;
+        # do not mutate inspect for the rest of the exporter process.
+        original_getargspec = getattr(inspect, "getargspec", None)
+        if original_getargspec is None:
+            inspect.getargspec = inspect.getfullargspec
         try:
-            importlib.import_module("chumpy")
-        except ModuleNotFoundError as exc:
-            if exc.name == "chumpy":
-                register("chumpy")
-            else:
-                raise
+            try:
+                importlib.import_module("chumpy")
+            except ModuleNotFoundError as exc:
+                if exc.name == "chumpy":
+                    register("chumpy")
+                else:
+                    raise
+        finally:
+            if original_getargspec is None:
+                delattr(inspect, "getargspec")
         return original, injected
     except BaseException:
         # Installation can fail before the caller receives the cleanup handles.
