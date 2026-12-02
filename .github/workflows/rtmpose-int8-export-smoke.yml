@@ -2,6 +2,14 @@ name: RTMPose-M Hand INT8 exporter smoke (manual)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - tracking/rtmpose-int8-quality-gate-20261202
+    paths:
+      - ".github/workflows/rtmpose-int8-export-smoke.yml"
+      - "tools/rtmpose-int8/export_rtmpose_hand_int8.py"
+      - "tools/rtmpose-int8/requirements-export.txt"
+      - "tools/rtmpose-int8/prepare_export_smoke_data.py"
 
 permissions:
   contents: read
