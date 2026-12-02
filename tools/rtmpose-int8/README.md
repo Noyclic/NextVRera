@@ -148,7 +148,8 @@ python tools/rtmpose-int8/export_rtmpose_hand_int8.py \
 The script writes a JSON report beside the model by default. Exit code 0
 requires both the public INT8 I/O tensor contract and decoded-keypoint parity
 against the PyTorch source (and against the optional FP16 reference when
-provided). Exit code 2 means the candidate was exported but failed a contract
+provided). The report status is `INT8_IO_AND_REFERENCE_PARITY_PASS`; it does
+not mean every internal graph operation is INT8. Exit code 2 means the candidate was exported but failed a contract
 or parity gate; exit code 3 means conversion or inference failed.
 
 Default reference-parity gates are mean decoded-joint drift <= 2 px, global
