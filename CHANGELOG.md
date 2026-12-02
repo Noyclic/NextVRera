@@ -3,6 +3,7 @@
 ## 2026-12-02
 
 ### RTMPose-M Hand INT8 CI reliability
+- Fixed a regression exposed by the Android CI Python suite: an existing `sys.modules[\`mmdet\`]` sentinel without package metadata is preserved but no longer mistaken for an installed MMDetection package. Real MMDetection packages still take the selective upstream CSPNeXt import path; optional import stubs remain limited to missing package modules.
 - Broadened the PR-branch push trigger to every update under `tracking/**`, removing path filters that could silently skip verification when a commit only updates workflow/docs/configuration. This is intentionally the reliable trigger while the workflow file is still introduced by PR #57 and is not yet available from the `main` base for pull-request event loading.
 - Kept the `pull_request` trigger as a future path once the workflow is present on the base branch; current verification must be driven by branch pushes and must not require a manual Run workflow action.
 - This change only updates the PR branch; `main` remains untouched. A resulting Actions run is still required to verify the trigger and the selective MMDetection/CSPNeXt preflight.
