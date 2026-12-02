@@ -122,6 +122,11 @@ class GraphAuditTests(unittest.TestCase):
         self.assertEqual(report["status"], "UNVERIFIED")
         self.assertTrue(report["errors"])
 
+    def test_rejects_empty_operator_graph(self):
+        report = validator.audit_operator_graph(FakeInterpreter([], []))
+        self.assertEqual(report["status"], "REJECTED")
+        self.assertTrue(any("empty operator graph" in error for error in report["errors"]))
+
 
 class ContractTests(unittest.TestCase):
     def setUp(self):
