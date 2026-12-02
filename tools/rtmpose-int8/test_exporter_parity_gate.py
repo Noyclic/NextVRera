@@ -101,5 +101,25 @@ class RtmposeParityGateTests(unittest.TestCase):
         self.assertTrue(any("worst single-joint drift" in item for item in errors))
 
 
+class LegacyChumpyCompatibilityTests(unittest.TestCase):
+    def test_numpy_and_inspect_aliases_are_scoped_and_restored(self):
+        import inspect
+        import numpy as np
+        from export_rtmpose_hand_int8 import legacy_chumpy_import_compatibility
+
+        aliases = ("bool", "int", "float", "complex", "object", "unicode", "str")
+        missing_before = {name for name in aliases if name not in vars(np)}
+        getargspec_was_missing = not hasattr(inspect, "getargspec")
+
+        with legacy_chumpy_import_compatibility():
+            self.assertTrue(all(hasattr(np, name) for name in aliases))
+            self.assertTrue(callable(inspect.getargspec))
+            self.assertEqual(inspect.getargspec(lambda value: value).args, ["value"])
+
+        self.assertTrue(all(name not in vars(np) for name in missing_before))
+        if getargspec_was_missing:
+            self.assertFalse(hasattr(inspect, "getargspec"))
+
+
 if __name__ == "__main__":
     unittest.main()
