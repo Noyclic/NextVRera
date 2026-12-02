@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:extractNativeLibs="true" android:allowBackup="false" android:label="NextVRera LiteRT DSP Probe"
+        android:supportsRtl="true" android:theme="@android:style/Theme.Material.NoActionBar">
+        <!-- Android 12+ requires apps targeting API 31+ to request vendor native libraries explicitly. -->
+        <uses-native-library
+            android:name="libcdsprpc.so"
+            android:required="false" />
+        <activity android:name=".ProbeActivity" android:exported="true" android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

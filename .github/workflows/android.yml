@@ -93,6 +93,9 @@ jobs:
       - name: Run external client probe JVM unit tests
         run: gradle --no-daemon :runtime-client-probe:testDebugUnitTest
 
+      - name: Run isolated Qualcomm LiteRT DSP probe JVM unit tests
+        run: gradle --no-daemon :litert-dsp-probe:testDebugUnitTest
+
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
 
@@ -101,6 +104,9 @@ jobs:
 
       - name: Build isolated Qualcomm LiteRT HTP probe APK
         run: gradle --no-daemon :litert-htp-probe:assembleDebug
+
+      - name: Build isolated Qualcomm LiteRT DSP probe APK
+        run: gradle --no-daemon :litert-dsp-probe:assembleDebug
 
       - name: Validate APK package and required payload
         run: |
@@ -116,6 +122,22 @@ jobs:
           grep -qx "lib/arm64-v8a/libquestphonexr_native.so" <<< "$APK_FILES"
           grep -qx "lib/arm64-v8a/libendxr_openxr.so" <<< "$APK_FILES"
           echo "APK package, MediaPipe model, JNI library and OpenXR runtime library are present." | tee ci-results/apk-validation.txt
+
+          DSP_APK="litert-dsp-probe/build/outputs/apk/debug/litert-dsp-probe-debug.apk"
+          test -s "$DSP_APK"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$DSP_APK" | tee ci-results/dsp-probe-apk-metadata.txt
+          grep -q "package: name='com.noyclic.literdsp'" ci-results/dsp-probe-apk-metadata.txt
+          DSP_APK_FILES="$(unzip -Z1 "$DSP_APK")"
+          for required in \
+            "lib/arm64-v8a/libQnnDsp.so" \
+            "lib/arm64-v8a/libQnnDspV66Skel.so" \
+            "lib/arm64-v8a/libqnn_dsp_probe_native.so"; do
+            if ! grep -Fxq "$required" <<< "$DSP_APK_FILES"; then
+              echo "Missing required QNN DSP payload: $required" | tee ci-results/dsp-probe-apk-validation.txt
+              exit 1
+            fi
+          done
+          echo "Isolated DSP APK contains the QNN AArch64 DSP host library and Hexagon v66 skeleton." | tee ci-results/dsp-probe-apk-validation.txt
 
       - name: Enable KVM for Android emulator
         run: |
@@ -154,6 +176,8 @@ jobs:
             app/build/test-results/testDebugUnitTest/**
             runtime-client-probe/build/reports/tests/testDebugUnitTest/**
             runtime-client-probe/build/test-results/testDebugUnitTest/**
+            litert-dsp-probe/build/reports/tests/testDebugUnitTest/**
+            litert-dsp-probe/build/test-results/testDebugUnitTest/**
             runtime-client-probe/build/reports/androidTests/connected/**
             runtime-client-probe/build/outputs/androidTest-results/connected/**
           if-no-files-found: warn
@@ -174,6 +198,15 @@ jobs:
         with:
           name: NextVRera-LiteRT-HTP-probe-apk
           path: litert-htp-probe/build/outputs/apk/debug/litert-htp-probe-debug.apk
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload isolated Qualcomm LiteRT DSP probe APK
+        if: always() && !cancelled() && hashFiles('litert-dsp-probe/build/outputs/apk/debug/litert-dsp-probe-debug.apk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: NextVRera-LiteRT-DSP-probe-apk
+          path: litert-dsp-probe/build/outputs/apk/debug/litert-dsp-probe-debug.apk
           if-no-files-found: warn
           retention-days: 14
 
