@@ -80,6 +80,10 @@ class RtmposeParityGateTests(unittest.TestCase):
         self.assertTrue(self.gate({**GOOD, "image_count": math.inf}))
         self.assertTrue(self.gate({**GOOD, "joint_count": 21.5}))
 
+    def test_rejects_inconsistent_joint_and_image_counts(self):
+        self.assertTrue(self.gate({**GOOD, "joint_count": 42, "image_count": 1}))
+        self.assertTrue(self.gate({**GOOD, "joint_count": 20, "image_count": 1}))
+
     def test_rejects_single_crop_outlier_hidden_by_global_average(self):
         errors = self.gate({**GOOD, "max_image_mean_error_px": 4.1})
         self.assertTrue(any("worst per-image mean drift" in item for item in errors))
