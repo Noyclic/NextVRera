@@ -101,6 +101,7 @@ class GraphAuditTests(unittest.TestCase):
             [self.make_tensor(0, "int8"), self.make_tensor(1, "float32"),
              self.make_tensor(2, "int8")],
             [{"op_name": "DEQUANTIZE", "inputs": [0], "outputs": [1]},
+             {"op_name": "CONV_2D", "inputs": [0, 0], "outputs": [2]},
              {"op_name": "QUANTIZE", "inputs": [1], "outputs": [2]}],
         )
         report = validator.audit_operator_graph(interpreter)
@@ -115,6 +116,15 @@ class GraphAuditTests(unittest.TestCase):
         report = validator.audit_operator_graph(interpreter)
         self.assertEqual(report["status"], "REJECTED")
         self.assertEqual(report["float_compute_operator_count"], 1)
+
+    def test_rejects_non_integer_compute_tensor_dtype(self):
+        interpreter = FakeInterpreter(
+            [self.make_tensor(0, "int16"), self.make_tensor(1, "int16")],
+            [{"op_name": "ADD", "inputs": [0, 0], "outputs": [1]}],
+        )
+        report = validator.audit_operator_graph(interpreter)
+        self.assertEqual(report["status"], "REJECTED")
+        self.assertEqual(report["unsupported_dtype_operator_count"], 1)
 
     def test_fails_closed_when_operator_details_unavailable(self):
         interpreter = FakeInterpreter([], [], expose=False)
