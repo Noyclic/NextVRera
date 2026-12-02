@@ -3,6 +3,7 @@
 ## 2026-12-02
 
 ### NextVRera / RTMPose INT8
+- Hardened optional MMPose/MMDetection import-stub setup so partial initialization failures restore `inspect.getsourcefile` and remove only temporary modules injected by the failed attempt; added a regression test.
 - Hardened the Hand5 PT2E exporter so an exported candidate is rejected when decoded 21-joint parity exceeds explicit mean/P95/fraction-within-4px thresholds against the PyTorch source and optional FP16 reference.
 - Added global and per-crop decoded-keypoint parity gates so one badly degraded crop cannot be hidden by a good dataset average; reject non-finite thresholds and metrics.
 - Hardened parity-report validation against negative pixel errors, out-of-range percentages, and malformed/non-integral sample counts.
