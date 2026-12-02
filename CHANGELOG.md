@@ -2,6 +2,13 @@
 
 ## 2026-12-02
 
+### RTMPose-M Hand INT8 CI reliability
+- Broadened the PR-branch push trigger to every update under `tracking/**`, removing path filters that could silently skip verification when a commit only updates workflow/docs/configuration. This is intentionally the reliable trigger while the workflow file is still introduced by PR #57 and is not yet available from the `main` base for pull-request event loading.
+- Kept the `pull_request` trigger as a future path once the workflow is present on the base branch; current verification must be driven by branch pushes and must not require a manual Run workflow action.
+- This change only updates the PR branch; `main` remains untouched. A resulting Actions run is still required to verify the trigger and the selective MMDetection/CSPNeXt preflight.
+
+## 2026-12-02
+
 ### NextVRera / RTMPose INT8
 - Fix the RTMPose exporter smoke import blocker by loading the real MMDetection 3.3.0 CSPNeXt, CSP layer and SPP bottleneck from their upstream modules without executing eager package initializers that import unrelated compiled `mmcv.ops`; also avoid the broad `mmdet.models.utils` initializer because its mask-only point-sampling import requires `mmcv._ext`. Retain real registry registration and fail closed if the actual CSPNeXt class is not registered.
 - Strengthen the exporter preflight to assert the imported CSPNeXt comes from `mmdet.models.backbones.cspnext` and is the exact class registered in `mmdet.registry.MODELS`; do not treat an `mmcv-lite` placeholder or fake backbone as a successful import.
