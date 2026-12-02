@@ -339,6 +339,11 @@ def parity_gate_errors(metrics: dict | None, label: str, *, max_mean_error_px: f
         or joint_count < 21 or image_count < 1
     ):
         return [f"{label}: parity set contains fewer than 21 decoded joints or no valid images"]
+    if joint_count != image_count * 21:
+        return [
+            f"{label}: inconsistent sample counts ({int(joint_count)} joints for "
+            f"{int(image_count)} images; expected exactly 21 joints per image)"
+        ]
     try:
         values = {key: float(metrics[key]) for key in required[2:]}
     except (TypeError, ValueError, OverflowError):
