@@ -73,6 +73,7 @@ def tensor_record(detail: dict) -> dict:
 
 
 FLOAT_COMPUTE_DTYPES = {"float16", "float32", "bfloat16"}
+ALLOWED_INTEGER_GRAPH_DTYPES = {"int8", "uint8", "int32", "int64", "bool"}
 QUANTIZATION_BOUNDARY_OPS = {"QUANTIZE", "DEQUANTIZE"}
 
 
@@ -91,6 +92,7 @@ def audit_operator_graph(interpreter: Any) -> dict:
         for item in interpreter.get_tensor_details()
     }
     float_compute_ops = []
+    unsupported_dtype_ops = []
     operators = []
     errors = []
     try:
@@ -102,10 +104,21 @@ def audit_operator_graph(interpreter: Any) -> dict:
             if unknown:
                 errors.append(f"operator {ordinal} ({name}) references unknown tensor indices: {unknown}")
             float_indices = sorted({i for i in indices if i in tensors and tensors[i]["dtype"] in FLOAT_COMPUTE_DTYPES})
-            record = {"index": ordinal, "name": name, "float_tensor_indices": float_indices}
+            unsupported_indices = sorted({
+                i for i in indices if i in tensors
+                and tensors[i]["dtype"] not in ALLOWED_INTEGER_GRAPH_DTYPES | FLOAT_COMPUTE_DTYPES
+            })
+            record = {
+                "index": ordinal, "name": name,
+                "float_tensor_indices": float_indices,
+                "unsupported_dtype_tensor_indices": unsupported_indices,
+            }
             operators.append(record)
-            if float_indices and name not in QUANTIZATION_BOUNDARY_OPS:
-                float_compute_ops.append(record)
+            if name not in QUANTIZATION_BOUNDARY_OPS:
+                if float_indices:
+                    float_compute_ops.append(record)
+                if unsupported_indices:
+                    unsupported_dtype_ops.append(record)
     except Exception as exc:
         return {
             "status": "UNVERIFIED", "operator_count": 0,
@@ -115,6 +128,12 @@ def audit_operator_graph(interpreter: Any) -> dict:
 
     if not operators:
         errors.append("LiteRT interpreter returned an empty operator graph; full-integer graph cannot be verified.")
+    if unsupported_dtype_ops:
+        sample = ", ".join(f"{item['index']}:{item['name']}" for item in unsupported_dtype_ops[:20])
+        errors.append(
+            f"Found {len(unsupported_dtype_ops)} operator(s) connected to unsupported tensor dtypes; "
+            f"graph is not proven integer-only. Examples: {sample}"
+        )
     if float_compute_ops:
         sample = ", ".join(f"{item['index']}:{item['name']}" for item in float_compute_ops[:20])
         errors.append(
@@ -125,7 +144,9 @@ def audit_operator_graph(interpreter: Any) -> dict:
         "status": "FULL_INTEGER_GRAPH_PASS" if not errors else "REJECTED",
         "operator_count": len(operators),
         "float_compute_operator_count": len(float_compute_ops),
+        "unsupported_dtype_operator_count": len(unsupported_dtype_ops),
         "float_compute_operators": float_compute_ops[:50],
+        "unsupported_dtype_operators": unsupported_dtype_ops[:50],
         "operators": operators,
         "errors": errors,
         "acceptance_note": "Quantize/Dequantize boundary operators are listed but excluded; any other operator connected to float16/float32/bfloat16 tensors rejects the full-integer claim.",
