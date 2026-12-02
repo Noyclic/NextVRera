@@ -3,6 +3,7 @@
 ## 2026-12-02
 
 ### RTMPose-M Hand INT8 CI reliability
+- Extended the scoped `chumpy` compatibility window to restore NumPy 1.24+ removed aliases (`bool`, `int`, `float`, `complex`, `object`, `unicode`, `str`) only while importing legacy chumpy 0.70, then removes only aliases introduced by this helper. Added regression coverage proving both NumPy and `inspect.getargspec` compatibility names are restored after the scope. The previous run exposed the NumPy alias failure after the Python 3.11 inspect issue was fixed.
 - Added a scoped Python 3.11 compatibility alias for legacy `chumpy` import (`inspect.getargspec` → `inspect.getfullargspec`) and immediately restores the original `inspect` API after import. The preceding run installed all pinned dependencies but failed before model preflight because chumpy 0.70 still calls the removed API; this fix is isolated to import-time compatibility.
 - Removed eager imports of `mmdet.structures` and `mmdet.structures.bbox` from the RTMPose-only exporter setup. Upstream MMPose inference uses `mmpose.structures`; MMDetection's detector data-sample/bbox initializer loads mask/RoI operators and `mmcv.ops.roi_align`, which is unrelated to the CSPNeXt hand model and unavailable in `mmcv-lite`. Keep the real MMDetection registry/backbone/utilities.
 - Moved the complete RTMPose exporter/validator Python regression suite into the dedicated smoke workflow before the expensive PyTorch/MMEngine installation, so import-stub regressions fail fast and are verified by the same push-triggered pipeline.
