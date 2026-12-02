@@ -2,6 +2,13 @@
 
 ## 2026-12-02
 
+### Correctly recognize Qualcomm TFLite delegation log format
+- Parse the Qualcomm/TFLite runtime's actual `Replacing N out of N node(s) with delegate ... yielding P partitions` message in addition to the older delegated-node summary.
+- Add a regression test matching the Redmi Note 13 DSP diagnostic log so full graph delegation is not falsely reported as `NOT_REPORTED`.
+- This corrects the probe's verdict parser only; it does not change delegate selection, model execution or the separate `operatorPlacement=NOT_VERIFIED` limitation.
+
+## 2026-12-02
+
 ### Reuse the previously validated MobileNet INT8 DSP control
 - Add the exact MobileNet V1 224 quantized model used by the earlier Hardware Probe as a control inside the existing DSP probe; pin its immutable Git revision, 4,276,352-byte size and Git blob SHA-1.
 - Run the MobileNet control first through the same Qualcomm Java `QnnDelegate` and TFLite Interpreter path, with the original deterministic synthetic byte pattern and a 100-inference stability sample.
