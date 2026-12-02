@@ -6,7 +6,7 @@ A separate diagnostic APK for the pinned Qualcomm MediaPipe hand-detection model
 
 - Downloads `HandDetector.tflite` and `HandLandmarkDetector.tflite` only after an explicit button press.
 - Verifies exact file size and SHA-256 before installation and before running.
-- Uses TensorFlow Lite Interpreter 2.16.1 with QNN 2.34.0 `DSP_BACKEND`.
+- Uses TensorFlow Lite Interpreter 2.17.0 with QNN Runtime and LiteRT Delegate 2.42.0 on `DSP_BACKEND`.
 - Disables NNAPI and XNNPACK in the strict DSP path.
 - Does not intentionally fall back to CPU/GPU.
 - Reports tensor names, shapes, types, byte sizes, warm-up, sample count, min, median, p90, p95, max, mean and standard deviation.
@@ -44,9 +44,9 @@ The strict DSP execution path uses Qualcomm's packaged Java `QnnDelegate` API di
 - Configure `QnnDelegate.Options` with `DSP_BACKEND` and the verified app-private Hexagon skeleton directory.
 - Add that delegate to the TensorFlow Lite `Interpreter.Options` and construct the Interpreter using the same Java integration pattern as the existing HTP Interpreter probe.
 - NNAPI and XNNPACK remain disabled. There is no automatic GPU or CPU fallback.
-- The active path does not construct a `TfLiteDelegate*` through the custom JNI external-delegate wrapper. That experimental wrapper remains in the source tree for ABI research, but it is not instantiated or passed to the Interpreter until its compatibility with the pinned TFLite/QNN binaries is independently verified.
+- The native JNI component is limited to read-only library/symbol inspection. It does not construct a `TfLiteDelegate*`, call QNN profiler functions or cross an unverified native delegate ABI. The active inference path uses Qualcomm's packaged Java `QnnDelegate` wrapper only.
 
-Per-op profiling is intentionally disabled in this execution path. The probe still records the packaged Java API surface and native profiler-symbol inventory as read-only diagnostics, but it does not call profiler functions or claim that a profile was captured. This prioritizes a known Qualcomm Java delegate construction route over an unverified hand-built native delegate bridge.
+Per-op profiling is intentionally disabled in this execution path. The probe records the packaged Java API surface and native profiler-symbol inventory as read-only diagnostics, but it does not call profiler functions or claim that a profile was captured. This prioritizes a known Qualcomm Java delegate construction route over an unverified hand-built native delegate bridge.
 
 A successful delegate constructor or Interpreter invocation is still not proof of DSP placement. Operator placement remains `NOT_VERIFIED` until a supported profile is captured, decoded and independently reviewed.
 
