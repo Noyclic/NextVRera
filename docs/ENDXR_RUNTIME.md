@@ -97,3 +97,12 @@ The frame counter is intentionally described as successful EndXR projection comp
 The APK still runs as its own Android application/process. NextVRera can initiate and supervise the launch, grant package-scoped EndXR input/lifecycle access after explicit confirmation, and show session evidence on return; it cannot re-parent an arbitrary third-party Quest Activity into its own Activity. Android's Activity Embedding API is restricted to activities in the host task and same process, so it is not a general foreign-APK embedding mechanism. A true single-window presentation would require a separately engineered capture/compositor path or OS-level privileges and is not claimed by this patch.
 
 The Game Host panel is read-only and does not auto-grant permissions, start the camera, alter the selected camera, or change runtime selection. Ordinary launch remains separate from the managed EndXR preflight. Existing MediaPipe, FP16, and INT8 tracking routes are untouched.
+
+
+## Legacy Oculus Unity XR classification (2026-12-02)
+
+The OpenSaberVR-Quest source project is an older Unity Android Quest build: its checked-in project version is Unity 2019.2.4f1, its Packages/manifest.json includes com.unity.xr.oculus.android 1.38.3 and com.unity.xr.openvr.standalone 1.0.5, its ProjectSettings/ProjectSettings.asset enables Oculus for Android, and the Assets/Oculus tree contains OVRManager, OVRPlugin, OVRCameraRig and OVRInput. The project manifest does not list com.unity.xr.openxr. This is strong static evidence for the legacy Oculus Unity XR route, not proof of the exact native call path inside a particular installed APK.
+
+The APK analyzer now classifies libOVRPlugin.so, OVRPlugin AAR/DLL artifacts and selected OVR wrapper/native markers as legacy Oculus Unity XR evidence. It does not treat these as Khronos OpenXR calls. When an APK bundles both an OpenXR loader and OVRPlugin markers, the analyzer retains an OpenXR candidate route but emits a hybrid-provider warning: only runtime telemetry can establish which Unity provider the game actually selected. A legacy-only OVRPlugin build is not sent through the EndXR OpenXR preflight.
+
+This classification is diagnostic only. It does not implement VrApi/OVRPlugin compatibility. To run this old Unity build without rebuilding it, NextVRera would need a separate, substantial OVRPlugin/VrApi compatibility layer (including display lifecycle, tracking, input and native graphics interop). Alternatively, the game would need a source-level rebuild using Khronos OpenXR. Neither path is claimed complete here.

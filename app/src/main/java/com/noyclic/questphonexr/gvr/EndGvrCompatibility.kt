@@ -41,7 +41,8 @@ object EndGvrCompatibility {
         requestedPermissions: Collection<String> = emptyList(),
         activityNames: Collection<String> = emptyList(),
         serviceNames: Collection<String> = emptyList(),
-        providerNames: Collection<String> = emptyList()
+        providerNames: Collection<String> = emptyList(),
+        nativeStringReferences: Collection<String> = emptyList()
     ): EndGvrAssessment {
         val normalizedPackage = packageName.lowercase()
         val normalizedMetadata = metadataKeys.map { it.lowercase() }
@@ -91,10 +92,26 @@ object EndGvrCompatibility {
             .forEach { gearMarkers += "Gear VR archive path: $it" }
 
         val legacyOculusMarkers = linkedSetOf<String>()
-        normalizedEntries
-            .filter { it.substringAfterLast('/') == "libvrapi.so" }
-            .forEach {
-                legacyOculusMarkers += "Legacy Oculus Mobile SDK library: libvrapi.so"
+        normalizedEntries.forEach { entry ->
+            when (entry.substringAfterLast('/')) {
+                "libvrapi.so" ->
+                    legacyOculusMarkers += "Legacy Oculus Mobile SDK library: libvrapi.so"
+                "libovrplugin.so" ->
+                    legacyOculusMarkers += "Legacy Oculus Unity XR plugin library: libOVRPlugin.so"
+                "ovrplugin.aar", "ovrplugin.dll" ->
+                    legacyOculusMarkers += "Legacy Oculus Unity XR plugin artifact: ${entry.substringAfterLast('/')}"
+            }
+        }
+        nativeStringReferences
+            .map { it.trim() }
+            .filter { marker ->
+                marker.equals("OVRPlugin", ignoreCase = true) ||
+                    marker.equals("OVRManager", ignoreCase = true) ||
+                    marker.equals("OVRCameraRig", ignoreCase = true) ||
+                    marker.startsWith("ovrp_", ignoreCase = true)
+            }
+            .forEach { marker ->
+                legacyOculusMarkers += "Legacy Oculus Unity XR native/wrapper marker: $marker"
             }
 
         val classification = when {

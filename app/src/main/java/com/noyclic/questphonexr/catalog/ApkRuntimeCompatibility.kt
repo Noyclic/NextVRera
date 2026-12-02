@@ -209,7 +209,8 @@ object ApkRuntimeCompatibility {
             requestedPermissions = info.requestedPermissions,
             activityNames = info.activityNames,
             serviceNames = info.serviceNames,
-            providerNames = info.providerNames
+            providerNames = info.providerNames,
+            nativeStringReferences = nativeStringReferences
         )
         val engine = when {
             nativeLibraries.any { it.endsWith("/libunity.so") } ||
@@ -272,6 +273,9 @@ object ApkRuntimeCompatibility {
                 EndGvrClassification.LEGACY_OCULUS_MOBILE_SDK -> add("Legacy Oculus Mobile SDK")
                 EndGvrClassification.NO_GEAR_VR_EVIDENCE -> Unit
             }
+            if (endGvrAssessment.legacyOculusMarkers.any { it.contains("Unity XR plugin") }) {
+                add("Oculus Unity XR (legacy)")
+            }
             if (nativeLibraries.any { it.contains("openvr") || it.contains("steamvr") } ||
                 lowerEntries.any { it.contains("steamvr") }
             ) add("OpenVR/SteamVR")
@@ -327,7 +331,8 @@ object ApkRuntimeCompatibility {
         val sdkRuntimeMarkers = (
             packagedLibraries.filter(::looksLikeSdkRuntimeLibrary) +
                 manifestReferences.filter(::looksLikeSdkRuntimeReference) +
-                componentReferences.filter(::looksLikeSdkRuntimeReference)
+                componentReferences.filter(::looksLikeSdkRuntimeReference) +
+                nativeStringReferences.filter(::looksLikeSdkRuntimeReference)
             ).distinct().sorted()
         val audit = ApkStaticAudit(
             nativeLibraries = packagedLibraries,
@@ -366,8 +371,8 @@ object ApkRuntimeCompatibility {
             hardBlockers.isNotEmpty() -> ApkLaunchRoute.DEVICE_REQUIREMENTS_BLOCKED
             endGvrAssessment.classification == EndGvrClassification.GEAR_VR_MARKED ->
                 ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE
-            // Hybrid APKs that bundle both libopenxr_loader.so and legacy libvrapi.so should
-            // prioritize the managed OpenXR EndXR route unless explicit Gear VR markers exist.
+            // A bundled OpenXR loader wins the static route, but does not prove Unity selected
+            // its OpenXR provider at runtime when a legacy OVRPlugin is bundled as well.
             "OpenXR" in xrTechnologies -> ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE
             endGvrAssessment.classification == EndGvrClassification.LEGACY_OCULUS_MOBILE_SDK ->
                 ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE
@@ -386,8 +391,15 @@ object ApkRuntimeCompatibility {
                     add("APK использует признаки Quest/Meta. На обычном Android нет системного Quest Runtime и Meta XR-сервисов; нужен отдельный порт или полноценная совместимая среда.")
                 ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE ->
                     add("Обнаружены явные маркеры Samsung Gear VR. EndGVR пока выполняет только статическую классификацию: legacy runtime, сервисы и игровой запуск ещё не реализованы и не подтверждены.")
-                ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE ->
-                    add("Найдена libvrapi.so — признак legacy Oculus Mobile SDK. Это само по себе не доказывает, что приложение предназначено именно для Gear VR; нужно проверить манифест, сервисы и требования устройства.")
+                ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE -> {
+                    val evidence = endGvrAssessment.legacyOculusMarkers.joinToString().ifBlank { "Oculus Mobile/Unity XR markers" }
+                    val unityPlugin = endGvrAssessment.legacyOculusMarkers.any { it.contains("Unity XR plugin") }
+                    if (unityPlugin) {
+                        add("Обнаружен legacy Oculus Unity XR / OVRPlugin: $evidence. Это не Khronos OpenXR-клиент; текущий EndXR OpenXR Runtime не может напрямую обслужить такие вызовы. Нужен отдельный OVRPlugin/VrApi bridge либо пересборка игры под OpenXR.")
+                    } else {
+                        add("Обнаружен legacy Oculus Mobile SDK: $evidence. Это не доказывает, что приложение предназначено именно для Gear VR; нужно проверить манифест, сервисы и реальные native-вызовы.")
+                    }
+                }
                 ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE -> {
                     add("Обнаружены OpenXR-маркеры. Нужен активный Android OpenXR Runtime с поддержкой расширений и графического API. Один OpenXR Loader в NextVRera не является Runtime.")
                     if (missingRequiredFeatures.isNotEmpty()) {
@@ -398,7 +410,10 @@ object ApkRuntimeCompatibility {
                         )
                     }
                     if (questSignals.isNotEmpty()) {
-                        add("В этом APK также найдены Meta/Oculus компоненты. Попытка через EndXR имеет смысл только если игра действительно идёт через Khronos OpenXR Loader; отдельные Meta Runtime API и сервисы EndXR пока не заменяет.")
+                        add("В этом APK также найдены Meta/Oculus компоненты. Khronos OpenXR путь работает только если Unity/игра реально выберет OpenXR provider; отдельные Meta Runtime API и сервисы EndXR пока не заменяет.")
+                    }
+                    if (endGvrAssessment.legacyOculusMarkers.isNotEmpty()) {
+                        add("В APK одновременно найдены OpenXR и legacy Oculus/OVRPlugin маркеры: ${endGvrAssessment.legacyOculusMarkers.joinToString()}. Наличие libopenxr_loader.so не доказывает, какой XR provider выбрала игра; решающим будет реальный xrCreateInstance/EndXR event trace.")
                     }
                 }
                 ApkLaunchRoute.XR_SOURCE_ADAPTATION_REQUIRED ->
@@ -477,6 +492,18 @@ object ApkRuntimeCompatibility {
                         evidence = vendorRuntimeReferences.ifEmpty { questSignals }.joinToString(),
                         impact = "EndXR предоставляет собственный OpenXR Runtime, но не подменяет автоматически приватные Meta Runtime API, системные Quest-службы или vendor-permissions.",
                         nextStep = "Сопоставить разрешения, службы и библиотеки с реальными вызовами игры; для обязательных Meta API потребуется отдельная реализация или порт."
+                    )
+                )
+            }
+            if ("OpenXR" in xrTechnologies && endGvrAssessment.legacyOculusMarkers.isNotEmpty()) {
+                add(
+                    ApkCompatibilityFinding(
+                        id = "legacy-oculus-openxr-hybrid",
+                        severity = ApkCompatibilityFindingSeverity.WARNING,
+                        title = "В APK смешаны OpenXR и legacy Oculus XR маркеры",
+                        evidence = endGvrAssessment.legacyOculusMarkers.joinToString(),
+                        impact = "Unity может выбрать legacy Oculus XR provider даже при наличии OpenXR Loader; статический анализ не показывает фактически выбранный provider.",
+                        nextStep = "Проверить, появляются ли xrCreateInstance и xrCreateSession в EndXR telemetry. Если событий нет, исследовать OVRPlugin/VrApi path отдельно."
                     )
                 )
             }
@@ -568,10 +595,10 @@ object ApkRuntimeCompatibility {
                         severity = ApkCompatibilityFindingSeverity.WARNING,
                         title = "Обнаружен legacy Oculus/Gear VR runtime",
                         evidence = (audit.sdkRuntimeMarkers + audit.componentReferences)
-                            .filter { it.contains("vrapi", true) || it.contains("samsung", true) || it.contains("oculus", true) }
+                            .filter { it.contains("vrapi", true) || it.contains("ovrplugin", true) || it.contains("ovrp_", true) || it.contains("samsung", true) || it.contains("oculus", true) }
                             .distinct().joinToString().ifBlank { route.label },
                         impact = "EndXR автоматически не реализует старый Oculus Mobile/Gear VR API. EndGVR остаётся отдельным путём исследования, а не подтверждённой средой запуска.",
-                        nextStep = "Определить точный VR SDK и сервисный контракт; наличие libvrapi.so само по себе не доказывает совместимость."
+                        nextStep = "Определить фактический OVRPlugin/VrApi ABI. Для legacy Oculus XR потребуется отдельный совместимый bridge или пересборка игры на Khronos OpenXR; наличие библиотеки само по себе не доказывает совместимость."
                     )
                 )
             }
@@ -673,6 +700,9 @@ object ApkRuntimeCompatibility {
             "quest",
             "ovrplugin",
             "ovrplatformloader",
+            "ovrmanager",
+            "ovrcamerarig",
+            "ovrp_",
             "meta.xr"
         ).any(normalized::contains)
     }
@@ -695,7 +725,7 @@ object ApkRuntimeCompatibility {
     private fun looksLikeSdkRuntimeReference(value: String): Boolean {
         val normalized = value.lowercase()
         return listOf(
-            "vrapi", "ovr", "oculus", "samsung.android.hmt",
+            "vrapi", "ovr", "ovrp_", "oculus", "samsung.android.hmt",
             "samsung.android.vr", "gearvr", "gear_vr", "gear-vr",
             "openxr", "openvr", "steamvr"
         ).any { marker -> normalized.contains(marker) }

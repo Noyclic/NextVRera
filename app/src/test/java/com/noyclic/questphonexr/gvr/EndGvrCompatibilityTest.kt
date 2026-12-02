@@ -34,7 +34,7 @@ class EndGvrCompatibilityTest {
     }
 
     @Test
-    fun doesNotClassifyOrdinaryQuestMetadataValueAsGearVr() {
+    fun recognizesOculusUnityXrPluginWithoutMisclassifyingItAsGearVr() {
         val result = EndGvrCompatibility.inspect(
             packageName = "com.oculus.quest.example",
             metadataKeys = listOf("com.oculus.vr.application.mode"),
@@ -43,7 +43,9 @@ class EndGvrCompatibilityTest {
             archiveEntries = listOf("lib/arm64-v8a/libOVRPlugin.so")
         )
 
-        assertEquals(EndGvrClassification.NO_GEAR_VR_EVIDENCE, result.classification)
+        assertEquals(EndGvrClassification.LEGACY_OCULUS_MOBILE_SDK, result.classification)
+        assertTrue(result.gearVrMarkers.isEmpty())
+        assertTrue(result.legacyOculusMarkers.any { it.contains("libOVRPlugin.so") })
     }
 
     @Test
@@ -60,15 +62,17 @@ class EndGvrCompatibilityTest {
     }
 
     @Test
-    fun doesNotTreatAQuestPackageAsGearVrWithoutGearEvidence() {
+    fun managedOculusWrapperStringsAlsoIdentifyLegacyUnityXr() {
         val result = EndGvrCompatibility.inspect(
-            packageName = "com.oculus.quest.example",
-            metadataKeys = listOf("com.oculus.vr.application.mode"),
+            packageName = "com.example.oldunityvr",
+            metadataKeys = emptyList(),
             requiredFeatures = emptyList(),
-            archiveEntries = listOf("lib/arm64-v8a/libOVRPlugin.so")
+            archiveEntries = listOf("lib/arm64-v8a/libunity.so"),
+            nativeStringReferences = listOf("OVRManager", "OVRCameraRig", "ovrp_GetVersion")
         )
 
-        assertEquals(EndGvrClassification.NO_GEAR_VR_EVIDENCE, result.classification)
+        assertEquals(EndGvrClassification.LEGACY_OCULUS_MOBILE_SDK, result.classification)
+        assertTrue(result.legacyOculusMarkers.size >= 3)
     }
 
     @Test
@@ -100,7 +104,7 @@ class EndGvrCompatibilityTest {
     }
 
     @Test
-    fun ordinaryOculusNamesDoNotBecomeSamsungGearVrEvidence() {
+    fun ordinaryOculusNamesRemainDistinctFromGearVrButIdentifyLegacyOvrPlugin() {
         val result = EndGvrCompatibility.inspect(
             packageName = "com.oculus.example",
             metadataKeys = listOf("com.oculus.vr.application.mode"),
@@ -109,7 +113,9 @@ class EndGvrCompatibilityTest {
             serviceNames = listOf("com.oculus.vr.system.OculusService")
         )
 
-        assertEquals(EndGvrClassification.NO_GEAR_VR_EVIDENCE, result.classification)
+        assertEquals(EndGvrClassification.LEGACY_OCULUS_MOBILE_SDK, result.classification)
+        assertTrue(result.gearVrMarkers.isEmpty())
+        assertTrue(result.legacyOculusMarkers.isNotEmpty())
     }
 
     @Test

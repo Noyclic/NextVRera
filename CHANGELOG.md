@@ -2,6 +2,16 @@
 
 ## 2026-12-02
 
+### Legacy Oculus Unity XR detection for Quest APK compatibility
+- Extend EndGvr's legacy Oculus classifier beyond libvrapi.so to recognize libOVRPlugin.so, OVRPlugin AAR/DLL payloads, and specific OVRPlugin/OVRManager/OVRCameraRig/ovrp_* markers.
+- Route legacy-only Oculus Unity XR APKs to the legacy compatibility path instead of incorrectly presenting them as ordinary Quest-runtime candidates for the OpenXR preflight.
+- Keep hybrid APKs containing both OpenXR Loader and legacy OVR markers on the OpenXR candidate route, but add an explicit warning that static packaging cannot prove which Unity XR provider is selected at runtime.
+- Add regression tests for OVRPlugin native library and wrapper markers, update the existing OVR-only route expectation, and preserve the Gear VR vs generic Oculus distinction.
+- Document the OpenSaberVR-Quest source evidence: Unity 2019.2.4f1, Oculus Android XR package 1.38.3, Oculus Android target, and OVRManager/OVRPlugin scripts with no OpenXR package declaration.
+- Do not claim OVRPlugin/VrApi emulation; actual support still requires a separate compatibility implementation or a source rebuild to Khronos OpenXR.
+
+## 2026-12-02
+
 ### NextVRera / EndXR Game Host and live third-party session visibility
 - Promote the existing Game Library to the in-app control center for Quest APK launches and EndXR session supervision; relabel the APK entry point so the managed launch route is discoverable.
 - Add a read-only session monitor over the existing package-scoped EndXR runtime-event provider. Surface the actual game package, runtime PID, instance/session lifecycle, last event age, periodic successfully composed projection-frame count, and available trace failure/success stages.

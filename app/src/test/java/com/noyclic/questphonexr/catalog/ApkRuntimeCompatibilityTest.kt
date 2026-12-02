@@ -87,7 +87,7 @@ class ApkRuntimeCompatibilityTest {
     }
 
     @Test
-    fun identifiesQuestRuntimeRequirementFromOculusNativeLibraries() {
+    fun routesOculusUnityXrPluginToLegacyBridgeInsteadOfOpenXrRuntime() {
         val result = ApkRuntimeCompatibility.assess(
             info = sample(),
             archiveEntries = listOf("lib/arm64-v8a/libunity.so", "lib/arm64-v8a/libOVRPlugin.so"),
@@ -96,9 +96,13 @@ class ApkRuntimeCompatibilityTest {
             missingRequiredFeatures = emptySet()
         )
 
-        assertEquals(ApkLaunchRoute.QUEST_RUNTIME_REQUIRED, result.route)
+        assertEquals(ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE, result.route)
         assertEquals("Unity", result.engine)
         assertTrue(result.xrTechnologies.contains("Meta/Oculus XR"))
+        assertTrue(result.xrTechnologies.contains("Legacy Oculus Mobile SDK"))
+        assertTrue(result.xrTechnologies.contains("Oculus Unity XR (legacy)"))
+        assertTrue(result.details.any { it.contains("не Khronos OpenXR-клиент") })
+        assertTrue(result.findings.any { it.id == "legacy-oculus-runtime" })
     }
 
     @Test
@@ -481,6 +485,7 @@ class ApkRuntimeCompatibilityTest {
 
         assertEquals(ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE, result.route)
         assertTrue(result.xrTechnologies.contains("OpenXR"))
+        assertTrue(result.findings.any { it.id == "legacy-oculus-openxr-hybrid" })
     }
 
 }
