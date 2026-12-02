@@ -121,6 +121,24 @@ held-out parity tests before it is called an INT8 candidate.
 See [QUANTIZATION_PLAN.md](QUANTIZATION_PLAN.md) for the updated route and
 [Google LiteRT Torch PT2E API](https://github.com/google-ai-edge/litert-torch/blob/main/docs/pytorch_converter/README.md).
 
+## Reproducible exporter smoke workflow
+
+A manually triggered workflow now installs a pinned Linux/Python exporter
+environment, downloads the official MMPose v1.3.2 RTMPose-M Hand checkpoint
+and config, generates deterministic synthetic crop fixtures, and attempts a
+real checkpoint-to-PT2E-to-LiteRT INT8 conversion.
+
+Run it from GitHub Actions → **RTMPose-M Hand INT8 exporter smoke (manual)**.
+The resulting artifact is labelled `SMOKE_ONLY_NOT_FOR_RUNTIME`. Synthetic
+crops are strictly for testing the conversion plumbing; they are not real
+hands, representative production calibration, or an accuracy set. The smoke
+mode records parity failures but still rejects invalid INT8 I/O, incorrect
+SimCC output shapes, float compute operators, and unsupported tensor types.
+
+See [EXPORT_ENVIRONMENT.md](EXPORT_ENVIRONMENT.md) for the pinned versions and
+execution details. A production export still requires genuine runtime crops,
+a separate held-out set, parity acceptance and physical QNN HTP/DSP validation.
+
 ## PT2E exporter prototype
 
 A first executable exporter now exists at

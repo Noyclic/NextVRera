@@ -515,6 +515,10 @@ def main() -> int:
     parser.add_argument("--max-image-p95-error-px", type=float, default=8.0,
                         help="Maximum P95 decoded-joint drift on any single validation crop.")
     parser.add_argument("--report", type=Path)
+    parser.add_argument(
+        "--smoke-test", action="store_true",
+        help="Run an export-pipeline smoke test; bypasses parity rejection and NEVER creates a runtime-eligible model.",
+    )
     args = parser.parse_args()
 
     if not args.config.is_file():
@@ -654,7 +658,7 @@ def main() -> int:
 
     torch_parity = aggregate(torch_metrics)
     fp16_parity = aggregate(fp16_metrics)
-    errors.extend(parity_gate_errors(
+    parity_errors = parity_gate_errors(
         torch_parity, "PyTorch reference",
         max_mean_error_px=args.max_mean_error_px,
         max_p95_error_px=args.max_p95_error_px,
@@ -662,9 +666,9 @@ def main() -> int:
         max_image_mean_error_px=args.max_image_mean_error_px,
         max_image_p95_error_px=args.max_image_p95_error_px,
         max_joint_error_px=args.max_joint_error_px,
-    ))
+    )
     if fp16_interpreter is not None:
-        errors.extend(parity_gate_errors(
+        parity_errors.extend(parity_gate_errors(
             fp16_parity, "FP16 LiteRT reference",
             max_mean_error_px=args.max_mean_error_px,
             max_p95_error_px=args.max_p95_error_px,
@@ -673,12 +677,21 @@ def main() -> int:
             max_image_p95_error_px=args.max_image_p95_error_px,
             max_joint_error_px=args.max_joint_error_px,
         ))
+    if not args.smoke_test:
+        errors.extend(parity_errors)
 
     import PIL
     import torchao
     checkpoint_path = Path(args.checkpoint)
     report = {
-        "status": "INT8_IO_FULL_INTEGER_GRAPH_AND_REFERENCE_PARITY_PASS" if not errors else "REJECTED",
+        "status": (
+            "REJECTED" if errors else
+            "SMOKE_ONLY_NOT_FOR_RUNTIME" if args.smoke_test else
+            "INT8_IO_FULL_INTEGER_GRAPH_AND_REFERENCE_PARITY_PASS"
+        ),
+        "smoke_test": bool(args.smoke_test),
+        "runtime_eligible": bool(not args.smoke_test and not errors),
+        "parity_gate_errors": parity_errors,
         "preprocessing": {
             "input_shape_nchw": EXPECTED_INPUT,
             "source_color_order": "RGB",
@@ -736,6 +749,10 @@ def main() -> int:
             "Parity is measured against the PyTorch source and optional FP16 model, not ground-truth annotations.",
             "Passing tensor I/O validation does not prove a fully integer internal graph or QNN operator coverage.",
             "QNN HTP and QNN DSP must be attempted separately on the physical target device.",
+            *(
+                ["This artifact used synthetic smoke-test crops and is NEVER eligible for runtime integration."]
+                if args.smoke_test else []
+            ),
         ],
     }
     report_path = args.report or args.output.with_suffix(".report.json")
