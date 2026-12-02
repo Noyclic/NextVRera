@@ -328,12 +328,33 @@ def parity_gate_errors(metrics: dict | None, label: str, *, max_mean_error_px: f
     missing = [key for key in required if key not in metrics]
     if missing:
         return [f"{label}: missing parity metric(s): {', '.join(missing)}"]
-    if int(metrics["joint_count"]) < 21 or int(metrics["image_count"]) < 1:
-        return [f"{label}: parity set contains fewer than 21 decoded joints or no images"]
-    values = {key: float(metrics[key]) for key in required[2:]}
+    try:
+        joint_count = float(metrics["joint_count"])
+        image_count = float(metrics["image_count"])
+    except (TypeError, ValueError, OverflowError):
+        return [f"{label}: joint/image counts are not valid numbers"]
+    if (
+        not math.isfinite(joint_count) or not math.isfinite(image_count)
+        or not joint_count.is_integer() or not image_count.is_integer()
+        or joint_count < 21 or image_count < 1
+    ):
+        return [f"{label}: parity set contains fewer than 21 decoded joints or no valid images"]
+    try:
+        values = {key: float(metrics[key]) for key in required[2:]}
+    except (TypeError, ValueError, OverflowError):
+        return [f"{label}: parity metrics contain non-numeric values"]
     if not all(math.isfinite(value) for value in values.values()):
         return [f"{label}: parity metrics contain NaN or infinity"]
     errors = []
+    for key in ("mean_error_px", "p95_error_px",
+                "max_image_mean_error_px", "max_image_p95_error_px"):
+        if values[key] < 0.0:
+            errors.append(f"{label}: {key} cannot be negative")
+    percentage = values["joints_within_4px_percent"]
+    if not 0.0 <= percentage <= 100.0:
+        errors.append(
+            f"{label}: joints_within_4px_percent must be between 0 and 100"
+        )
     if values["mean_error_px"] > max_mean_error_px:
         errors.append(
             f"{label}: mean decoded-joint drift {values['mean_error_px']:.3f}px exceeds "
