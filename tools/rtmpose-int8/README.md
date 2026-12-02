@@ -145,9 +145,16 @@ python tools/rtmpose-int8/export_rtmpose_hand_int8.py \
   --output build/rtmpose-hand-int8.tflite
 ```
 
-The script writes a JSON report beside the model by default. Exit code 0 means
-the public INT8 I/O tensor contract passed; exit code 2 means the file was
-exported but did not satisfy that contract; exit code 3 means the conversion
-or inference failed. A successful export still needs strict QNN HTP and DSP
-device tests. Parity is against model outputs, not labeled ground truth, so it
-does not replace a dataset-level keypoint accuracy evaluation.
+The script writes a JSON report beside the model by default. Exit code 0
+requires both the public INT8 I/O tensor contract and decoded-keypoint parity
+against the PyTorch source (and against the optional FP16 reference when
+provided). Exit code 2 means the candidate was exported but failed a contract
+or parity gate; exit code 3 means conversion or inference failed.
+
+Default reference-parity gates are mean decoded-joint drift <= 2 px, global
+P95 drift <= 4 px, and at least 95% of decoded joints within 4 px. These are
+configurable with `--max-mean-error-px`, `--max-p95-error-px`, and
+`--min-within-4px-percent`. They are engineering regression thresholds, not
+ground-truth accuracy claims: parity only measures agreement with the source
+model. A passing candidate still needs labeled accuracy review and strict QNN
+HTP and DSP device tests before runtime integration.
