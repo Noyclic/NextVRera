@@ -378,6 +378,12 @@ object ApkRuntimeCompatibility {
             if (info.nativeAbis.isNotEmpty() && info.nativeAbis.none { it in supportedAbis }) {
                 add("ABI APK (${info.nativeAbis.joinToString()}) не совпадает с ABI телефона (${supportedAbis.joinToString()}).")
             }
+            nativeElfReports.filter { it.abiDirectoryMismatch }.forEach { report ->
+                add(
+                    "ELF ABI mismatch: ${report.archivePath} лежит в папке ${report.packagedAbiDirectory}, " +
+                        "но ELF machine/класс определяет ${report.abi}. Android не сможет загрузить эту библиотеку из указанного ABI split."
+                )
+            }
         }
         val missingFeatureWarning = missingRequiredFeatures.takeIf { it.isNotEmpty() }?.let {
             "Не найдены заявленные uses-feature: ${it.sorted().joinToString()}. Это может повлиять на функции приложения и фильтрацию Google Play, но само по себе не доказывает запрет sideload-установки APK."
@@ -514,6 +520,19 @@ object ApkRuntimeCompatibility {
                     )
                 )
             }
+            nativeElfReports.filter { it.abiDirectoryMismatch }.forEach { report ->
+                add(
+                    ApkCompatibilityFinding(
+                        id = "native-elf-abi-directory-mismatch",
+                        severity = ApkCompatibilityFindingSeverity.BLOCKER,
+                        title = "ABI папка не совпадает с ELF machine",
+                        evidence = "${report.archivePath} · заявленный каталог ${report.packagedAbiDirectory} · фактический ELF ABI ${report.abi}",
+                        impact = "Android выбирает native-библиотеки по ABI-каталогу APK, но сам ELF содержит заголовок другого ABI. Загрузка этой .so завершится ошибкой.",
+                        nextStep = "Пересобрать или правильно упаковать native-библиотеку в соответствующий lib/<abi>/ каталог; не обходить проверку загрузчика."
+                    )
+                )
+            }
+
             if (missingRequiredFeatures.isNotEmpty()) {
                 add(
                     ApkCompatibilityFinding(
@@ -644,8 +663,12 @@ object ApkRuntimeCompatibility {
                             evidence = (if (ovrReports.isEmpty()) reports else ovrReports)
                                 .joinToString("; ") { report ->
                                     report.archivePath + " · " + report.abi +
+                                        (if (report.abiDirectoryMismatch) " · ABI FOLDER MISMATCH" else "") +
+                                        " · SONAME " + (report.soname ?: "не указан") +
                                         " · DT_NEEDED " + report.neededLibraries.joinToString().ifBlank { "нет" } +
-                                        " · OVR imports " + report.importedLegacySymbols.take(12).joinToString().ifBlank { "не найдены" }
+                                        " · OVR imports " + report.importedLegacySymbols.take(12).joinToString().ifBlank { "не найдены" } +
+                                        (if (report.rpathEntries.isEmpty()) "" else " · RPATH " + report.rpathEntries.joinToString()) +
+                                        (if (report.runpathEntries.isEmpty()) "" else " · RUNPATH " + report.runpathEntries.joinToString())
                                 },
                             impact = "ELF metadata confirms packaging and link-time imports only. It does not prove runtime calls or successful loading.",
                             nextStep = "Сверить этот ABI и список импортов с отдельно реализуемым backend. Native-библиотека из NextVRera не становится автоматически доступной в отдельном процессе APK из-за Android linker namespace isolation."

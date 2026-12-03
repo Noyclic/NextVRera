@@ -3,6 +3,7 @@ package com.noyclic.questphonexr.catalog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,6 +30,10 @@ class NativeElfDynamicInspectorTest {
         )
         assertEquals(listOf("xrCreateInstance"), report.importedOpenXrSymbols)
         assertEquals(4, report.dynamicSymbolCount)
+        assertEquals("libOVRPlugin.so", report.soname)
+        assertEquals(listOf("$ORIGIN"), report.rpathEntries)
+        assertEquals(listOf("$ORIGIN/ovr"), report.runpathEntries)
+        assertFalse(report.abiDirectoryMismatch)
         assertTrue(report.hasLegacyOvrEvidence)
     }
 
@@ -60,6 +65,19 @@ class NativeElfDynamicInspectorTest {
         assertEquals(32, report!!.elfClassBits)
         assertEquals("armeabi-v7a", report.abi)
         assertTrue(report.neededLibraries.isEmpty())
+    }
+
+    @Test
+    fun detectsMismatchBetweenAbiFolderAndElfMachine() {
+        val report = NativeElfDynamicInspector.inspect(
+            "lib/armeabi-v7a/libOVRPlugin.so",
+            arm64ElfFixture()
+        )
+
+        assertTrue(report != null)
+        assertEquals("arm64-v8a", report!!.abi)
+        assertEquals("armeabi-v7a", report.packagedAbiDirectory)
+        assertTrue(report.abiDirectoryMismatch)
     }
 
     @Test
@@ -132,7 +150,10 @@ class NativeElfDynamicInspectorTest {
             "libandroid.so" to 0,
             "vrapi_Initialize" to 0,
             "ovrp_Initialize2" to 0,
-            "xrCreateInstance" to 0
+            "xrCreateInstance" to 0,
+            "libOVRPlugin.so" to 0,
+            "$ORIGIN" to 0,
+            "$ORIGIN/ovr" to 0
         )
         val stringTable = ByteArray(1) + buildString {
             neededNames.drop(1).forEach { append(it.first).append('\u0000') }
@@ -156,6 +177,9 @@ class NativeElfDynamicInspectorTest {
             6L to 0L,
             11L to 24L,
             4L to 0L,
+            14L to nameOffsets.getValue("libOVRPlugin.so").toLong(),
+            15L to nameOffsets.getValue("$ORIGIN").toLong(),
+            29L to nameOffsets.getValue("$ORIGIN/ovr").toLong(),
             0L to 0L
         )
         val dynamicSize = dynamicEntries.size * 16

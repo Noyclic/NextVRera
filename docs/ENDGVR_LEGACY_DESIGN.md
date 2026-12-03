@@ -132,6 +132,11 @@ The parser caps each native library read at 16 MiB and the total APK native scan
 
 This is the evidence gate for the next compatibility decision: identify the actual native dependency and import surface of one selected classic APK before selecting any shim symbols. It does not create `libvrapi.so`, `libvrintegrationloader.so`, or emulate Meta services.
 
+The report also records `DT_SONAME`, `DT_RPATH` and `DT_RUNPATH` when their dynamic string-table entries are valid. These are declarations made by the native object; they are not a guarantee that Android will search or permit a path outside the target application's linker namespace.
+
+For every known Android ABI, the parser compares the ELF machine/class with the APK archive directory (`lib/arm64-v8a`, `lib/armeabi-v7a`, `lib/x86`, or `lib/x86_64`). A mismatch is surfaced as a native-load blocker because Android selects the library split by its directory but the ELF header still controls whether the object can be loaded. Unknown machine types are reported as unknown rather than guessed.
+
+
 ### Android process boundary
 
 Android's native loader creates app-specific linker namespaces. A shared library installed only in the NextVRera package is not automatically visible as a `DT_NEEDED` dependency to a different APK process. The analyzer now calls out direct `DT_NEEDED libvrapi.so` evidence so the future design cannot assume a companion library in the host app satisfies the game dependency. See the [AOSP linker namespace documentation](https://source.android.com/docs/core/architecture/vndk/linker-namespace).

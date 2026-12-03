@@ -2,6 +2,10 @@
 
 ## 2026-12-03
 
+### EndGVR / ELF linker metadata and ABI consistency
+- Parse DT_SONAME, DT_RPATH and DT_RUNPATH alongside DT_NEEDED so static APK reports show the declared library identity and search hints without pretending the Android linker will honor a host-app path in a foreign process.
+- Compare each ELF machine/class ABI with its APK lib/<abi>/ archive directory; treat a known mismatch as a native-load blocker and expose it in the compatibility card.
+- Add ARM64/ARMv7 regression coverage for matching and mismatched ELF ABI directories, plus synthetic SONAME/RPATH/RUNPATH metadata.
 ### EndGVR / native APK ELF contract audit
 - Add a bounded read-only ELF dynamic-section inspector for packaged APK libraries: ELF class, machine/ABI, PT_DYNAMIC DT_NEEDED and undefined vrapi_*/ovrp_* / selected OpenXR imports.
 - Keep ELF import evidence separate from printable-string heuristics and runtime telemetry; malformed or truncated files fail closed and never become compatibility verdicts.

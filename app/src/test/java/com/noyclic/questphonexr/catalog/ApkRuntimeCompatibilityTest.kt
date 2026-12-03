@@ -138,6 +138,33 @@ class ApkRuntimeCompatibilityTest {
     }
 
     @Test
+    fun blocksMalformedNativePackageWhenElfAbiDisagreesWithItsLibDirectory() {
+        val mismatch = NativeElfDynamicReport(
+            archivePath = "lib/armeabi-v7a/libOVRPlugin.so",
+            elfClassBits = 64,
+            machine = 183,
+            abi = "arm64-v8a",
+            neededLibraries = listOf("libvrapi.so"),
+            importedLegacySymbols = listOf("vrapi_Initialize"),
+            importedOpenXrSymbols = emptyList(),
+            dynamicSymbolCount = 128,
+            inputTruncated = false
+        )
+        val result = ApkRuntimeCompatibility.assess(
+            info = sample(nativeAbis = listOf("armeabi-v7a")),
+            archiveEntries = listOf("lib/armeabi-v7a/libOVRPlugin.so", "lib/armeabi-v7a/libunity.so"),
+            deviceApiLevel = 35,
+            supportedAbis = listOf("arm64-v8a", "armeabi-v7a"),
+            missingRequiredFeatures = emptySet(),
+            nativeElfReports = listOf(mismatch)
+        )
+
+        assertEquals(ApkLaunchRoute.DEVICE_REQUIREMENTS_BLOCKED, result.route)
+        assertTrue(result.details.any { it.contains("ELF ABI mismatch") })
+        assertTrue(result.findings.any { it.id == "native-elf-abi-directory-mismatch" })
+    }
+
+    @Test
     fun routesExplicitGearVrApkMarkersToEndGvrInsteadOfQuestRuntime() {
         val result = ApkRuntimeCompatibility.assess(
             info = sample(vrMetadataKeys = listOf("com.samsung.android.vr.application.mode")),

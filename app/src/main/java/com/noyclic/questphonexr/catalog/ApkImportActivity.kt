@@ -473,6 +473,26 @@ class ApkImportActivity : ComponentActivity() {
                 "Нативные библиотеки",
                 audit.nativeLibraries.takeIf { it.isNotEmpty() }?.joinToString() ?: "не обнаружены"
             )
+            audit.nativeElfReports.take(12).forEach { report ->
+                val summary = buildString {
+                    append(report.abi)
+                    if (report.abiDirectoryMismatch) append(" · ABI FOLDER MISMATCH")
+                    report.soname?.let { append(" · SONAME ").append(it) }
+                    append(" · DT_NEEDED: ")
+                        .append(report.neededLibraries.joinToString().ifBlank { "нет" })
+                    if (report.importedLegacySymbols.isNotEmpty()) {
+                        append(" · OVR imports: ")
+                            .append(report.importedLegacySymbols.take(12).joinToString())
+                    }
+                    if (report.rpathEntries.isNotEmpty()) {
+                        append(" · RPATH: ").append(report.rpathEntries.joinToString())
+                    }
+                    if (report.runpathEntries.isNotEmpty()) {
+                        append(" · RUNPATH: ").append(report.runpathEntries.joinToString())
+                    }
+                }
+                addAuditLine(card, "ELF · " + report.archivePath.substringAfterLast('/'), summary)
+            }
             if (audit.sdkRuntimeMarkers.isNotEmpty()) {
                 addAuditLine(card, "SDK / Runtime следы", audit.sdkRuntimeMarkers)
             }

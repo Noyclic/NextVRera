@@ -19,8 +19,25 @@ data class NativeElfDynamicReport(
     val importedLegacySymbols: List<String>,
     val importedOpenXrSymbols: List<String>,
     val dynamicSymbolCount: Int?,
-    val inputTruncated: Boolean
+    val inputTruncated: Boolean,
+    val soname: String? = null,
+    val rpathEntries: List<String> = emptyList(),
+    val runpathEntries: List<String> = emptyList()
 ) {
+    val packagedAbiDirectory: String?
+        get() {
+            if (!archivePath.startsWith("lib/")) return null
+            return archivePath.removePrefix("lib/").substringBefore('/').takeIf {
+                it in KNOWN_ANDROID_ABIS
+            }
+        }
+
+    val abiDirectoryMismatch: Boolean
+        get() {
+            val packaged = packagedAbiDirectory ?: return false
+            return abi in KNOWN_ANDROID_ABIS && packaged != abi
+        }
+
     val hasLegacyOvrEvidence: Boolean
         get() = neededLibraries.any {
             it.equals("libvrapi.so", true) ||
@@ -47,7 +64,11 @@ internal object NativeElfDynamicInspector {
     private const val DT_SYMTAB = 6L
     private const val DT_STRSZ = 10L
     private const val DT_SYMENT = 11L
+    private const val DT_SONAME = 14L
+    private const val DT_RPATH = 15L
+    private const val DT_RUNPATH = 29L
     private const val DT_GNU_HASH = 0x6ffffef5L
+    private val KNOWN_ANDROID_ABIS = setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
     private const val MAX_PROGRAM_HEADERS = 4096
     private const val MAX_DYNAMIC_ENTRIES = 8192
     private const val MAX_DYNAMIC_SYMBOLS = 100_000
@@ -228,6 +249,21 @@ internal object NativeElfDynamicInspector {
             mapVirtualAddress(loadSegments, stringTableAddress, stringTableSize, reader)
         } else null
 
+        fun dynamicString(tag: Long): String? {
+            val relative = dynamic.values[tag] ?: return null
+            val base = stringTableOffset ?: return null
+            val size = stringTableSize ?: return null
+            if (relative >= size) return null
+            return reader.cString(base + relative)
+        }
+
+        fun dynamicPathEntries(tag: Long): List<String> =
+            dynamicString(tag)
+                ?.split(':')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+
         val needed = if (stringTableOffset == null) {
             emptyList()
         } else {
@@ -236,6 +272,9 @@ internal object NativeElfDynamicInspector {
                 else reader.cString(stringTableOffset + relative)
             }.distinct().sorted()
         }
+        val soname = dynamicString(DT_SONAME)
+        val rpathEntries = dynamicPathEntries(DT_RPATH)
+        val runpathEntries = dynamicPathEntries(DT_RUNPATH)
 
         val symbolTableAddress = dynamic.values[DT_SYMTAB]
         val symbolEntrySize = dynamic.values[DT_SYMENT]
@@ -295,7 +334,10 @@ internal object NativeElfDynamicInspector {
             importedLegacySymbols = legacyImports.sorted(),
             importedOpenXrSymbols = openXrImports.sorted(),
             dynamicSymbolCount = symbolCount?.toInt(),
-            inputTruncated = inputTruncated
+            inputTruncated = inputTruncated,
+            soname = soname,
+            rpathEntries = rpathEntries,
+            runpathEntries = runpathEntries
         )
     }
 
