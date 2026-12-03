@@ -22,6 +22,8 @@ data class NativeElfDynamicReport(
     val importedOpenXrSymbols: List<String>,
     val dynamicSymbolCount: Int?,
     val inputTruncated: Boolean,
+    val exportedLegacySymbols: List<String> = emptyList(),
+    val dynamicSymbolsInspected: Boolean = false,
     val soname: String? = null,
     val rpathEntries: List<String> = emptyList(),
     val runpathEntries: List<String> = emptyList()
@@ -45,7 +47,7 @@ data class NativeElfDynamicReport(
             it.equals("libvrapi.so", true) ||
                 it.equals("libvrintegrationloader.so", true) ||
                 it.equals("libOVRPlugin.so", true)
-        } || importedLegacySymbols.isNotEmpty()
+        } || importedLegacySymbols.isNotEmpty() || exportedLegacySymbols.isNotEmpty()
 }
 
 internal object NativeElfDynamicInspector {
@@ -98,6 +100,11 @@ internal object NativeElfDynamicInspector {
             offset >= 0L && size >= 0L &&
                 offset <= bytes.size.toLong() &&
                 size <= bytes.size.toLong() - offset
+
+        fun u8(offset: Long): Int? {
+            if (!range(offset, 1L)) return null
+            return bytes[offset.toInt()].toInt() and 0xff
+        }
 
         fun u16(offset: Long): Int? {
             if (!range(offset, 2L)) return null
@@ -294,7 +301,9 @@ internal object NativeElfDynamicInspector {
         } else null
 
         val legacyImports = mutableSetOf<String>()
+        val legacyExports = mutableSetOf<String>()
         val openXrImports = mutableSetOf<String>()
+        var dynamicSymbolsInspected = false
         if (
             stringTableOffset != null &&
             symbolTableAddress != null &&
@@ -308,19 +317,36 @@ internal object NativeElfDynamicInspector {
                 reader
             )
             if (symbolTableOffset != null) {
+                dynamicSymbolsInspected = true
                 for (index in 1 until symbolCount) {
                     val symbolOffset = symbolTableOffset + index.toLong() * symbolEntrySize
                     val nameOffset = reader.u32(symbolOffset) ?: break
                     if (nameOffset == 0L || nameOffset >= (stringTableSize ?: 0L)) continue
+                    val infoOffset = symbolOffset + if (bits == 64) 4L else 12L
+                    val otherOffset = infoOffset + 1L
                     val sectionIndexOffset = symbolOffset + if (bits == 64) 6L else 14L
+                    val info = reader.u8(infoOffset) ?: continue
+                    val other = reader.u8(otherOffset) ?: continue
                     val sectionIndex = reader.u16(sectionIndexOffset) ?: continue
-                    if (sectionIndex != 0) continue
+                    val binding = info ushr 4
+                    val visibility = other and 0x3
+                    if (binding == 0) continue
                     val name = reader.cString(stringTableOffset + nameOffset) ?: continue
-                    when {
-                        name.startsWith("vrapi_") || name.startsWith("ovrp_") ->
-                            if (legacyImports.size < MAX_IMPORTED_SYMBOLS) legacyImports += name
-                        name in OPENXR_DYNAMIC_IMPORTS ->
-                            if (openXrImports.size < MAX_IMPORTED_SYMBOLS) openXrImports += name
+                    val isLegacy = name.startsWith("vrapi_") || name.startsWith("ovrp_")
+                    if (sectionIndex == 0) {
+                        if (isLegacy && legacyImports.size < MAX_IMPORTED_SYMBOLS) {
+                            legacyImports += name
+                        }
+                        if (name in OPENXR_DYNAMIC_IMPORTS && openXrImports.size < MAX_IMPORTED_SYMBOLS) {
+                            openXrImports += name
+                        }
+                    } else if (
+                        isLegacy &&
+                        binding in setOf(1, 2) &&
+                        visibility in setOf(0, 3) &&
+                        legacyExports.size < MAX_IMPORTED_SYMBOLS
+                    ) {
+                        legacyExports += name
                     }
                 }
             }
@@ -336,6 +362,8 @@ internal object NativeElfDynamicInspector {
             importedOpenXrSymbols = openXrImports.sorted(),
             dynamicSymbolCount = symbolCount?.toInt(),
             inputTruncated = inputTruncated,
+            exportedLegacySymbols = legacyExports.sorted(),
+            dynamicSymbolsInspected = dynamicSymbolsInspected,
             soname = soname,
             rpathEntries = rpathEntries,
             runpathEntries = runpathEntries

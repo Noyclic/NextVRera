@@ -157,6 +157,29 @@ class NativeElfDynamicInspectorTest {
     }
 
     @Test
+    fun readsOnlyExternallyVisibleDefinedVrApiSymbolsAsExports() {
+        val report = NativeElfDynamicInspector.inspect(
+            "lib/arm64-v8a/libvrapi.so",
+            arm64ElfFixture(
+                undefinedSymbols = emptyList(),
+                neededLibraries = listOf("liblog.so"),
+                soname = "libvrapi.so",
+                rpath = "",
+                runpath = "",
+                definedSymbols = listOf("vrapi_Initialize", "vrapi_EnterVrMode")
+            )
+        )
+
+        assertTrue(report != null)
+        assertTrue(report!!.dynamicSymbolsInspected)
+        assertEquals(
+            listOf("vrapi_EnterVrMode", "vrapi_Initialize"),
+            report.exportedLegacySymbols
+        )
+        assertTrue(report.importedLegacySymbols.isEmpty())
+    }
+
+    @Test
     fun detectsMismatchBetweenAbiFolderAndElfMachine() {
         val report = NativeElfDynamicInspector.inspect(
             "lib/armeabi-v7a/libOVRPlugin.so",
@@ -241,10 +264,11 @@ class NativeElfDynamicInspectorTest {
         neededLibraries: List<String> = listOf("libvrapi.so", "libandroid.so"),
         soname: String = "libOVRPlugin.so",
         rpath: String = "\$ORIGIN",
-        runpath: String = "\$ORIGIN/ovr"
+        runpath: String = "\$ORIGIN/ovr",
+        definedSymbols: List<String> = emptyList()
     ): ByteArray {
         val strings = (
-            neededLibraries + undefinedSymbols + listOf(soname, rpath, runpath)
+            neededLibraries + undefinedSymbols + definedSymbols + listOf(soname, rpath, runpath)
         ).distinct()
         val stringTable = ByteArray(1) + strings.joinToString("\u0000", postfix = "\u0000")
             .toByteArray(Charsets.ISO_8859_1)
@@ -255,7 +279,7 @@ class NativeElfDynamicInspectorTest {
             offset += name.length + 1
         }
 
-        val symbolCount = undefinedSymbols.size + 1
+        val symbolCount = undefinedSymbols.size + definedSymbols.size + 1
         val headerSize = 64
         val programHeaderSize = 56
         val programHeaderCount = 2
@@ -337,6 +361,13 @@ class NativeElfDynamicInspectorTest {
             buffer.put(symbol + 4, 0x12.toByte())
             buffer.put(symbol + 5, 0.toByte())
             buffer.putShort(symbol + 6, 0)
+        }
+        definedSymbols.forEachIndexed { index, name ->
+            val symbol = symbolTableOffset + (undefinedSymbols.size + index + 1) * 24
+            buffer.putInt(symbol, nameOffsets.getValue(name))
+            buffer.put(symbol + 4, 0x12.toByte())
+            buffer.put(symbol + 5, 0.toByte())
+            buffer.putShort(symbol + 6, 1)
         }
 
         buffer.putInt(hashOffset, 1)
