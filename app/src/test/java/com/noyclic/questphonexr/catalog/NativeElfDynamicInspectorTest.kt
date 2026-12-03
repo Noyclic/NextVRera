@@ -3,7 +3,6 @@ package com.noyclic.questphonexr.catalog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,14 +28,14 @@ class NativeElfDynamicInspectorTest {
             report.importedLegacySymbols
         )
         assertEquals(listOf("xrCreateInstance"), report.importedOpenXrSymbols)
-        assertEquals(3, report.dynamicSymbolCount)
-        assertFalse(report.hasLegacyOvrEvidence.not())
+        assertEquals(4, report.dynamicSymbolCount)
+        assertTrue(report.hasLegacyOvrEvidence)
     }
 
     @Test
     fun truncatedElfStillReportsItsHeaderButDoesNotInventDependencies() {
         val fixture = arm64ElfFixture()
-        val truncated = fixture.copyOf(90)
+        val truncated = fixture.copyOf(180)
         val report = NativeElfDynamicInspector.inspect(
             "lib/arm64-v8a/libunity.so",
             truncated,
@@ -105,9 +104,9 @@ class NativeElfDynamicInspectorTest {
         val dynamicSize = dynamicEntries.size * 16
         val stringTableOffset = dynamicOffset + dynamicSize
         val symbolTableOffset = (stringTableOffset + stringTable.size + 7) and -8
-        val symbolTableSize = 3 * 24
+        val symbolTableSize = 4 * 24
         val hashOffset = (symbolTableOffset + symbolTableSize + 3) and -4
-        val hashSize = 6 * 4
+        val hashSize = 7 * 4
         val fileSize = hashOffset + hashSize
         val bytes = ByteArray(fileSize)
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -170,17 +169,15 @@ class NativeElfDynamicInspectorTest {
         }
         putSymbol(1, "vrapi_Initialize")
         putSymbol(2, "ovrp_Initialize2")
-        // The small table exposes a 3rd undefined symbol with an OpenXR entrypoint name.
-        val xrName = "xrCreateInstance"
-        val xrNameOffset = nameOffsets.getValue(xrName)
-        buffer.putInt(symbolTableOffset + 2 * 24, xrNameOffset)
+        putSymbol(3, "xrCreateInstance")
 
         buffer.putInt(hashOffset, 1)
-        buffer.putInt(hashOffset + 4, 3)
+        buffer.putInt(hashOffset + 4, 4)
         buffer.putInt(hashOffset + 8, 1)
         buffer.putInt(hashOffset + 12, 0)
         buffer.putInt(hashOffset + 16, 0)
         buffer.putInt(hashOffset + 20, 0)
+        buffer.putInt(hashOffset + 24, 0)
         return bytes
     }
 }
