@@ -74,6 +74,20 @@ class AppNavigationSmokeTest {
             "XR Shell did not expose the APK manager shortcut",
             device.wait(Until.hasObject(By.text("Импорт / управление APK")), 5_000)
         )
+        device.findObject(By.text("Импорт / управление APK")).click()
+        assertTrue(
+            "APK manager did not open from the Shell",
+            device.wait(Until.hasObject(By.text("Импорт APK")), 10_000)
+        )
+        assertTrue(
+            "APK manager did not retain the Shell return route",
+            device.wait(Until.hasObject(By.text("← XR Shell")), 5_000)
+        )
+        device.pressBack()
+        assertTrue(
+            "Leaving APK manager did not return to XR Shell",
+            device.wait(Until.hasObject(By.textContains("XR SHELL")), 5_000)
+        )
         device.findObject(By.text("Открыть библиотеку")).click()
 
         assertTrue(

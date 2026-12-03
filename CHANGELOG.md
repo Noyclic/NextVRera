@@ -8,6 +8,7 @@
 - Cache only the last observed game package so the shell can offer a return/relaunch shortcut when that installed app exposes a launcher Activity; never force-stop or silently relaunch another app.
 - Keep third-party games in their own Android process/task. The Shell remains the previous NextVRera task and is restored when Android returns to it; this change does not claim an in-game overlay or foreign-Activity embedding.
 - Keep Game Library's back action pointed at the XR Shell and add a stable accessibility description for its Quest APK import action.
+- When the APK manager is opened directly from the Shell, retain that origin as an explicit navigation flag; after the post-launch diagnostic is dismissed, finish the manager and reveal the Shell. Opening it from Game Library keeps the existing return-to-library behavior.
 - Update emulator navigation smoke coverage to exercise Shell → Game Library → Shell → Mode Selector → Shell and locate the APK import action through its accessibility contract.
 - Do not auto-grant permissions, start the camera, change runtime selection, or alter MediaPipe, FP16, or INT8 tracking paths.
 

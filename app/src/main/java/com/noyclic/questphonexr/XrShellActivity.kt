@@ -147,7 +147,10 @@ class XrShellActivity : ComponentActivity() {
             startActivity(Intent(this, GameLibraryActivity::class.java))
         }, matchWidth())
         launchPanel.addView(actionButton("Импорт / управление APK") {
-            startActivity(Intent(this, ApkImportActivity::class.java))
+            startActivity(
+                Intent(this, ApkImportActivity::class.java)
+                    .putExtra(ApkImportActivity.EXTRA_RETURN_TO_SHELL, true)
+            )
         }, matchWidth().apply { topMargin = dp(5) })
         launchPanel.addView(actionButton("Открыть VR-песочницу") {
             startActivity(Intent(this, SandboxActivity::class.java))

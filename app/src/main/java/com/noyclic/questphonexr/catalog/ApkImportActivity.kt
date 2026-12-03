@@ -61,6 +61,9 @@ class ApkImportActivity : ComponentActivity() {
     private var pendingRuntimeTraceGranted: Boolean = false
     private var runtimeTelemetryCheckGeneration: Long = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val returnToShellAfterLaunchReport: Boolean by lazy {
+        intent.getBooleanExtra(EXTRA_RETURN_TO_SHELL, false)
+    }
     private var endXrPrepDialog: AlertDialog? = null
     private val endXrPrepRows = mutableMapOf<String, TextView>()
     private var endXrPrepActionButton: Button? = null
@@ -221,7 +224,8 @@ class ApkImportActivity : ComponentActivity() {
             setPadding(dp(18), dp(14), dp(18), dp(12))
             setBackgroundResource(com.noyclic.questphonexr.R.drawable.bg_nextvrera_atmosphere)
         }
-        root.addView(button("← Библиотека").apply { setOnClickListener { finish() } },
+        val backDestination = if (returnToShellAfterLaunchReport) "← XR Shell" else "← Библиотека"
+        root.addView(button(backDestination).apply { setOnClickListener { finish() } },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(text("NextVRera  /  ФАЙЛЫ ИГР", 12f, 0xFF9CA9BC.toInt(), Typeface.BOLD))
         root.addView(text("Импорт APK", 28f, Color.WHITE, Typeface.BOLD))
@@ -1632,6 +1636,13 @@ class ApkImportActivity : ComponentActivity() {
                 Toast.makeText(this, "Лог скопирован. Вставь его сюда.", Toast.LENGTH_LONG).show()
             }
         }
+        dialog.setOnDismissListener {
+            // When APK management was opened from the Shell, the game returns to this
+            // Activity first. After the launch report is dismissed, reveal the Shell.
+            if (returnToShellAfterLaunchReport && !isFinishing && !isDestroyed) {
+                finish()
+            }
+        }
         dialog.show()
     }
 
@@ -1865,4 +1876,9 @@ class ApkImportActivity : ComponentActivity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    companion object {
+        const val EXTRA_RETURN_TO_SHELL =
+            "com.noyclic.questphonexr.extra.RETURN_TO_SHELL"
+    }
 }

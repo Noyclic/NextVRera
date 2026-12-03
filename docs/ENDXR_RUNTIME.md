@@ -121,5 +121,7 @@ A managed Quest APK continues to execute in its own Android process and task. Th
 
 The shell's return/relaunch action is user-triggered. It never force-stops the game, grants runtime permissions, enables the camera, changes camera selection, or changes the active OpenXR provider. The imported APK manager remains responsible for APK installation/version checks and the existing explicit EndXR launch preflight. Existing MediaPipe, FP16 and INT8 tracking paths are unchanged.
 
+When the APK manager is opened from the Shell, it receives an explicit return-to-shell navigation flag and labels its back action accordingly. After a game returns and the user dismisses the launch diagnostic, the manager finishes so Android reveals the Shell beneath it. When APK management is opened from Game Library, no such flag is set; the manager keeps its library parent and does not unexpectedly redirect home.
+
 The emulator navigation smoke test now treats the stable accessibility description nextvrera:quest-apk-import as the contract for the APK import action, rather than coupling the test to a Russian display label that may be revised.
 
