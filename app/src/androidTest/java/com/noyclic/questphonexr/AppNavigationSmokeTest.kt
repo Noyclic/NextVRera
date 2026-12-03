@@ -145,7 +145,18 @@ class AppNavigationSmokeTest {
             "XR Shell home title was not restored after leaving the library",
             device.wait(Until.hasObject(By.textContains("XR SHELL")), 5_000)
         )
-        device.findObject(By.text("Выбор режима")).click()
+        val modeSelectorAction = UiScrollable(UiSelector().scrollable(true))
+            .scrollIntoView(UiSelector().text("Выбор режима"))
+        assertTrue(
+            "The secondary mode selector action is missing from the XR Shell scroll view",
+            modeSelectorAction
+        )
+        val modeSelectorButton = device.findObject(By.text("Выбор режима"))
+        assertTrue(
+            "The secondary mode selector action is not visible after scrolling",
+            modeSelectorButton != null && !modeSelectorButton.visibleBounds.isEmpty
+        )
+        modeSelectorButton!!.click()
         assertTrue(
             "The secondary mode selector could not be opened from XR Shell",
             device.wait(Until.hasObject(By.text("Выбери режим")), 5_000)
