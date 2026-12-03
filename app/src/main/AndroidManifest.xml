@@ -127,7 +127,7 @@
             android:exported="false"
             android:screenOrientation="landscape" />
         <activity
-            android:name=".ModeSelectionActivity"
+            android:name=".XrShellActivity"
             android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|uiMode|density"
             android:exported="true"
             android:screenOrientation="landscape">
@@ -136,5 +136,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".ModeSelectionActivity"
+            android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|uiMode|density"
+            android:exported="false"
+            android:screenOrientation="landscape" />
     </application>
 </manifest>

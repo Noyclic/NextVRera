@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-03
+
+### NextVRera XR Shell home and game return flow
+- Add a dedicated XR Shell as the app's launcher Activity instead of opening the mode selector first; keep Sandbox, library, APK manager and diagnostics reachable as explicit shell actions.
+- Surface the live EndXR session phase, caller package, runtime PID, composition-frame count and event age on the shell home screen, with a manual refresh action.
+- Cache only the last observed game package so the shell can offer a return/relaunch shortcut when that installed app exposes a launcher Activity; never force-stop or silently relaunch another app.
+- Keep third-party games in their own Android process/task. The Shell remains the previous NextVRera task and is restored when Android returns to it; this change does not claim an in-game overlay or foreign-Activity embedding.
+- Keep Game Library's back action pointed at the XR Shell and add a stable accessibility description for its Quest APK import action.
+- Update emulator navigation smoke coverage to exercise Shell → Game Library → Shell → Mode Selector → Shell and locate the APK import action through its accessibility contract.
+- Do not auto-grant permissions, start the camera, change runtime selection, or alter MediaPipe, FP16, or INT8 tracking paths.
+
 ## 2026-12-02
 
 ### Legacy Oculus Unity XR detection for Quest APK compatibility

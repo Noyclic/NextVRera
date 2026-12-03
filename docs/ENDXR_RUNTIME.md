@@ -111,3 +111,15 @@ This classification is diagnostic only. It does not implement VrApi/OVRPlugin co
 ### Companion legacy Oculus runtime libraries
 
 The analyzer also treats ELF string-table references to libvrapi.so and libvrintegrationloader.so as legacy Oculus runtime dependencies. The latter is a companion integration library used alongside VrApi by some Unity/Oculus builds. This helps identify a legacy client even when these are system DT_NEEDED dependencies and are not packaged as APK files themselves. The signal remains static evidence only; it does not prove which native entry points are called at runtime.
+
+
+## XR Shell home and task return flow (2026-12-03)
+
+NextVRera now starts in a dedicated **XR Shell** Activity. It is the app-owned home/control surface for the Game Library, imported Quest APK manager, Sandbox, hand/controller diagnostics and the secondary mode selector. The home screen reads the existing EndXR session event provider and shows the latest authorized caller package, session phase, runtime PID, projection-composition count and event age. The shell can offer a relaunch shortcut for the most recently observed package only when Android exposes a launcher Activity for that installed package.
+
+A managed Quest APK continues to execute in its own Android process and task. The shell does not re-parent a third-party Activity, mirror a foreign window, capture the game's framebuffer or draw a system overlay above it. The launch flow relies on Android task navigation: NextVRera remains underneath the launched game's task and is available again when Android returns to the previous task. An in-game NextVRera overlay and true same-window composition remain separate future engineering work requiring an explicit graphics-capture/compositor or privileged platform path.
+
+The shell's return/relaunch action is user-triggered. It never force-stops the game, grants runtime permissions, enables the camera, changes camera selection, or changes the active OpenXR provider. The imported APK manager remains responsible for APK installation/version checks and the existing explicit EndXR launch preflight. Existing MediaPipe, FP16 and INT8 tracking paths are unchanged.
+
+The emulator navigation smoke test now treats the stable accessibility description nextvrera:quest-apk-import as the contract for the APK import action, rather than coupling the test to a Russian display label that may be revised.
+

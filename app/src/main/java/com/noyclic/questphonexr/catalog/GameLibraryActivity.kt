@@ -522,7 +522,7 @@ class GameLibraryActivity : ComponentActivity() {
             setBackgroundResource(R.drawable.bg_nextvrera_atmosphere)
         }
 
-        root.addView(button("← Выбор режима").apply {
+        root.addView(button("← XR Shell").apply {
             setOnClickListener { finish() }
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -637,6 +637,7 @@ class GameLibraryActivity : ComponentActivity() {
         ).apply { topMargin = dp(8) })
 
         val importApkButton = button("Quest APK · импорт и запуск через NextVRera").apply {
+            contentDescription = "nextvrera:quest-apk-import"
             setOnClickListener {
                 startActivity(Intent(this@GameLibraryActivity, ApkImportActivity::class.java))
             }

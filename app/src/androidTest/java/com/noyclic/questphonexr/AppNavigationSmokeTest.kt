@@ -62,24 +62,19 @@ class AppNavigationSmokeTest {
         }
 
         assertTrue(
-            "Mode selection Activity did not render its title",
-            device.wait(Until.hasObject(By.textContains("Выбери режим")), 20_000)
+            "XR Shell did not render its home title",
+            device.wait(Until.hasObject(By.textContains("XR SHELL")), 20_000)
         )
-        saveScreenshot(context, device, "mode-selection-initial.png")
+        saveScreenshot(context, device, "xr-shell-home.png")
         assertTrue(
-            "Mode selection screen did not expose its library action",
-            device.wait(Until.hasObject(By.textContains("Открыть библиотеку")), 20_000)
+            "XR Shell did not expose the Game Library action",
+            device.wait(Until.hasObject(By.text("Открыть библиотеку")), 10_000)
         )
         assertTrue(
-            "APK / Quest mode card is missing",
-            device.wait(Until.hasObject(By.textContains("APK / Quest")), 5_000)
+            "XR Shell did not expose the APK manager shortcut",
+            device.wait(Until.hasObject(By.text("Импорт / управление APK")), 5_000)
         )
-        saveScreenshot(context, device, "mode-selection.png")
-        assertTrue(
-            "Open library button did not appear",
-            device.wait(Until.hasObject(By.textContains("Открыть библиотеку")), 5_000)
-        )
-        device.findObject(By.textContains("Открыть библиотеку")).click()
+        device.findObject(By.text("Открыть библиотеку")).click()
 
         assertTrue(
             "Game library did not open; check the emulator logcat artifact",
@@ -120,17 +115,31 @@ class AppNavigationSmokeTest {
         device.pressBack()
 
         val importAction = UiScrollable(UiSelector().scrollable(true))
-            .scrollIntoView(UiSelector().text("Мои APK · импорт и анализ"))
+            .scrollIntoView(UiSelector().description("nextvrera:quest-apk-import"))
         assertTrue(
-            "APK import action is missing from the scrollable library",
+            "APK import action semantic target is missing from the scrollable library",
             importAction
         )
 
         device.pressBack()
         device.waitForIdle()
         assertTrue(
-            "Back navigation did not return to the mode-selection library action",
+            "Back navigation did not return to the XR Shell home action",
             device.wait(Until.hasObject(By.text("Открыть библиотеку")), 10_000)
+        )
+        assertTrue(
+            "XR Shell home title was not restored after leaving the library",
+            device.wait(Until.hasObject(By.textContains("XR SHELL")), 5_000)
+        )
+        device.findObject(By.text("Выбор режима")).click()
+        assertTrue(
+            "The secondary mode selector could not be opened from XR Shell",
+            device.wait(Until.hasObject(By.text("Выбери режим")), 5_000)
+        )
+        device.pressBack()
+        assertTrue(
+            "Returning from the mode selector did not restore XR Shell",
+            device.wait(Until.hasObject(By.textContains("XR SHELL")), 5_000)
         )
     }
 
