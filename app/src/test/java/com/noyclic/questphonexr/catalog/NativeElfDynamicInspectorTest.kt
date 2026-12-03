@@ -31,8 +31,8 @@ class NativeElfDynamicInspectorTest {
         assertEquals(listOf("xrCreateInstance"), report.importedOpenXrSymbols)
         assertEquals(4, report.dynamicSymbolCount)
         assertEquals("libOVRPlugin.so", report.soname)
-        assertEquals(listOf("$ORIGIN"), report.rpathEntries)
-        assertEquals(listOf("$ORIGIN/ovr"), report.runpathEntries)
+        assertEquals(listOf("\$ORIGIN"), report.rpathEntries)
+        assertEquals(listOf("\$ORIGIN/ovr"), report.runpathEntries)
         assertFalse(report.abiDirectoryMismatch)
         assertTrue(report.hasLegacyOvrEvidence)
     }
@@ -152,8 +152,8 @@ class NativeElfDynamicInspectorTest {
             "ovrp_Initialize2" to 0,
             "xrCreateInstance" to 0,
             "libOVRPlugin.so" to 0,
-            "$ORIGIN" to 0,
-            "$ORIGIN/ovr" to 0
+            "\$ORIGIN" to 0,
+            "\$ORIGIN/ovr" to 0
         )
         val stringTable = ByteArray(1) + buildString {
             neededNames.drop(1).forEach { append(it.first).append('\u0000') }
@@ -178,8 +178,8 @@ class NativeElfDynamicInspectorTest {
             11L to 24L,
             4L to 0L,
             14L to nameOffsets.getValue("libOVRPlugin.so").toLong(),
-            15L to nameOffsets.getValue("$ORIGIN").toLong(),
-            29L to nameOffsets.getValue("$ORIGIN/ovr").toLong(),
+            15L to nameOffsets.getValue("\$ORIGIN").toLong(),
+            29L to nameOffsets.getValue("\$ORIGIN/ovr").toLong(),
             0L to 0L
         )
         val dynamicSize = dynamicEntries.size * 16

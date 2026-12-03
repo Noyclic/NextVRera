@@ -3,6 +3,8 @@ package com.noyclic.questphonexr.catalog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+private val KNOWN_ANDROID_ABIS = setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+
 /**
  * Bounded, read-only view of one APK ELF object's dynamic-link contract.
  *
@@ -68,7 +70,6 @@ internal object NativeElfDynamicInspector {
     private const val DT_RPATH = 15L
     private const val DT_RUNPATH = 29L
     private const val DT_GNU_HASH = 0x6ffffef5L
-    private val KNOWN_ANDROID_ABIS = setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
     private const val MAX_PROGRAM_HEADERS = 4096
     private const val MAX_DYNAMIC_ENTRIES = 8192
     private const val MAX_DYNAMIC_SYMBOLS = 100_000
