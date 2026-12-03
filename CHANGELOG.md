@@ -2,6 +2,17 @@
 
 ## 2026-12-03
 
+### OpenSaberVR Quest / measured Oculus OVRPlugin 1.41.0 native profile
+- Inspect the checked-in OVRPlugin 1.41.0 AndroidUniversal AAR as a ZIP and statically parse its ARM64 and ARMv7 ELF libraries without loading or copying vendor binaries.
+- Record that the selected AAR bundles both libOVRPlugin.so and libvrapi.so in each ABI directory; the OVRPlugin ELF imports libvrapi.so plus EGL/GLES, Android NDK and Vulkan-related dependencies.
+- Record the 52 undefined vrapi_* imports required by this specific OVRPlugin build and the 75 defined vrapi_* exports found in its companion libvrapi.so.
+- Document the managed wrapper/package version discrepancy (1.41.0 wrapper vs 1.38.3 Unity package) and the AAR importer metadata selecting AndroidUniversal while disabling the standard Android AAR.
+- Add a synthetic ARM64 ELF regression fixture containing the complete 52-symbol VrApi import baseline and its actual DT_NEEDED dependency set.
+- Correct the generic namespace note: a host-app sidecar does not satisfy a foreign app dependency, but this selected OVRPlugin AAR packages its own libvrapi.so in the game dependency bundle.
+- Keep all vendor SDK source and binary payloads out of NextVRera; no OVR bridge, APK modification, signature bypass or physical game launch is claimed.
+
+## 2026-12-03
+
 ### EndGVR / ELF linker metadata and ABI consistency
 - Parse DT_SONAME, DT_RPATH and DT_RUNPATH alongside DT_NEEDED so static APK reports show the declared library identity and search hints without pretending the Android linker will honor a host-app path in a foreign process.
 - Compare each ELF machine/class ABI with its APK lib/<abi>/ archive directory; treat a known mismatch as a native-load blocker and expose it in the compatibility card.

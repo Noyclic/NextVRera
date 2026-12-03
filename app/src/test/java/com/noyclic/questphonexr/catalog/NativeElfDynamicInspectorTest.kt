@@ -38,6 +38,95 @@ class NativeElfDynamicInspectorTest {
     }
 
     @Test
+    fun parsesOpenSaberQuestOvrPlugin141Arm64ImportBaseline() {
+        val requiredVrApiImports = listOf(
+            "vrapi_BeginFrame",
+            "vrapi_CreateAndroidSurfaceSwapChain2",
+            "vrapi_CreateSystemVulkan",
+            "vrapi_CreateTextureSwapChain3",
+            "vrapi_DestroyTextureSwapChain",
+            "vrapi_EnterVrMode",
+            "vrapi_EnumerateInputDevices",
+            "vrapi_GetBoundaryGeometry",
+            "vrapi_GetBoundaryOrientedBoundingBox",
+            "vrapi_GetBoundaryTriggerState",
+            "vrapi_GetBoundaryVisible",
+            "vrapi_GetCurrentInputState",
+            "vrapi_GetDeviceExtensionsVulkan",
+            "vrapi_GetInputDeviceCapabilities",
+            "vrapi_GetInputTrackingState",
+            "vrapi_GetInstanceExtensionsVulkan",
+            "vrapi_GetPredictedDisplayTime",
+            "vrapi_GetPredictedTracking2",
+            "vrapi_GetPropertyInt",
+            "vrapi_GetSystemPropertyFloat",
+            "vrapi_GetSystemPropertyFloatArray",
+            "vrapi_GetSystemPropertyInt",
+            "vrapi_GetSystemStatusFloat",
+            "vrapi_GetSystemStatusInt",
+            "vrapi_GetTextureSwapChainAndroidSurface",
+            "vrapi_GetTextureSwapChainBufferFoveationVulkan",
+            "vrapi_GetTextureSwapChainBufferVulkan",
+            "vrapi_GetTextureSwapChainHandle",
+            "vrapi_GetTextureSwapChainLength",
+            "vrapi_GetTimeInSeconds",
+            "vrapi_Initialize",
+            "vrapi_LeaveVrMode",
+            "vrapi_LocateTrackingSpace",
+            "vrapi_RecenterPose",
+            "vrapi_RequestBoundaryVisible",
+            "vrapi_SetClockLevels",
+            "vrapi_SetDisplayRefreshRate",
+            "vrapi_SetExtraLatencyMode",
+            "vrapi_SetHapticVibrationBuffer",
+            "vrapi_SetHapticVibrationSimple",
+            "vrapi_SetPerfThread",
+            "vrapi_SetPropertyFloat",
+            "vrapi_SetPropertyInt",
+            "vrapi_SetRemoteEmulation",
+            "vrapi_SetTextureSwapChainHandle",
+            "vrapi_SetTrackingSpace",
+            "vrapi_ShowSystemUI",
+            "vrapi_Shutdown",
+            "vrapi_SubmitFrame",
+            "vrapi_SubmitFrame2",
+            "vrapi_TestPointIsInBoundary",
+            "vrapi_WaitFrame"
+        )
+        val requiredDependencies = listOf(
+            "libvrapi.so",
+            "libGLESv3.so",
+            "libEGL.so",
+            "liblog.so",
+            "libandroid.so",
+            "libmediandk.so",
+            "libm.so",
+            "libstdc++.so",
+            "libdl.so",
+            "libc.so"
+        )
+        val report = NativeElfDynamicInspector.inspect(
+            "lib/arm64-v8a/libOVRPlugin.so",
+            arm64ElfFixture(
+                undefinedSymbols = requiredVrApiImports,
+                neededLibraries = requiredDependencies,
+                soname = "libOVRPlugin.so",
+                rpath = "\$ORIGIN",
+                runpath = "\$ORIGIN"
+            )
+        )
+
+        assertTrue(report != null)
+        assertEquals("arm64-v8a", report!!.abi)
+        assertEquals(requiredDependencies.sorted(), report.neededLibraries)
+        assertEquals(requiredVrApiImports.sorted(), report.importedLegacySymbols)
+        assertEquals(53, report.dynamicSymbolCount)
+        assertEquals("libOVRPlugin.so", report.soname)
+        assertTrue(report.hasLegacyOvrEvidence)
+        assertTrue(report.importedOpenXrSymbols.isEmpty())
+    }
+
+    @Test
     fun truncatedElfStillReportsItsHeaderButDoesNotInventDependencies() {
         val fixture = arm64ElfFixture()
         val truncated = fixture.copyOf(180)
@@ -143,51 +232,52 @@ class NativeElfDynamicInspectorTest {
         return bytes
     }
 
-    private fun arm64ElfFixture(): ByteArray {
-        val neededNames = listOf(
-            "" to 0,
-            "libvrapi.so" to 0,
-            "libandroid.so" to 0,
-            "vrapi_Initialize" to 0,
-            "ovrp_Initialize2" to 0,
-            "xrCreateInstance" to 0,
-            "libOVRPlugin.so" to 0,
-            "\$ORIGIN" to 0,
-            "\$ORIGIN/ovr" to 0
-        )
-        val stringTable = ByteArray(1) + buildString {
-            neededNames.drop(1).forEach { append(it.first).append('\u0000') }
-        }.toByteArray(Charsets.ISO_8859_1)
+    private fun arm64ElfFixture(
+        undefinedSymbols: List<String> = listOf(
+            "vrapi_Initialize",
+            "ovrp_Initialize2",
+            "xrCreateInstance"
+        ),
+        neededLibraries: List<String> = listOf("libvrapi.so", "libandroid.so"),
+        soname: String = "libOVRPlugin.so",
+        rpath: String = "\$ORIGIN",
+        runpath: String = "\$ORIGIN/ovr"
+    ): ByteArray {
+        val strings = (
+            neededLibraries + undefinedSymbols + listOf(soname, rpath, runpath)
+        ).distinct()
+        val stringTable = ByteArray(1) + strings.joinToString("\u0000", postfix = "\u0000")
+            .toByteArray(Charsets.ISO_8859_1)
         val nameOffsets = mutableMapOf<String, Int>()
         var offset = 1
-        neededNames.drop(1).forEach { (name, _) ->
+        strings.forEach { name ->
             nameOffsets[name] = offset
             offset += name.length + 1
         }
 
+        val symbolCount = undefinedSymbols.size + 1
         val headerSize = 64
         val programHeaderSize = 56
         val programHeaderCount = 2
         val dynamicOffset = headerSize + programHeaderSize * programHeaderCount
-        val dynamicEntries = listOf(
-            1L to nameOffsets.getValue("libvrapi.so").toLong(),
-            1L to nameOffsets.getValue("libandroid.so").toLong(),
-            5L to 0L,
-            10L to stringTable.size.toLong(),
-            6L to 0L,
-            11L to 24L,
-            4L to 0L,
-            14L to nameOffsets.getValue("libOVRPlugin.so").toLong(),
-            15L to nameOffsets.getValue("\$ORIGIN").toLong(),
-            29L to nameOffsets.getValue("\$ORIGIN/ovr").toLong(),
-            0L to 0L
-        )
+        val dynamicEntries = buildList {
+            neededLibraries.forEach { add(1L to nameOffsets.getValue(it).toLong()) }
+            add(5L to 0L)
+            add(10L to stringTable.size.toLong())
+            add(6L to 0L)
+            add(11L to 24L)
+            add(4L to 0L)
+            add(14L to nameOffsets.getValue(soname).toLong())
+            add(15L to nameOffsets.getValue(rpath).toLong())
+            add(29L to nameOffsets.getValue(runpath).toLong())
+            add(0L to 0L)
+        }
         val dynamicSize = dynamicEntries.size * 16
         val stringTableOffset = dynamicOffset + dynamicSize
         val symbolTableOffset = (stringTableOffset + stringTable.size + 7) and -8
-        val symbolTableSize = 4 * 24
+        val symbolTableSize = symbolCount * 24
         val hashOffset = (symbolTableOffset + symbolTableSize + 3) and -4
-        val hashSize = 7 * 4
+        val hashSize = (symbolCount + 3) * 4
         val fileSize = hashOffset + hashSize
         val bytes = ByteArray(fileSize)
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -226,11 +316,11 @@ class NativeElfDynamicInspectorTest {
         buffer.putLong(160, dynamicSize.toLong())
         buffer.putLong(168, 8L)
 
-        val dynamicWithAddresses = dynamicEntries.mapIndexed { index, entry ->
-            when (index) {
-                2 -> entry.first to (0x1000L + stringTableOffset)
-                4 -> entry.first to (0x1000L + symbolTableOffset)
-                6 -> entry.first to (0x1000L + hashOffset)
+        val dynamicWithAddresses = dynamicEntries.map { entry ->
+            when (entry.first) {
+                5L -> entry.first to (0x1000L + stringTableOffset)
+                6L -> entry.first to (0x1000L + symbolTableOffset)
+                4L -> entry.first to (0x1000L + hashOffset)
                 else -> entry
             }
         }
@@ -241,24 +331,20 @@ class NativeElfDynamicInspectorTest {
 
         stringTable.copyInto(bytes, stringTableOffset)
 
-        fun putSymbol(index: Int, name: String) {
-            val symbol = symbolTableOffset + index * 24
+        undefinedSymbols.forEachIndexed { index, name ->
+            val symbol = symbolTableOffset + (index + 1) * 24
             buffer.putInt(symbol, nameOffsets.getValue(name))
             buffer.put(symbol + 4, 0x12.toByte())
             buffer.put(symbol + 5, 0.toByte())
             buffer.putShort(symbol + 6, 0)
         }
-        putSymbol(1, "vrapi_Initialize")
-        putSymbol(2, "ovrp_Initialize2")
-        putSymbol(3, "xrCreateInstance")
 
         buffer.putInt(hashOffset, 1)
-        buffer.putInt(hashOffset + 4, 4)
-        buffer.putInt(hashOffset + 8, 1)
-        buffer.putInt(hashOffset + 12, 0)
-        buffer.putInt(hashOffset + 16, 0)
-        buffer.putInt(hashOffset + 20, 0)
-        buffer.putInt(hashOffset + 24, 0)
+        buffer.putInt(hashOffset + 4, symbolCount)
+        buffer.putInt(hashOffset + 8, 0)
+        repeat(symbolCount) { index ->
+            buffer.putInt(hashOffset + 12 + index * 4, 0)
+        }
         return bytes
     }
 }

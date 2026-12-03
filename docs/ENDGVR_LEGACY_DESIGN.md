@@ -139,7 +139,11 @@ For every known Android ABI, the parser compares the ELF machine/class with the 
 
 ### Android process boundary
 
-Android's native loader creates app-specific linker namespaces. A shared library installed only in the NextVRera package is not automatically visible as a `DT_NEEDED` dependency to a different APK process. The analyzer now calls out direct `DT_NEEDED libvrapi.so` evidence so the future design cannot assume a companion library in the host app satisfies the game dependency. See the [AOSP linker namespace documentation](https://source.android.com/docs/core/architecture/vndk/linker-namespace).
+Android's native loader creates app-specific linker namespaces. A shared library installed only in the NextVRera package is not automatically visible as a `DT_NEEDED` dependency to a different APK process. The analyzer now calls out direct `DT_NEEDED libvrapi.so` evidence so the future design cannot assume a companion library in the host app satisfies the game dependency. This rule must be applied to the package that owns the dependency: the OpenSaberVR OVRPlugin AAR inspected below bundles its own `libvrapi.so` in the same AAR. See the [AOSP linker namespace documentation](https://source.android.com/docs/core/architecture/vndk/linker-namespace).
 
 The current non-goals remain in force: no APK repackaging, signature bypass, silent library injection, or copying of proprietary runtime binaries. A future bridge milestone must first resolve the target package's library-loading boundary and the legal/API constraints, then implement only a measured ABI surface. The existing `VrModeCoordinator` remains a pure lifecycle state machine; CI now compiles and executes its host tests explicitly.
+
+## OpenSaberVR Quest — measured OVRPlugin 1.41.0 package profile
+
+See [OPENSABERVR_OVR_COMPATIBILITY_PROFILE.md](OPENSABERVR_OVR_COMPATIBILITY_PROFILE.md) for the exact upstream AAR contents, ARM64/ARMv7 ELF metadata, the 52 undefined `vrapi_*` imports, the bundled `libvrapi.so` exports, VRTK-facing input/haptics requirements and the remaining limits of source-package evidence. This narrows the target profile but does not implement the bridge or verify the APK's actual runtime path.
 
