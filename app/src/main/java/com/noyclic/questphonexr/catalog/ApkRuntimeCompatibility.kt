@@ -214,7 +214,10 @@ object ApkRuntimeCompatibility {
             activityNames = info.activityNames,
             serviceNames = info.serviceNames,
             providerNames = info.providerNames,
-            nativeStringReferences = nativeStringReferences
+            nativeStringReferences = nativeStringReferences +
+                nativeElfReports.flatMap { report ->
+                    report.neededLibraries + report.importedLegacySymbols + report.importedOpenXrSymbols
+                }
         )
         val engine = when {
             nativeLibraries.any { it.endsWith("/libunity.so") } ||
@@ -319,9 +322,11 @@ object ApkRuntimeCompatibility {
         val advertisedOpenXrExtensions = EndXrRuntimeReadiness.openXrExtensions
             .map { it.name }
             .toSet()
-        val openXrEntryPointReferences = OPENXR_ENTRY_POINT_MARKERS.filter { marker ->
-            nativeStringReferences.any { it.equals(marker, ignoreCase = true) }
-        }
+        val openXrEntryPointReferences = (
+            OPENXR_ENTRY_POINT_MARKERS.filter { marker ->
+                nativeStringReferences.any { it.equals(marker, ignoreCase = true) }
+            } + nativeElfReports.flatMap { it.importedOpenXrSymbols }
+        ).distinct().sorted()
         val graphicsApiMarkers = (
             GRAPHICS_API_MARKERS.filter { marker ->
                 nativeStringReferences.any { it.equals(marker, ignoreCase = true) }
@@ -403,10 +408,16 @@ object ApkRuntimeCompatibility {
                 ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE ->
                     add("Обнаружены явные маркеры Samsung Gear VR. EndGVR пока выполняет только статическую классификацию: legacy runtime, сервисы и игровой запуск ещё не реализованы и не подтверждены.")
                 ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE -> {
-                    val evidence = endGvrAssessment.legacyOculusMarkers.joinToString().ifBlank { "Oculus Mobile/Unity XR markers" }
-                    val unityPlugin = endGvrAssessment.legacyOculusMarkers.any { it.contains("Unity XR plugin") }
+                    val evidence = endGvrAssessment.legacyOculusMarkers.joinToString()
+                        .ifBlank { "Oculus Mobile/Unity XR markers" }
+                    val unityPlugin = endGvrAssessment.legacyOculusMarkers.any {
+                        it.contains("Unity XR plugin")
+                    }
                     if (unityPlugin) {
                         add("Обнаружен legacy Oculus Unity XR / OVRPlugin: $evidence. Это не Khronos OpenXR-клиент; текущий EndXR OpenXR Runtime не может напрямую обслужить такие вызовы. Нужен отдельный OVRPlugin/VrApi bridge либо пересборка игры под OpenXR.")
+                    } else {
+                        add("Обнаружен legacy Oculus Mobile SDK: $evidence. Это не доказывает, что приложение предназначено именно для Gear VR; нужно проверить манифест, сервисы и реальные native-вызовы.")
+                    }
 
                     val matchingElf = nativeElfReports.filter { it.hasLegacyOvrEvidence }
                     if (matchingElf.isNotEmpty()) {
@@ -430,9 +441,6 @@ object ApkRuntimeCompatibility {
                         }
                     } else if (nativeElfReports.isEmpty()) {
                         add("ELF dynamic-link contract пока не прочитан: доступны только имена библиотек/строковые маркеры. Точный DT_NEEDED и список импортируемых vrapi_/ovrp_ функций остаются неизвестными.")
-                    }
-                    } else {
-                        add("Обнаружен legacy Oculus Mobile SDK: $evidence. Это не доказывает, что приложение предназначено именно для Gear VR; нужно проверить манифест, сервисы и реальные native-вызовы.")
                     }
                 }
                 ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE -> {
