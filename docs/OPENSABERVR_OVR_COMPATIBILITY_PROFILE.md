@@ -105,7 +105,7 @@ vrapi_TestPointIsInBoundary
 vrapi_WaitFrame
 ```
 
-The companion `libvrapi.so` in the same AAR exposes 75 defined `vrapi_*` dynamic symbols. The two libraries are deliberately shipped together under the same ABI directory. In this packaging generation, the OVRPlugin dependency is therefore not an assumption about a Meta system library: the selected Unity AAR contains a matching `libvrapi.so` beside `libOVRPlugin.so`.
+The companion `libvrapi.so` in the same AAR exposes 75 defined `vrapi_*` dynamic symbols. The two libraries are deliberately shipped together under the same ABI directory. NextVRera's ELF inspector now records externally visible global/weak `vrapi_*` exports as well as undefined imports, and the APK analyzer compares the consumer's imports with the same-ABI companion export set when both objects are present. In this packaging generation, the OVRPlugin dependency is therefore not an assumption about a Meta system library: the selected Unity AAR contains a matching `libvrapi.so` beside `libOVRPlugin.so`.
 
 That finding refines the generic Android linker-namespace rule. A `libvrapi.so` stored **only inside NextVRera's own APK** does not satisfy a dependency in another app process. The OpenSaberVR AAR solves its own package-local dependency by shipping both libraries in the game package. Any replacement compatibility library would have to be resolved inside the target app's own loading boundary (or use a separately justified platform-level mechanism); merely placing a same-named library in NextVRera is insufficient.
 
@@ -135,7 +135,7 @@ Both ARM64 and ARMv7 OVRPlugin/VrApi pairs are included in the selected universa
 3. The game-facing control profile is narrower than the complete SDK: head/eye pose, tracking origin, Touch controller discovery/state, analog controls, trigger events, and haptics are the first observable requirements.
 4. Frame lifecycle and stereo submission remain the hard graphics boundary: `vrapi_WaitFrame`, `vrapi_GetPredictedDisplayTime`, `vrapi_BeginFrame`, `vrapi_SubmitFrame` / `vrapi_SubmitFrame2`, plus swapchain creation/ownership must be mapped coherently.
 5. The AAR also includes Vulkan-related VrApi calls. Do not claim GLES-only compatibility until the actual player settings and APK runtime path confirm it.
-6. A replacement `libvrapi.so` cannot be placed only in NextVRera's APK and expected to resolve the separate game's `DT_NEEDED`. A package-local test would require an explicitly authorized test APK modification/re-signing workflow or a documented platform-level path. This PR does not perform APK repackaging or signature bypass.
+6. The APK analyzer now classifies this package-local dependency as statically resolved only when it finds the consumer's `DT_NEEDED libvrapi.so`, a companion `libvrapi.so` in the same ABI directory, and exports for every parsed undefined `vrapi_*` import. Missing companions, unreadable export tables and unresolved symbol names are kept as distinct states; none is silently promoted to runtime failure or success. A replacement `libvrapi.so` cannot be placed only in NextVRera's APK and expected to resolve the separate game's `DT_NEEDED`. A package-local test would require an explicitly authorized test APK modification/re-signing workflow or a documented platform-level path. This PR does not perform APK repackaging or signature bypass.
 7. No OVR/VrApi bridge is implemented by this profile. It is a measured source-package baseline and a basis for a narrow, independently implemented bridge plan.
 
 ## References

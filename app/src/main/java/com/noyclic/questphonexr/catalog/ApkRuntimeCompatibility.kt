@@ -37,6 +37,7 @@ enum class ApkLaunchRoute(val label: String) {
 data class ApkStaticAudit(
     val nativeLibraries: List<String> = emptyList(),
     val nativeElfReports: List<NativeElfDynamicReport> = emptyList(),
+    val nativeLegacyDependencyChecks: List<NativeLegacyDependencyCheck> = emptyList(),
     val sdkRuntimeMarkers: List<String> = emptyList(),
     val manifestReferences: List<String> = emptyList(),
     val metadataValues: List<String> = emptyList(),
@@ -216,7 +217,7 @@ object ApkRuntimeCompatibility {
             providerNames = info.providerNames,
             nativeStringReferences = nativeStringReferences +
                 nativeElfReports.flatMap { report ->
-                    report.neededLibraries + report.importedLegacySymbols + report.importedOpenXrSymbols
+                    report.neededLibraries + report.importedLegacySymbols + report.exportedLegacySymbols + report.importedOpenXrSymbols
                 }
         )
         val engine = when {
@@ -352,6 +353,7 @@ object ApkRuntimeCompatibility {
         val audit = ApkStaticAudit(
             nativeLibraries = packagedLibraries,
             nativeElfReports = nativeElfReports.toList(),
+            nativeLegacyDependencyChecks = NativeLegacyDependencyAuditor.inspect(nativeElfReports),
             sdkRuntimeMarkers = sdkRuntimeMarkers,
             manifestReferences = manifestReferences,
             metadataValues = info.vrMetadataValues.values.filter(::looksLikeXrReference).distinct().sorted(),
@@ -672,6 +674,58 @@ object ApkRuntimeCompatibility {
                                 },
                             impact = "ELF metadata confirms packaging and link-time imports only. It does not prove runtime calls or successful loading.",
                             nextStep = "Сверить этот ABI и список импортов с отдельно реализуемым backend. Native-библиотека из NextVRera не становится автоматически доступной в отдельном процессе APK из-за Android linker namespace isolation."
+                        )
+                    )
+                }
+            }
+            if (
+                route == ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE ||
+                route == ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE
+            ) {
+                audit.nativeLegacyDependencyChecks.forEach { check ->
+                    val severity = when (check.state) {
+                        NativeLegacyDependencyState.RESOLVED_IN_APK,
+                        NativeLegacyDependencyState.EXPORT_TABLE_UNVERIFIED ->
+                            ApkCompatibilityFindingSeverity.INFO
+                        NativeLegacyDependencyState.MISSING_BUNDLED_COMPANION,
+                        NativeLegacyDependencyState.UNRESOLVED_IMPORTS ->
+                            ApkCompatibilityFindingSeverity.WARNING
+                    }
+                    val unresolvedPreview = check.unresolvedSymbols.take(16).joinToString()
+                    add(
+                        ApkCompatibilityFinding(
+                            id = "legacy-vrapi-link-resolution-" + check.abi,
+                            severity = severity,
+                            title = "VrApi DT_NEEDED / экспорт символов · " + check.abi,
+                            evidence = buildString {
+                                append(check.consumerPath).append(" → ").append(check.dependencyName)
+                                append(" · provider=").append(check.providerPath ?: "not bundled in same ABI")
+                                append(" · imports=").append(check.importedSymbols.size)
+                                append(" · exports=").append(check.exportedSymbols.size)
+                                if (unresolvedPreview.isNotBlank()) {
+                                    append(" · unresolved=").append(unresolvedPreview)
+                                }
+                            },
+                            impact = when (check.state) {
+                                NativeLegacyDependencyState.RESOLVED_IN_APK ->
+                                    "Все найденные undefined vrapi_* imports имеют соответствующие global/weak exports в companion libvrapi.so того же ABI. Это подтверждает только статический link contract."
+                                NativeLegacyDependencyState.MISSING_BUNDLED_COMPANION ->
+                                    "В APK не найден companion libvrapi.so для этого ABI. Системный/vendor linker namespace ещё может предоставить зависимость; обычный Android/целевое устройство нужно проверять отдельно."
+                                NativeLegacyDependencyState.EXPORT_TABLE_UNVERIFIED ->
+                                    "Companion libvrapi.so найден, но его .dynsym exports не удалось надёжно прочитать. Нельзя объявить импорт разрешённым."
+                                NativeLegacyDependencyState.UNRESOLVED_IMPORTS ->
+                                    "Часть undefined vrapi_* imports не найдена среди экспортов bundled companion. Это потенциальная ошибка динамической загрузки, но нужно учитывать остальные зависимости и symbol scope."
+                            },
+                            nextStep = when (check.state) {
+                                NativeLegacyDependencyState.RESOLVED_IN_APK ->
+                                    "Сохранить package-local dependency pair как предварительно согласованный; затем проверять runtime загрузку, ABI и реальные функции."
+                                NativeLegacyDependencyState.MISSING_BUNDLED_COMPANION ->
+                                    "Проверить, предоставляет ли целевой Android системную libvrapi.so в namespace процесса; для OpenSaberVR Quest ожидается vendor/Meta компонент или bundled companion."
+                                NativeLegacyDependencyState.EXPORT_TABLE_UNVERIFIED ->
+                                    "Получить полный, неусечённый ELF dynamic symbol table для companion library."
+                                NativeLegacyDependencyState.UNRESOLVED_IMPORTS ->
+                                    "Проверить ABI, версию OVRPlugin/VrApi и недостающие символы; не подменять функции фиктивными успешными результатами."
+                            }
                         )
                     )
                 }

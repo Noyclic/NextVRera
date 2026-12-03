@@ -493,6 +493,18 @@ class ApkImportActivity : ComponentActivity() {
                 }
                 addAuditLine(card, "ELF · " + report.archivePath.substringAfterLast('/'), summary)
             }
+            audit.nativeLegacyDependencyChecks.forEach { check ->
+                val summary = buildString {
+                    append(check.state.label)
+                    append(" · imports=").append(check.importedSymbols.size)
+                    append(" · exports=").append(check.exportedSymbols.size)
+                    check.providerPath?.let { append(" · ").append(it) }
+                    if (check.unresolvedSymbols.isNotEmpty()) {
+                        append(" · unresolved=").append(check.unresolvedSymbols.take(8).joinToString())
+                    }
+                }
+                addAuditLine(card, "VrApi link · " + check.abi, summary)
+            }
             if (audit.sdkRuntimeMarkers.isNotEmpty()) {
                 addAuditLine(card, "SDK / Runtime следы", audit.sdkRuntimeMarkers)
             }

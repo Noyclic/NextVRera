@@ -2,6 +2,12 @@
 
 ## 2026-12-03
 
+### EndGVR / package-local VrApi dependency resolution
+- Extend the bounded ELF dynamic-symbol parser to distinguish undefined legacy imports from externally visible global/weak legacy exports.
+- Add a same-APK, same-ABI resolver for DT_NEEDED libvrapi.so dependencies; compare each OVRPlugin vrapi_* import with exports in the bundled companion.
+- Report RESOLVED_IN_APK, MISSING_BUNDLED_COMPANION, EXPORT_TABLE_UNVERIFIED and UNRESOLVED_IMPORTS separately; do not convert static evidence into a runtime success/failure claim.
+- Surface the linker result in the imported APK card and add tests for ABI isolation, resolved exports, unresolved imports and unreadable export tables.
+
 ### OpenSaberVR Quest / measured Oculus OVRPlugin 1.41.0 native profile
 - Inspect the checked-in OVRPlugin 1.41.0 AndroidUniversal AAR as a ZIP and statically parse its ARM64 and ARMv7 ELF libraries without loading or copying vendor binaries.
 - Record that the selected AAR bundles both libOVRPlugin.so and libvrapi.so in each ABI directory; the OVRPlugin ELF imports libvrapi.so plus EGL/GLES, Android NDK and Vulkan-related dependencies.
