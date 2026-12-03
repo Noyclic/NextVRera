@@ -35,6 +35,7 @@ class XrShellActivity : ComponentActivity() {
     private lateinit var sessionTitle: TextView
     private lateinit var sessionDetails: TextView
     private lateinit var resumeLastGameButton: Button
+    private lateinit var shellScrollView: ScrollView
 
     private val shellPreferences by lazy {
         getSharedPreferences("nextvrera_xr_shell", MODE_PRIVATE)
@@ -50,6 +51,11 @@ class XrShellActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshSessionStatus()
+        if (::shellScrollView.isInitialized) {
+            // Always reveal the Shell home when returning from another app-owned
+            // screen or from a third-party game task.
+            shellScrollView.post { shellScrollView.scrollTo(0, 0) }
+        }
     }
 
 
@@ -173,12 +179,13 @@ class XrShellActivity : ComponentActivity() {
             0xFF9CA9BC.toInt()
         ).apply { setPadding(0, dp(10), 0, 0) })
 
-        setContentView(ScrollView(this).apply {
+        shellScrollView = ScrollView(this).apply {
             isFillViewport = true
             clipToPadding = false
             isVerticalScrollBarEnabled = true
             addView(content)
-        })
+        }
+        setContentView(shellScrollView)
     }
 
     private fun refreshSessionStatus() {
