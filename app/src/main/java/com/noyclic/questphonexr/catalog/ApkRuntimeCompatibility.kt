@@ -36,6 +36,7 @@ enum class ApkLaunchRoute(val label: String) {
 
 data class ApkStaticAudit(
     val nativeLibraries: List<String> = emptyList(),
+    val nativeElfReports: List<NativeElfDynamicReport> = emptyList(),
     val sdkRuntimeMarkers: List<String> = emptyList(),
     val manifestReferences: List<String> = emptyList(),
     val metadataValues: List<String> = emptyList(),
@@ -86,7 +87,8 @@ data class ApkRuntimeAssessment(
 object ApkRuntimeCompatibility {
     private data class ArchiveInspection(
         val entries: List<String>,
-        val nativeStringReferences: List<String>
+        val nativeStringReferences: List<String>,
+        val nativeElfReports: List<NativeElfDynamicReport>
     )
 
     // APK native-library scans are expensive. Keep a small process-wide LRU so
@@ -170,7 +172,8 @@ object ApkRuntimeCompatibility {
         deviceApiLevel = deviceApiLevel,
         supportedAbis = supportedAbis,
         missingRequiredFeatures = missingRequiredFeatures,
-        nativeStringReferences = archiveInspection.nativeStringReferences
+        nativeStringReferences = archiveInspection.nativeStringReferences,
+        nativeElfReports = archiveInspection.nativeElfReports
     )
 
     private fun archiveCacheKey(archive: File): String? {
@@ -196,7 +199,8 @@ object ApkRuntimeCompatibility {
         deviceApiLevel: Int,
         supportedAbis: Collection<String>,
         missingRequiredFeatures: Set<String>,
-        nativeStringReferences: Collection<String> = emptyList()
+        nativeStringReferences: Collection<String> = emptyList(),
+        nativeElfReports: Collection<NativeElfDynamicReport> = emptyList()
     ): ApkRuntimeAssessment {
         val lowerEntries = archiveEntries.map { it.lowercase() }
         val nativeLibraries = lowerEntries.filter { it.startsWith("lib/") && it.endsWith(".so") }
@@ -236,7 +240,10 @@ object ApkRuntimeCompatibility {
             vendorManifestReferences +
                 nativeLibraries.map { it.substringAfterLast('/') }
                     .filter(::looksLikeQuestRuntimeReference) +
-                nativeStringReferences.filter(::looksLikeQuestRuntimeReference)
+                nativeStringReferences.filter(::looksLikeQuestRuntimeReference) +
+                nativeElfReports.flatMap { report ->
+                    report.neededLibraries + report.importedLegacySymbols + report.importedOpenXrSymbols
+                }
             ).distinct().sorted().take(MAX_VENDOR_RUNTIME_REFERENCES)
         val questSignals = buildList {
             if (
@@ -332,10 +339,14 @@ object ApkRuntimeCompatibility {
             packagedLibraries.filter(::looksLikeSdkRuntimeLibrary) +
                 manifestReferences.filter(::looksLikeSdkRuntimeReference) +
                 componentReferences.filter(::looksLikeSdkRuntimeReference) +
-                nativeStringReferences.filter(::looksLikeSdkRuntimeReference)
+                nativeStringReferences.filter(::looksLikeSdkRuntimeReference) +
+                nativeElfReports.flatMap { report ->
+                    report.neededLibraries + report.importedLegacySymbols + report.importedOpenXrSymbols
+                }
             ).distinct().sorted()
         val audit = ApkStaticAudit(
             nativeLibraries = packagedLibraries,
+            nativeElfReports = nativeElfReports.toList(),
             sdkRuntimeMarkers = sdkRuntimeMarkers,
             manifestReferences = manifestReferences,
             metadataValues = info.vrMetadataValues.values.filter(::looksLikeXrReference).distinct().sorted(),
@@ -396,6 +407,30 @@ object ApkRuntimeCompatibility {
                     val unityPlugin = endGvrAssessment.legacyOculusMarkers.any { it.contains("Unity XR plugin") }
                     if (unityPlugin) {
                         add("Обнаружен legacy Oculus Unity XR / OVRPlugin: $evidence. Это не Khronos OpenXR-клиент; текущий EndXR OpenXR Runtime не может напрямую обслужить такие вызовы. Нужен отдельный OVRPlugin/VrApi bridge либо пересборка игры под OpenXR.")
+
+                    val matchingElf = nativeElfReports.filter { it.hasLegacyOvrEvidence }
+                    if (matchingElf.isNotEmpty()) {
+                        val dynamicEvidence = matchingElf.joinToString("; ") { report ->
+                            val deps = report.neededLibraries.filter {
+                                it.contains("vrapi", true) ||
+                                    it.contains("vrintegrationloader", true) ||
+                                    it.contains("ovr", true)
+                            }
+                            val imports = report.importedLegacySymbols
+                            report.archivePath + " [" + report.abi + "]" +
+                                (if (deps.isEmpty()) "" else " DT_NEEDED=" + deps.joinToString()) +
+                                (if (imports.isEmpty()) "" else " imports=" + imports.take(24).joinToString())
+                        }
+                        add("ELF dynamic-link evidence: $dynamicEvidence. DT_NEEDED и undefined imports показывают статический линковочный контракт, но не доказывают, что игра дошла до соответствующего вызова.")
+                        if (matchingElf.any { report ->
+                                report.neededLibraries.any { it.equals("libvrapi.so", true) }
+                            }
+                        ) {
+                            add("Найден прямой DT_NEEDED на libvrapi.so. Библиотека должна разрешаться в linker namespace самого процесса игры; библиотека, находящаяся только в APK NextVRera, не подставляется автоматически в namespace отдельного Quest APK.")
+                        }
+                    } else if (nativeElfReports.isEmpty()) {
+                        add("ELF dynamic-link contract пока не прочитан: доступны только имена библиотек/строковые маркеры. Точный DT_NEEDED и список импортируемых vrapi_/ovrp_ функций остаются неизвестными.")
+                    }
                     } else {
                         add("Обнаружен legacy Oculus Mobile SDK: $evidence. Это не доказывает, что приложение предназначено именно для Gear VR; нужно проверить манифест, сервисы и реальные native-вызовы.")
                     }
@@ -586,6 +621,30 @@ object ApkRuntimeCompatibility {
                     )
                 )
             }
+            if (
+                route == ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE ||
+                route == ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE
+            ) {
+                val reports = audit.nativeElfReports
+                if (reports.isNotEmpty()) {
+                    val ovrReports = reports.filter { it.hasLegacyOvrEvidence }
+                    add(
+                        ApkCompatibilityFinding(
+                            id = "legacy-native-elf-contract",
+                            severity = if (ovrReports.isNotEmpty()) ApkCompatibilityFindingSeverity.WARNING else ApkCompatibilityFindingSeverity.INFO,
+                            title = "ELF native ABI / dynamic imports",
+                            evidence = (if (ovrReports.isEmpty()) reports else ovrReports)
+                                .joinToString("; ") { report ->
+                                    report.archivePath + " · " + report.abi +
+                                        " · DT_NEEDED " + report.neededLibraries.joinToString().ifBlank { "нет" } +
+                                        " · OVR imports " + report.importedLegacySymbols.take(12).joinToString().ifBlank { "не найдены" }
+                                },
+                            impact = "ELF metadata confirms packaging and link-time imports only. It does not prove runtime calls or successful loading.",
+                            nextStep = "Сверить этот ABI и список импортов с отдельно реализуемым backend. Native-библиотека из NextVRera не становится автоматически доступной в отдельном процессе APK из-за Android linker namespace isolation."
+                        )
+                    )
+                }
+            }
             if (route == ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE ||
                 route == ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE
             ) {
@@ -620,11 +679,12 @@ object ApkRuntimeCompatibility {
     }
 
     private fun inspectArchive(archive: File): ArchiveInspection {
-        if (!archive.isFile) return ArchiveInspection(emptyList(), emptyList())
+        if (!archive.isFile) return ArchiveInspection(emptyList(), emptyList(), emptyList())
         return runCatching {
             ZipFile(archive).use { zip ->
                 val entries = mutableListOf<String>()
                 val references = sortedSetOf<String>()
+                val elfReports = mutableListOf<NativeElfDynamicReport>()
                 var remainingBudget = MAX_TOTAL_NATIVE_SCAN_BYTES
                 val enumeration = zip.entries()
                 while (enumeration.hasMoreElements()) {
@@ -641,15 +701,15 @@ object ApkRuntimeCompatibility {
                         )
                         val scannedBytes = runCatching {
                             zip.getInputStream(entry).use { input ->
-                                scanNativeLibrary(input, byteLimit, references)
+                                scanNativeLibrary(input, byteLimit, entry.name, references, elfReports)
                             }
                         }.getOrDefault(0L)
                         remainingBudget -= scannedBytes
                     }
                 }
-                ArchiveInspection(entries, references.toList())
+                ArchiveInspection(entries, references.toList(), elfReports.toList())
             }
-        }.getOrDefault(ArchiveInspection(emptyList(), emptyList()))
+        }.getOrDefault(ArchiveInspection(emptyList(), emptyList(), emptyList()))
     }
 
     /**
@@ -660,9 +720,12 @@ object ApkRuntimeCompatibility {
     private fun scanNativeLibrary(
         input: InputStream,
         byteLimit: Long,
-        references: MutableSet<String>
+        archivePath: String,
+        references: MutableSet<String>,
+        elfReports: MutableList<NativeElfDynamicReport>
     ): Long {
         val buffer = ByteArray(32 * 1024)
+        val captured = java.io.ByteArrayOutputStream(minOf(byteLimit, 256L * 1024L).toInt())
         var scannedBytes = 0L
         var carry = ""
         while (scannedBytes < byteLimit) {
@@ -670,6 +733,7 @@ object ApkRuntimeCompatibility {
             val read = input.read(buffer, 0, requested)
             if (read <= 0) break
             scannedBytes += read
+            captured.write(buffer, 0, read)
             val chunk = String(buffer, 0, read, StandardCharsets.ISO_8859_1)
             val searchable = carry + chunk
             XR_EXTENSION_PATTERN.findAll(searchable).forEach { match ->
@@ -686,6 +750,12 @@ object ApkRuntimeCompatibility {
             }
             carry = searchable.takeLast(MAX_STRING_CARRY)
         }
+        val truncated = if (scannedBytes >= byteLimit) input.read() >= 0 else false
+        NativeElfDynamicInspector.inspect(
+            archivePath = archivePath,
+            bytes = captured.toByteArray(),
+            inputTruncated = truncated
+        )?.let(elfReports::add)
         return scannedBytes
     }
 

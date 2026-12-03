@@ -2,6 +2,16 @@
 
 ## 2026-12-03
 
+### EndGVR / native APK ELF contract audit
+- Add a bounded read-only ELF dynamic-section inspector for packaged APK libraries: ELF class, machine/ABI, PT_DYNAMIC DT_NEEDED and undefined vrapi_*/ovrp_* / selected OpenXR imports.
+- Keep ELF import evidence separate from printable-string heuristics and runtime telemetry; malformed or truncated files fail closed and never become compatibility verdicts.
+- Surface direct libvrapi.so dependencies and the relevant native ABI/import list in the legacy Oculus/Gear VR APK assessment.
+- Explain Android linker namespace isolation in the report: a host-app sidecar library does not automatically satisfy a different game's DT_NEEDED dependency.
+- Explicitly retain the current non-goals: no APK repackaging, signature bypass, silent injection or proprietary runtime binaries.
+- Add synthetic ELF parser regression fixtures and run the existing native EndGVR VrModeCoordinator host tests in Android CI.
+
+## 2026-12-03
+
 ### NextVRera XR Shell home and game return flow
 - Add a dedicated XR Shell as the app's launcher Activity instead of opening the mode selector first; keep Sandbox, library, APK manager and diagnostics reachable as explicit shell actions.
 - Surface the live EndXR session phase, caller package, runtime PID, composition-frame count and event age on the shell home screen, with a manual refresh action.

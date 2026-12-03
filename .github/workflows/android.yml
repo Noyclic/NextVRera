@@ -87,6 +87,16 @@ jobs:
             -o ci-results/endxr-openxr-runtime-tests
           ci-results/endxr-openxr-runtime-tests
 
+      - name: Run native legacy XR lifecycle coordinator tests
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -Wall -Wextra -Werror \
+            -I app/src/main/cpp/endgvr \
+            app/src/test/cpp/endgvr_vr_mode_coordinator_test.cpp \
+            app/src/main/cpp/endgvr/endgvr_vr_mode_coordinator.cpp \
+            -o ci-results/endgvr-vr-mode-coordinator-tests
+          ci-results/endgvr-vr-mode-coordinator-tests
+
       - name: Run JVM unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
 

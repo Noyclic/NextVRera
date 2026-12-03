@@ -123,3 +123,18 @@ change the GVXRS Mobile RuntimeBroker service.
 - [Meta: Native Mobile SDK source overview](https://developers.meta.com/vr/documentation/native/android/mobile-native-source-overview/)
 - [Meta: Mobile Native SDK migration archive](https://developers.meta.com/vr/documentation/native/android/mobile-native-migration-archive/)
 - [Samsung GearVRf releases and SDK packaging notes](https://github.com/Samsung/GearVRf/releases)
+
+## Native ELF contract inspection (2026-12-03)
+
+The APK analyzer now performs a bounded, read-only ELF dynamic-section pass for packaged native libraries. Where available, it records ELF class/machine/ABI, PT_DYNAMIC DT_NEEDED dependencies, the dynamic-symbol count, and undefined imports in the legacy `vrapi_*`/`ovrp_*` families plus selected OpenXR entry points. The report is attached to the static APK audit and is surfaced separately from string-table heuristics.
+
+The parser caps each native library read at 16 MiB and the total APK native scan at 64 MiB. It never loads or executes the library. It can report an ABI or dependency even when a symbol hash table is absent, but it does not invent an imported-symbol list if DT_HASH/DT_GNU_HASH cannot bound the dynamic symbol table. Truncated or malformed input is marked/ignored safely.
+
+This is the evidence gate for the next compatibility decision: identify the actual native dependency and import surface of one selected classic APK before selecting any shim symbols. It does not create `libvrapi.so`, `libvrintegrationloader.so`, or emulate Meta services.
+
+### Android process boundary
+
+Android's native loader creates app-specific linker namespaces. A shared library installed only in the NextVRera package is not automatically visible as a `DT_NEEDED` dependency to a different APK process. The analyzer now calls out direct `DT_NEEDED libvrapi.so` evidence so the future design cannot assume a companion library in the host app satisfies the game dependency. See the [AOSP linker namespace documentation](https://source.android.com/docs/core/architecture/vndk/linker-namespace).
+
+The current non-goals remain in force: no APK repackaging, signature bypass, silent library injection, or copying of proprietary runtime binaries. A future bridge milestone must first resolve the target package's library-loading boundary and the legal/API constraints, then implement only a measured ABI surface. The existing `VrModeCoordinator` remains a pure lifecycle state machine; CI now compiles and executes its host tests explicitly.
+
