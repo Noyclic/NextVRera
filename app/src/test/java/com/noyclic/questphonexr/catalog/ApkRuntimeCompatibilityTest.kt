@@ -106,6 +106,38 @@ class ApkRuntimeCompatibilityTest {
     }
 
     @Test
+    fun surfacesOvrElfDynamicDependenciesInLegacyApkAssessment() {
+        val elfReport = NativeElfDynamicReport(
+            archivePath = "lib/arm64-v8a/libOVRPlugin.so",
+            elfClassBits = 64,
+            machine = 183,
+            abi = "arm64-v8a",
+            neededLibraries = listOf("libvrapi.so", "libandroid.so"),
+            importedLegacySymbols = listOf("vrapi_Initialize"),
+            importedOpenXrSymbols = emptyList(),
+            dynamicSymbolCount = 128,
+            inputTruncated = false
+        )
+        val result = ApkRuntimeCompatibility.assess(
+            info = sample(),
+            archiveEntries = listOf(
+                "lib/arm64-v8a/libunity.so",
+                "lib/arm64-v8a/libOVRPlugin.so"
+            ),
+            deviceApiLevel = 35,
+            supportedAbis = listOf("arm64-v8a"),
+            missingRequiredFeatures = emptySet(),
+            nativeElfReports = listOf(elfReport)
+        )
+
+        assertEquals(ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE, result.route)
+        assertTrue(result.audit.nativeElfReports.single().hasLegacyOvrEvidence)
+        assertTrue(result.details.any { it.contains("ELF dynamic-link evidence") })
+        assertTrue(result.details.any { it.contains("linker namespace") })
+        assertTrue(result.findings.any { it.id == "legacy-native-elf-contract" })
+    }
+
+    @Test
     fun routesExplicitGearVrApkMarkersToEndGvrInsteadOfQuestRuntime() {
         val result = ApkRuntimeCompatibility.assess(
             info = sample(vrMetadataKeys = listOf("com.samsung.android.vr.application.mode")),

@@ -50,6 +50,19 @@ class NativeElfDynamicInspectorTest {
     }
 
     @Test
+    fun reportsArm32AbiWithoutAssumingArm64() {
+        val report = NativeElfDynamicInspector.inspect(
+            "lib/armeabi-v7a/libunity.so",
+            arm32ElfFixture()
+        )
+
+        assertTrue(report != null)
+        assertEquals(32, report!!.elfClassBits)
+        assertEquals("armeabi-v7a", report.abi)
+        assertTrue(report.neededLibraries.isEmpty())
+    }
+
+    @Test
     fun rejectsNonElfAndInvalidProgramHeaderRanges() {
         assertNull(
             NativeElfDynamicInspector.inspect(
@@ -66,6 +79,50 @@ class NativeElfDynamicInspectorTest {
                 malformed
             )
         )
+    }
+
+    private fun arm32ElfFixture(): ByteArray {
+        val headerSize = 52
+        val programHeaderSize = 32
+        val dynamicOffset = headerSize + programHeaderSize * 2
+        val fileSize = dynamicOffset + 8
+        val bytes = ByteArray(fileSize)
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+
+        bytes[0] = 0x7f
+        bytes[1] = 'E'.code.toByte()
+        bytes[2] = 'L'.code.toByte()
+        bytes[3] = 'F'.code.toByte()
+        bytes[4] = 1
+        bytes[5] = 1
+        bytes[6] = 1
+        buffer.putShort(18, 40.toShort())
+        buffer.putInt(20, 1)
+        buffer.putInt(28, headerSize)
+        buffer.putShort(40, headerSize.toShort())
+        buffer.putShort(42, programHeaderSize.toShort())
+        buffer.putShort(44, 2.toShort())
+
+        buffer.putInt(52, 1)
+        buffer.putInt(56, 0)
+        buffer.putInt(60, 0x1000)
+        buffer.putInt(64, 0x1000)
+        buffer.putInt(68, fileSize)
+        buffer.putInt(72, fileSize)
+        buffer.putInt(76, 7)
+        buffer.putInt(80, 4096)
+
+        buffer.putInt(84, 2)
+        buffer.putInt(88, dynamicOffset)
+        buffer.putInt(92, 0x1000 + dynamicOffset)
+        buffer.putInt(96, 0x1000 + dynamicOffset)
+        buffer.putInt(100, 8)
+        buffer.putInt(104, 8)
+        buffer.putInt(108, 6)
+        buffer.putInt(112, 4)
+        buffer.putInt(dynamicOffset, 0)
+        buffer.putInt(dynamicOffset + 4, 0)
+        return bytes
     }
 
     private fun arm64ElfFixture(): ByteArray {
@@ -163,8 +220,8 @@ class NativeElfDynamicInspectorTest {
         fun putSymbol(index: Int, name: String) {
             val symbol = symbolTableOffset + index * 24
             buffer.putInt(symbol, nameOffsets.getValue(name))
-            buffer.put( symbol + 4, 0x12.toByte())
-            buffer.put( symbol + 5, 0)
+            buffer.put(symbol + 4, 0x12.toByte())
+            buffer.put(symbol + 5, 0.toByte())
             buffer.putShort(symbol + 6, 0)
         }
         putSymbol(1, "vrapi_Initialize")

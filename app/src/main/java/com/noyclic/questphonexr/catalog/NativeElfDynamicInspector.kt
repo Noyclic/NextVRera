@@ -148,7 +148,7 @@ internal object NativeElfDynamicInspector {
         if (
             programHeaderCount <= 0 ||
             programHeaderCount > MAX_PROGRAM_HEADERS ||
-            programHeaderEntrySize < if (bits == 64) 56 else 32
+            programHeaderEntrySize < (if (bits == 64) 56 else 32)
         ) return null
 
         val minimumProgramTableSize =
@@ -242,7 +242,7 @@ internal object NativeElfDynamicInspector {
             ?: if (bits == 64) 24L else 16L
         val symbolCount = if (
             symbolTableAddress != null &&
-            symbolEntrySize >= if (bits == 64) 24L else 16L
+            symbolEntrySize >= (if (bits == 64) 24L else 16L)
         ) {
             val sysv = dynamic.values[DT_HASH]?.let {
                 readSysvSymbolCount(reader, loadSegments, it)
