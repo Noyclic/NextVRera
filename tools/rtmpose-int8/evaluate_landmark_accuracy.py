@@ -132,12 +132,20 @@ def validate_manifest(document: Any) -> list[dict]:
                     raise ValueError(
                         f"COCO-WholeBody sample {index} has invalid {field}."
                     )
-        normalized.append({
+        normalized_sample = {
             "image": normalized_path,
             "image_sha256": digest,
             "keypoints": clean_points,
             "labelled_joint_count": visible_count,
-        })
+        }
+        for field in (
+            "source_image_id", "source_annotation_id", "source_image_url",
+            "image_license_id", "image_license_name", "image_license_url",
+            "hand_side",
+        ):
+            if field in sample:
+                normalized_sample[field] = sample[field]
+        normalized.append(normalized_sample)
     return normalized
 
 

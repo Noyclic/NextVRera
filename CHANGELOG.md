@@ -2,6 +2,9 @@
 
 ## 2026-12-04
 
+### RTMPose-M Hand: retain per-image license provenance through evaluation
+- Preserve COCO-WholeBody sample source IDs, hand side, source URL and image license fields after manifest normalization so they are retained in final evaluation reports; add regression assertions.
+
 ### RTMPose-M Hand: add local, license-gated COCO-WholeBody 21-point validation import
 - Add a local importer for COCO-WholeBody left/right 21-point hand labels. It requires explicit research/non-commercial acknowledgement, verifies per-image license metadata/source URLs, checks paths/dimensions, aligns crop geometry to the shared ROI helper and records per-sample provenance.
 - Strengthen the ground-truth evaluator to require and retain image-level license/source data for COCO-WholeBody samples; no dataset files are downloaded or committed.

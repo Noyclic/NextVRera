@@ -89,7 +89,11 @@ class LandmarkAccuracyEvaluationTests(unittest.TestCase):
             "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
             "hand_side": "left",
         })
-        self.assertEqual(len(validate_manifest(document)), 1)
+        validated = validate_manifest(document)
+        self.assertEqual(len(validated), 1)
+        self.assertEqual(validated[0]["source_image_id"], "123")
+        self.assertEqual(validated[0]["image_license_url"], "https://creativecommons.org/licenses/by/4.0/")
+        self.assertEqual(validated[0]["hand_side"], "left")
         del sample["image_license_url"]
         with self.assertRaisesRegex(ValueError, "image_license_url"):
             validate_manifest(document)
