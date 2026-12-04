@@ -2,6 +2,12 @@
 
 ## 2026-12-05
 
+### COCO-WholeBody importer: enforce the upstream boolean validity schema
+- Confirm the upstream annotation format declares `face_valid`, `lefthand_valid`, `righthand_valid` and `foot_valid` as booleans. Keep strict boolean validation and reject numeric/string lookalikes instead of coercing them.
+- Add a regression test for malformed numeric validity values. This is schema hardening only; no dataset was downloaded and no accuracy/device claim is made.
+
+## 2026-12-05
+
 ### COCO-WholeBody importer: accept upstream integer validity flags
 - Accept the dataset's JSON integer `*_valid` values (0/1) as well as native boolean fixtures; reject out-of-domain values rather than silently dropping valid hand annotations.
 - Add regression tests for integer 1/0 and invalid flag values. This fixes importer compatibility only; no dataset was downloaded and no accuracy/device claim is made.
