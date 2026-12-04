@@ -2,6 +2,10 @@
 
 ## 2026-12-05
 
+### HTP probe lifecycle and exporter CI diagnostics
+- Move native QNN delegate construction inside the probe's guarded cleanup path so initialization exceptions are reported through the same failure path as interpreter errors.
+- Bound isolated LiteRT Quantizer dependency installation to 25 minutes, configure finite pip network retries/timeouts, and retain the install log as a workflow artifact for diagnosing slow or failed package resolution.
+
 ### Isolated Qualcomm HTP probe: guarantee UI recovery after unexpected failures
 - Wrap the full reference-model probe worker in exception handling and a single `finally` cleanup so unexpected model-store/runtime failures cannot leave the probe buttons permanently disabled.
 - Preserve per-model QNN failure reporting and the explicit warning that delegate invocation does not prove full HTP placement.
