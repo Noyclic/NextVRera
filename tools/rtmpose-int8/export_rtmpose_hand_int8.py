@@ -251,6 +251,70 @@ def load_real_mmdet_cspnext():
     return backbone_class
 
 
+def load_real_rtmpose_head():
+    """Import the upstream RTMCCHead without MMPose's unrelated eager catalogue imports.
+
+    MMPose 1.3.2's public models initializer imports every head, including
+    EDPose, which reaches compiled mmcv.ops extensions. The hand model only
+    needs RTMCCHead and its narrowly scoped helpers. Expose the real package
+    directories as namespace packages, then import those exact upstream
+    modules; no model implementation is stubbed or replaced.
+    """
+    import mmpose
+
+    root = Path(mmpose.__file__).resolve().parent
+    package_paths = (
+        ("mmpose.models", root / "models"),
+        ("mmpose.models.heads", root / "models" / "heads"),
+        ("mmpose.models.heads.coord_cls_heads",
+         root / "models" / "heads" / "coord_cls_heads"),
+        ("mmpose.models.utils", root / "models" / "utils"),
+        ("mmpose.codecs", root / "codecs"),
+        ("mmpose.codecs.utils", root / "codecs" / "utils"),
+        ("mmpose.evaluation", root / "evaluation"),
+        ("mmpose.evaluation.functional", root / "evaluation" / "functional"),
+        ("mmpose.utils", root / "utils"),
+    )
+    packages = {
+        name: _ensure_mmdet_namespace_package(name, path)
+        for name, path in package_paths
+    }
+
+    # RTMCCHead imports three small codec helpers and one evaluation function.
+    # Load their real upstream modules and publish only those public names.
+    post_processing = importlib.import_module(
+        "mmpose.codecs.utils.post_processing"
+    )
+    codecs_utils = packages["mmpose.codecs.utils"]
+    for name in (
+        "get_heatmap_maximum",
+        "get_simcc_maximum",
+        "get_simcc_normalized",
+    ):
+        setattr(codecs_utils, name, getattr(post_processing, name))
+
+    importlib.import_module("mmpose.evaluation.functional.mesh_eval")
+    keypoint_eval = importlib.import_module(
+        "mmpose.evaluation.functional.keypoint_eval"
+    )
+    functional_package = packages["mmpose.evaluation.functional"]
+    functional_package.simcc_pck_accuracy = keypoint_eval.simcc_pck_accuracy
+
+    # These imports resolve only the real feature/head building blocks used by
+    # RTMPose-M Hand. In particular, never import the broad heads initializer.
+    head_module = importlib.import_module(
+        "mmpose.models.heads.coord_cls_heads.rtmcc_head"
+    )
+    head_class = head_module.RTMCCHead
+
+    from mmpose.registry import MODELS as MMPPOSE_MODELS
+    if MMPPOSE_MODELS.module_dict.get("RTMCCHead") is not head_class:
+        raise RuntimeError(
+            "The real MMPose RTMCCHead class did not register in MMPose MODELS."
+        )
+    return head_class
+
+
 @contextmanager
 def legacy_chumpy_import_compatibility():
     """Temporarily restore Python/NumPy aliases required by legacy chumpy 0.70."""
@@ -408,17 +472,32 @@ def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
         raise
 
 
+
 def build_torch_model(config: Path, checkpoint: str | Path):
     import torch
     import torch.nn as nn
     import torch.nn.functional as functional
     import numpy as np
+    from mmengine.config import Config
+    from mmengine.model import revert_sync_batchnorm
+    from mmengine.runner import load_checkpoint
 
     original_getsourcefile, injected_stubs = install_mmpose_import_stubs()
     try:
-        from mmpose.apis import init_model
+        # Import only the actual RTMCC hand head and CSPNeXt backbone. The
+        # public MMPose init_model path imports the entire detector/head
+        # catalogue and fails on unrelated mmcv._ext-only operators.
         from mmpose.models.utils.transformer import ScaleNorm
         from mmpose.models.utils.rtmcc_block import RTMCCBlock, rope
+        from mmdet.registry import MODELS as MMDET_MODELS
+
+        head_class = load_real_rtmpose_head()
+        source_config = Config.fromfile(str(config))
+        model_config = source_config.model
+        if model_config.get("neck") is not None:
+            raise RuntimeError(
+                "This exporter expects the pinned RTMPose-M Hand model without a neck."
+            )
 
         def safe_rms_norm(self, value):
             scaled = value * (1.0 / 64.0)
@@ -445,54 +524,98 @@ def build_torch_model(config: Path, checkpoint: str | Path):
 
         ScaleNorm.forward = safe_rms_norm
         RTMCCBlock._forward = gau_broadcast_reduce
-        # The official OpenMMLab checkpoint contains NumPy objects in its
-        # metadata. Keep PyTorch's safe weights-only loader enabled and allow
-        # only the NumPy reconstruction primitives required by this trusted
-        # checkpoint; never fall back to unrestricted pickle loading.
+
+        backbone_config = dict(model_config.backbone)
+        backbone_config.pop("_scope_", None)
+        # The pose checkpoint supplies the complete backbone weights. Do not
+        # download a second ImageNet/pretraining checkpoint through init_cfg.
+        backbone_config["init_cfg"] = None
+        backbone = MMDET_MODELS.build(backbone_config)
+        backbone = revert_sync_batchnorm(backbone)
+
+        head_config = dict(model_config.head)
+        head_config.pop("type", None)
+        # Inference/export consumes raw SimCC tensors only. The decoder and
+        # loss are not part of the forward graph and are intentionally absent.
+        head_config["loss"] = None
+        head_config["decoder"] = None
+        head = head_class(**head_config)
+
+        class RTMPoseMHandWrapper(nn.Module):
+            def __init__(self, backbone_module, head_module):
+                super().__init__()
+                self.backbone = backbone_module
+                self.head = head_module
+
+            def forward(self, image):
+                features = self.backbone(image)
+                outputs = self.head(
+                    features if isinstance(features, (list, tuple)) else (features,)
+                )
+                if not isinstance(outputs, (list, tuple)) or len(outputs) != 2:
+                    raise RuntimeError(
+                        "RTMPose-M Hand head must return ordered SimCC X/Y outputs."
+                    )
+                return outputs[0], outputs[1]
+
+        model = RTMPoseMHandWrapper(backbone, head).eval()
+
+        # Keep PyTorch's safe weights-only loader enabled and allow only the
+        # NumPy reconstruction primitives required by this trusted checkpoint.
         safe_checkpoint_globals = [
             np.core.multiarray._reconstruct,
             np.core.multiarray.scalar,
             np.ndarray,
             np.dtype,
         ]
-        # Newer NumPy releases expose concrete dtype classes used by metadata
-        # inside the official OpenMMLab checkpoint. Allow only the UInt8 dtype
-        # class when it exists; keep weights_only=True and do not permit globals
-        # from arbitrary checkpoint pickle payloads.
         numpy_dtypes = getattr(np, "dtypes", None)
         uint8_dtype = getattr(numpy_dtypes, "UInt8DType", None)
         if uint8_dtype is not None:
             safe_checkpoint_globals.append(uint8_dtype)
+
         with torch.serialization.safe_globals(safe_checkpoint_globals):
-            model = init_model(str(config), str(checkpoint), device="cpu").eval()
+            checkpoint_data = load_checkpoint(
+                model, str(checkpoint), map_location="cpu"
+            )
+
+        checkpoint_state = checkpoint_data.get("state_dict", {})
+        if not isinstance(checkpoint_state, dict):
+            raise RuntimeError("Official checkpoint does not contain a state_dict mapping.")
+        normalized_state = {
+            (key[7:] if key.startswith("module.") else key): value
+            for key, value in checkpoint_state.items()
+        }
+        model_keys = model.state_dict()
+        required_keys = {
+            key for key in model_keys
+            if key.startswith(("backbone.", "head."))
+        }
+        missing_keys = sorted(required_keys - set(normalized_state))
+        if missing_keys:
+            raise RuntimeError(
+                "Official checkpoint is missing RTMPose backbone/head weights: "
+                + ", ".join(missing_keys[:12])
+            )
+        mismatched_shapes = []
+        for key in required_keys:
+            value = normalized_state.get(key)
+            if value is not None and tuple(value.shape) != tuple(model_keys[key].shape):
+                mismatched_shapes.append(
+                    f"{key}: checkpoint {tuple(value.shape)} != model {tuple(model_keys[key].shape)}"
+                )
+        if mismatched_shapes:
+            raise RuntimeError(
+                "Official checkpoint has incompatible RTMPose parameter shapes: "
+                + "; ".join(mismatched_shapes[:8])
+            )
+        model.to("cpu")
+        return model.eval()
     finally:
-        # The reference conversion recipe works around inspect on some
-        # MMPose/MMCV combinations. Do not leak that process-wide monkeypatch,
-        # including when one of the MMPose imports or checkpoint loading fails.
+        # Do not leak process-wide import hooks or temporary optional modules.
         inspect.getsourcefile = original_getsourcefile
         for module_name, stub_module in injected_stubs.items():
             if sys.modules.get(module_name) is stub_module:
                 del sys.modules[module_name]
-
-    class RTMPoseMHandWrapper(nn.Module):
-        def __init__(self, source):
-            super().__init__()
-            self.backbone = source.backbone
-            self.head = source.head
-            self.neck = source.neck if getattr(source, "neck", None) is not None else None
-
-        def forward(self, image):
-            features = self.backbone(image)
-            if self.neck is not None:
-                features = self.neck(features)
-            outputs = self.head(
-                features if isinstance(features, (list, tuple)) else (features,)
-            )
-            if not isinstance(outputs, (list, tuple)) or len(outputs) != 2:
-                raise RuntimeError("RTMPose-M Hand head must return ordered SimCC X/Y outputs.")
-            return outputs[0], outputs[1]
-
-    return RTMPoseMHandWrapper(model).eval()
 
 
 def capture_model_for_pt2e(model, sample_args, torch):
