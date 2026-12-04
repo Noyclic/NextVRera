@@ -150,6 +150,7 @@ class ImportedModelActivity : Activity() {
                 val imported = ImportedTfliteModelStore.installed(this)
                     ?: throw IllegalStateException("Imported model is missing or failed integrity verification.")
                 val result = HtpModelProbe(this, imported.file).use { it.run() }
+                RtmposeHandModelContract.validate(result)
                 showReport(buildString {
                     append("USER-SELECTED TFLITE · QNN HTP DELEGATE DIAGNOSTIC\n")
                     append("File: ${imported.displayName}\nBytes: ${imported.byteSize}\nSHA-256: ${imported.sha256}\n")
