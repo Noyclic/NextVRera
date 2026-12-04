@@ -9,6 +9,7 @@ from pathlib import Path
 from PIL import Image
 
 from prepare_openimages_hand_rois import (
+    DEFAULT_CONTEXT_SCALE,
     MANIFEST_NAME,
     collect_hand_candidates,
     make_square_hand_crop,
@@ -17,6 +18,9 @@ from prepare_openimages_hand_rois import (
 
 
 class OpenImagesHandRoiPreparationTests(unittest.TestCase):
+    def test_default_context_scale_matches_pinned_mmpose_pipeline(self):
+        self.assertEqual(DEFAULT_CONTEXT_SCALE, 1.25)
+
     def write_fixture(self, root: Path):
         class_csv = root / "classes.csv"
         boxes_csv = root / "boxes.csv"
@@ -94,6 +98,10 @@ class OpenImagesHandRoiPreparationTests(unittest.TestCase):
             with Image.open(crop_path) as crop:
                 self.assertEqual(crop.size, (256, 256))
             self.assertEqual(manifest["status"], "PASS")
+            self.assertEqual(manifest["context_scale"], 1.25)
+            self.assertEqual(manifest["annotation_scope"], "human_hand_bounding_boxes_only")
+            self.assertFalse(manifest["landmark_ground_truth_available"])
+            self.assertEqual(manifest["validation_scope"], "calibration_and_fp32_vs_int8_parity_only")
             self.assertEqual(
                 manifest["samples"][0]["license"],
                 "https://creativecommons.org/licenses/by/2.0/",
