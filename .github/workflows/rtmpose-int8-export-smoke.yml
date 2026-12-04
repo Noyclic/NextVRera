@@ -106,7 +106,10 @@ jobs:
               backbone_cfg = dict(config.model.backbone)
               backbone_cfg.pop("_scope_", None)
               backbone_cfg["init_cfg"] = None
-              backbone = revert_sync_batchnorm(MODELS.build(backbone_cfg)).eval()
+              backbone = revert_sync_batchnorm(MODELS.build(backbone_cfg))
+              # Upstream CSPNeXt.train() intentionally returns None, so do not
+              # chain Module.eval() (which delegates to train(False)) here.
+              backbone.train(False)
               head_cfg = dict(config.model.head)
               head_cfg.pop("type", None)
               head_cfg["decoder"] = None
