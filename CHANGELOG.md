@@ -2,6 +2,12 @@
 
 ## 2026-12-04
 
+### EndGVR / strict package-local VrApi resolution
+- Require both the OVRPlugin consumer and libvrapi.so companion to reside in the same recognized lib/<abi>/ directory before reporting RESOLVED_IN_APK.
+- Do not treat a matching ELF machine in an assets/ or unknown archive path as a linker-visible package-local companion.
+- Add regression tests for provider and consumer objects outside recognized ABI library directories; preserve the distinction between static link evidence and runtime behavior.
+
+
 ### XR Shell / emulator smoke screenshot coverage
 - Save the real Mode Selector screen as `mode-selection.png` after the UI test confirms it is visible; satisfy the emulator artifact contract without weakening the navigation assertions.
 
