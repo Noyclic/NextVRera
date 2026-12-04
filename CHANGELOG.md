@@ -2,6 +2,11 @@
 
 ## 2026-12-04
 
+### Isolated LiteRT HTP probe: import and test a user-selected INT8 model
+- Add bounded SAF import for a user-selected `.tflite` file, verify the FlatBuffer `TFL3` identifier and SHA-256, reject files larger than 128 MiB, and keep the verified model in the probe APK's private no-backup storage without touching the Qualcomm reference models.
+- Add a dedicated QNN HTP delegate diagnostic for the selected artifact, showing model hash/size, tensor shapes/types, warm-up/median/P95, and explicit warnings that zero-filled input, requested delegate use, mixed CPU fallback and full HTP placement are not camera or placement proof.
+- Add a copy-diagnostics button and unit tests for TFLite container validation/size limits; wire the HTP probe test task into Android CI. The probe remains isolated and does not change MediaPipe or activate RTMPose in the main runtime.
+
 ### RTMPose-M Hand: retain per-image license provenance through evaluation
 - Preserve COCO-WholeBody sample source IDs, hand side, source URL and image license fields after manifest normalization so they are retained in final evaluation reports; add regression assertions.
 
