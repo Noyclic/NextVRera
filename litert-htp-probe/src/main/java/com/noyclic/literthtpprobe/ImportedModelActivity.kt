@@ -14,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import org.tensorflow.lite.Interpreter
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -149,6 +150,7 @@ class ImportedModelActivity : Activity() {
             try {
                 val imported = ImportedTfliteModelStore.installed(this)
                     ?: throw IllegalStateException("Imported model is missing or failed integrity verification.")
+                inspectRtmposeTensorContract(imported.file)
                 val result = HtpModelProbe(this, imported.file).use { it.run() }
                 RtmposeHandModelContract.validate(result)
                 showReport(buildString {
@@ -168,6 +170,39 @@ class ImportedModelActivity : Activity() {
             } catch (error: Throwable) {
                 showReport("QNN HTP PROBE FAILED\n${error.javaClass.simpleName}: ${error.message}\nThis does not alter or disable MediaPipe.")
             } finally { busy.set(false); setBusy(false) }
+        }
+    }
+
+
+    /** Inspect tensor metadata on CPU before creating a QNN delegate for an imported model. */
+    private fun inspectRtmposeTensorContract(file: java.io.File) {
+        val options = Interpreter.Options().apply {
+            setUseNNAPI(false)
+            setUseXNNPACK(false)
+            setNumThreads(1)
+        }
+        val cpuInspector = Interpreter(file, options)
+        try {
+            val inputs = (0 until cpuInspector.inputTensorCount).map { index ->
+                val tensor = cpuInspector.getInputTensor(index)
+                TensorInfo(index, tensor.name(), tensor.shape().toList(), tensor.dataType().name, tensor.numBytes())
+            }
+            val outputs = (0 until cpuInspector.outputTensorCount).map { index ->
+                val tensor = cpuInspector.getOutputTensor(index)
+                TensorInfo(index, tensor.name(), tensor.shape().toList(), tensor.dataType().name, tensor.numBytes())
+            }
+            RtmposeHandModelContract.validate(
+                HtpReport(
+                    model = file.name,
+                    inputs = inputs,
+                    outputs = outputs,
+                    warmupMs = 0.0,
+                    medianMs = 0.0,
+                    p95Ms = 0.0
+                )
+            )
+        } finally {
+            cpuInspector.close()
         }
     }
 
