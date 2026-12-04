@@ -31,3 +31,11 @@ therefore keeps placement as `HTP_REQUESTED_PLACEMENT_NOT_VERIFIED` and
 execution evidence as `SYNTHETIC_ZERO_INPUTS_INVOKED`. It does not test camera
 frames, 21-point landmark accuracy, sustained tracking FPS, thermals or
 end-to-end hand latency. Those remain separate validation gates.
+
+
+Before creating the QNN delegate, the RTMPose screen validates the model tensor
+contract: exactly one INT8/UINT8 input with shape `[1,3,256,256]`, plus exactly
+two INT8/UINT8 SimCC outputs with shape `[1,21,512]`. A different layout,
+resolution, output count or floating-point tensor is rejected before the
+delegate test. This is a model-identity/compatibility guard, not a landmark
+accuracy or full HTP-placement result.
