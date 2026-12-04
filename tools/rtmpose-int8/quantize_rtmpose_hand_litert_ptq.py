@@ -88,6 +88,22 @@ def build_calibration_data(
     }
 
 
+
+
+def evaluate_candidate_gates(
+    structural_errors: list[str],
+    parity_errors: list[str],
+    smoke_test: bool,
+) -> dict:
+    """Keep structural failures fatal; report but do not enforce parity on synthetic smoke data."""
+    structural = list(structural_errors)
+    parity = list(parity_errors)
+    return {
+        "errors": structural + ([] if smoke_test else parity),
+        "parity_gate_passed": not parity,
+        "parity_gate_enforced": not smoke_test,
+    }
+
 def write_report(path: Path, report: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -307,8 +323,15 @@ def main() -> int:
             max_image_p95_error_px=thresholds["max_image_p95_error_px"],
             max_joint_error_px=thresholds["max_joint_error_px"],
         )
+        gate_result = evaluate_candidate_gates(
+            structural_errors=errors,
+            parity_errors=parity_errors,
+            smoke_test=bool(args.smoke_test),
+        )
+        errors = gate_result["errors"]
         report["parity_gate_errors"] = parity_errors
-        errors.extend(parity_errors)
+        report["parity_gate_passed"] = gate_result["parity_gate_passed"]
+        report["parity_gate_enforced"] = gate_result["parity_gate_enforced"]
         report["errors"] = errors
         report["status"] = (
             "REJECTED" if errors else

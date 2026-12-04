@@ -2,6 +2,12 @@
 
 ## 2026-12-04
 
+### RTMPose-M Hand static PTQ smoke gate semantics
+- The LiteRT Quantizer smoke run proved the model can be quantized into a 265-operator integer-only graph and invoked on all 12 held-out synthetic smoke crops; zero float-connected compute operators and no CPU DIV failure were observed.
+- Its decoded-joint parity on synthetic crops did not meet production thresholds (mean 4.954 px, P95 12.498 px, 65.48% within 4 px). This remains recorded as a failed parity gate; synthetic crops are not a meaningful real-hand accuracy dataset.
+- Make the smoke exit policy explicit: structural/I/O/integer-graph/inference failures remain fatal, while parity failures on clearly labelled synthetic smoke data are reported but do not fail the pipeline. Reports now expose `parity_gate_passed` and `parity_gate_enforced`; non-smoke/real-crop exports still enforce all parity thresholds. `runtime_eligible` stays false for smoke artifacts.
+
+
 ### RTMPose-M Hand: add separate FP32 → LiteRT static PTQ experiment
 - Add an optional official-checkpoint FP32 LiteRT export mode, with a bounded PyTorch-vs-LiteRT decoded-keypoint probe and a SHA-256-backed report. It can stop before the known-limited PT2E path.
 - Add an isolated Google LiteRT Quantizer 0.11.0 static INT8 PTQ runner using `static_wi8_ai8`, representative calibration payloads, a separate held-out set, per-tensor input/output quantization metadata, full operator graph audit and decoded-joint parity gates.

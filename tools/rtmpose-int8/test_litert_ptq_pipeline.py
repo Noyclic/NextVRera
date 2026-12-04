@@ -4,7 +4,10 @@ import unittest
 
 import numpy as np
 
-from quantize_rtmpose_hand_litert_ptq import build_calibration_data
+from quantize_rtmpose_hand_litert_ptq import (
+    build_calibration_data,
+    evaluate_candidate_gates,
+)
 
 
 class LiteRTCalibrationPayloadTests(unittest.TestCase):
@@ -70,6 +73,45 @@ class LiteRTCalibrationPayloadTests(unittest.TestCase):
         bad[0, 0, 0, 0] = np.nan
         with self.assertRaisesRegex(ValueError, "NaN or infinity"):
             build_calibration_data({}, self.input_details, [bad])
+
+
+class QuantizationGatePolicyTests(unittest.TestCase):
+    def test_synthetic_smoke_reports_parity_failure_without_failing_pipeline(self):
+        parity_errors = ["decoded-joint drift exceeds smoke threshold"]
+        result = evaluate_candidate_gates(
+            structural_errors=[],
+            parity_errors=parity_errors,
+            smoke_test=True,
+        )
+
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["parity_gate_passed"], False)
+        self.assertEqual(result["parity_gate_enforced"], False)
+        self.assertEqual(parity_errors, ["decoded-joint drift exceeds smoke threshold"])
+
+    def test_real_candidate_enforces_parity_failure(self):
+        parity_errors = ["decoded-joint drift exceeds production threshold"]
+        result = evaluate_candidate_gates(
+            structural_errors=[],
+            parity_errors=parity_errors,
+            smoke_test=False,
+        )
+
+        self.assertEqual(result["errors"], parity_errors)
+        self.assertEqual(result["parity_gate_passed"], False)
+        self.assertEqual(result["parity_gate_enforced"], True)
+
+    def test_smoke_never_suppresses_structural_or_integer_graph_failure(self):
+        structural = ["operator graph contains float compute"]
+        result = evaluate_candidate_gates(
+            structural_errors=structural,
+            parity_errors=["synthetic parity not meaningful"],
+            smoke_test=True,
+        )
+
+        self.assertEqual(result["errors"], structural)
+        self.assertFalse(result["parity_gate_passed"])
+        self.assertFalse(result["parity_gate_enforced"])
 
 
 if __name__ == "__main__":
