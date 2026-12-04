@@ -2,6 +2,13 @@
 
 ## 2026-12-05
 
+### RTMPose LiteRT: make CPU execution an explicit validation target
+- Parameterize the existing LiteRT runner by an explicit accelerator while preserving GPU as the default. CPU initialization disables GPU initialization and compiles with `Accelerator.CPU`; runtime diagnostics report the actual requested accelerator.
+- Allow a caller to provide a separately pinned model file and its integrity verifier. The existing FP16 model remains protected by its original SHA-256 verifier by default; a CPU-compatible FP32 model cannot be accepted accidentally through the default path.
+- This is an execution-path prerequisite, not proof that the current FP16 or failed INT8 candidate runs accurately on CPU. A separately verified FP32 CPU artifact and device benchmark are still required before standalone RTMPose is considered working.
+
+## 2026-12-05
+
 ### Exporter smoke report reviewed (run 47409794498, source HEAD 857f04dd)
 - Full FP32 export and static LiteRT Quantizer 0.11.0 INT8 smoke completed; candidate is 14,418,912 bytes versus 55,312,268-byte FP32 baseline (about 74% smaller).
 - Structural audit passed: 265 operators, zero float compute operators; input and both SimCC outputs are INT8 with affine quantization.
