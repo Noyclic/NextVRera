@@ -643,6 +643,92 @@ def build_torch_model(config: Path, checkpoint: str | Path):
                 del sys.modules[module_name]
 
 
+
+def module_training_summary(module) -> dict:
+    """Return bounded training-mode metadata without toggling module state."""
+    named_modules = getattr(module, "named_modules", None)
+    if callable(named_modules):
+        try:
+            records = list(named_modules())
+        except Exception as exc:
+            raise RuntimeError(
+                f"Could not inspect module modes: {type(exc).__name__}: {exc}"
+            ) from exc
+    else:
+        modules = getattr(module, "modules", None)
+        if not callable(modules):
+            records = [("", module)]
+        else:
+            try:
+                records = [
+                    ("" if index == 0 else str(index), child)
+                    for index, child in enumerate(modules())
+                ]
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Could not enumerate module modes: {type(exc).__name__}: {exc}"
+                ) from exc
+    training = [
+        name or "<root>"
+        for name, child in records
+        if hasattr(child, "training") and bool(child.training)
+    ]
+    return {
+        "module_count": len(records),
+        "training_module_count": len(training),
+        "training_module_names": training[:20],
+    }
+
+
+def assert_source_model_eval(module, stage: str) -> dict:
+    """Require the original eager model to be genuinely in eval mode."""
+    summary = module_training_summary(module)
+    if summary["training_module_count"]:
+        raise RuntimeError(
+            f"{stage} must start from eval mode; training modules: "
+            + ", ".join(summary["training_module_names"])
+        )
+    return summary
+
+
+def mark_export_graph_eval(module, stage: str) -> dict:
+    """Mark a frozen export/PT2E GraphModule as eval without calling unsupported eval()."""
+    modules = getattr(module, "modules", None)
+    if not callable(modules):
+        raise RuntimeError(f"{stage} did not return a torch module with modules().")
+    try:
+        children = list(modules())
+    except Exception as exc:
+        raise RuntimeError(
+            f"Could not enumerate {stage} modules: {type(exc).__name__}: {exc}"
+        ) from exc
+    if not children:
+        children = [module]
+
+    # torch.export.export(...).module() returns an ExportedProgram GraphModule
+    # whose eval() raises NotImplementedError and whose training flag defaults
+    # to True even when the source model was already in eval mode. The captured
+    # graph has already frozen eval-time behavior; update only the Python mode
+    # metadata instead of attempting to re-trace or mutate its computation.
+    for child in children:
+        if hasattr(child, "training"):
+            try:
+                child.training = False
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Could not mark a {stage} submodule as eval: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+
+    summary = module_training_summary(module)
+    if summary["training_module_count"]:
+        raise RuntimeError(
+            f"{stage} still contains training-mode modules: "
+            + ", ".join(summary["training_module_names"])
+        )
+    return summary
+
+
 def capture_model_for_pt2e(model, sample_args, torch):
     """Use the capture API documented for the installed PyTorch generation."""
     version_text = str(torch.__version__).split("+", 1)[0]
@@ -652,7 +738,9 @@ def capture_model_for_pt2e(model, sample_args, torch):
         raise RuntimeError(f"Cannot parse PyTorch version: {torch.__version__}") from exc
 
     if version >= (2, 6):
-        return torch.export.export(model, sample_args).module(), "torch.export.export"
+        exported = torch.export.export(model, sample_args).module()
+        mark_export_graph_eval(exported, "torch.export capture")
+        return exported, "torch.export.export"
     try:
         from torch._export import capture_pre_autograd_graph
     except ImportError as exc:
@@ -660,7 +748,9 @@ def capture_model_for_pt2e(model, sample_args, torch):
             f"PyTorch {torch.__version__} needs torch._export.capture_pre_autograd_graph "
             "for the documented PT2E capture path."
         ) from exc
-    return capture_pre_autograd_graph(model, sample_args), "torch._export.capture_pre_autograd_graph"
+    exported = capture_pre_autograd_graph(model, sample_args)
+    mark_export_graph_eval(exported, "pre-autograd PT2E capture")
+    return exported, "torch._export.capture_pre_autograd_graph"
 
 
 def interpreter_class():
@@ -673,6 +763,113 @@ def interpreter_class():
             return Interpreter
         except ImportError as exc:
             raise RuntimeError("Install ai-edge-litert to inspect the exported TFLite file.") from exc
+
+
+
+def collect_div_operator_diagnostics(interpreter, include_runtime_values: bool = False) -> dict:
+    """Describe every quantized DIV node, including whether its denominator encodes zero."""
+    import numpy as np
+
+    get_ops = getattr(interpreter, "_get_ops_details", None)
+    if not callable(get_ops):
+        return {
+            "status": "UNAVAILABLE",
+            "div_count": 0,
+            "operators": [],
+            "error": "LiteRT interpreter does not expose operator details.",
+        }
+    try:
+        raw_ops = list(get_ops())
+        tensor_details = {
+            int(item.get("index", -1)): item
+            for item in interpreter.get_tensor_details()
+        }
+    except Exception as exc:
+        return {
+            "status": "UNAVAILABLE",
+            "div_count": 0,
+            "operators": [],
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+    def describe_tensor(tensor_index: int, role: str) -> dict:
+        detail = tensor_details.get(tensor_index)
+        if detail is None:
+            return {"index": tensor_index, "role": role, "error": "Tensor metadata unavailable."}
+        qp = detail.get("quantization_parameters") or {}
+        scales = [float(value) for value in qp.get("scales", [])]
+        zero_points = [int(value) for value in qp.get("zero_points", [])]
+        record = {
+            "index": tensor_index,
+            "role": role,
+            "name": str(detail.get("name", "")),
+            "shape": [int(value) for value in detail.get("shape", [])],
+            "dtype": str(np.dtype(detail.get("dtype"))),
+            "scales": scales,
+            "zero_points": zero_points,
+            "quantized_dimension": int(qp.get("quantized_dimension", 0)),
+        }
+        if include_runtime_values:
+            try:
+                values = np.asarray(interpreter.get_tensor(tensor_index))
+                record["runtime_values"] = {
+                    "shape": [int(value) for value in values.shape],
+                    "size": int(values.size),
+                    "dtype": str(values.dtype),
+                }
+                if values.size and np.issubdtype(values.dtype, np.number):
+                    finite_values = values[np.isfinite(values)] if np.issubdtype(
+                        values.dtype, np.floating
+                    ) else values.reshape(-1)
+                    if finite_values.size:
+                        record["runtime_values"]["min"] = float(np.min(finite_values))
+                        record["runtime_values"]["max"] = float(np.max(finite_values))
+                    if values.size <= 16:
+                        record["runtime_values"]["sample"] = values.reshape(-1).tolist()
+                    if len(zero_points) == 1 and np.issubdtype(values.dtype, np.integer):
+                        record["runtime_values"]["quantized_zero_fraction"] = float(
+                            np.mean(values == zero_points[0])
+                        )
+                        record["runtime_values"]["all_quantized_zero"] = bool(
+                            np.all(values == zero_points[0])
+                        )
+            except Exception as exc:
+                record["runtime_values_error"] = f"{type(exc).__name__}: {exc}"
+        return record
+
+    operators = []
+    for ordinal, op in enumerate(raw_ops):
+        name = str(op.get("op_name", "UNKNOWN")).upper()
+        if name not in {"DIV", "DIVIDE"}:
+            continue
+        inputs = [
+            int(value) for value in op.get("inputs", [])
+            if int(value) >= 0
+        ]
+        outputs = [
+            int(value) for value in op.get("outputs", [])
+            if int(value) >= 0
+        ]
+        input_records = [
+            describe_tensor(
+                tensor_index,
+                "numerator" if slot == 0 else "denominator" if slot == 1 else f"input_{slot}",
+            )
+            for slot, tensor_index in enumerate(inputs)
+        ]
+        operators.append({
+            "node_index": int(op.get("index", ordinal)),
+            "operator": name,
+            "inputs": input_records,
+            "outputs": [describe_tensor(tensor_index, "output") for tensor_index in outputs],
+        })
+    return {
+        "status": "AVAILABLE",
+        "div_count": len(operators),
+        "operators": operators[:64],
+        "truncated": len(operators) > 64,
+        "runtime_values_requested": bool(include_runtime_values),
+    }
 
 
 def quantize_input(value, detail):
@@ -713,7 +910,16 @@ def run_litert(interpreter, image):
         raise RuntimeError(f"Expected one LiteRT input, found {len(details)}")
     input_detail = details[0]
     interpreter.set_tensor(input_detail["index"], quantize_input(image, input_detail))
-    interpreter.invoke()
+    try:
+        interpreter.invoke()
+    except Exception as exc:
+        diagnostics = collect_div_operator_diagnostics(
+            interpreter, include_runtime_values=True
+        )
+        raise RuntimeError(
+            "LiteRT invoke failed after input was set; quantized DIV nodes: "
+            + json.dumps(diagnostics, sort_keys=True)
+        ) from exc
     outputs = interpreter.get_output_details()
     if len(outputs) != 2:
         raise RuntimeError(f"Expected two SimCC outputs, found {len(outputs)}")
@@ -975,6 +1181,9 @@ def main() -> int:
     import torch
     torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
     model = build_torch_model(args.config, args.checkpoint)
+    module_modes = {
+        "source_model": assert_source_model_eval(model, "RTMPose-M Hand source model")
+    }
     sample = load_crop(calibration[0])
     sample_args = (torch.from_numpy(sample),)
 
@@ -990,10 +1199,17 @@ def main() -> int:
         get_symmetric_quantization_config(is_per_channel=True, is_dynamic=False)
     )
     exported, pt2e_capture_api = capture_model_for_pt2e(model, sample_args, torch)
+    module_modes["captured_graph"] = module_training_summary(exported)
     prepared = prepare_pt2e(exported, pt2e_quantizer)
+    module_modes["prepared_pt2e"] = mark_export_graph_eval(
+        prepared, "prepared PT2E graph"
+    )
     for image_path in calibration:
         prepared(torch.from_numpy(load_crop(image_path)))
     quantized_model = convert_pt2e(prepared, fold_quantize=False)
+    module_modes["converted_pt2e"] = mark_export_graph_eval(
+        quantized_model, "converted PT2E graph"
+    )
     edge_model = litert_torch.convert(
         quantized_model, sample_args,
         quant_config=QuantConfig(pt2e_quantizer=pt2e_quantizer),
@@ -1033,7 +1249,42 @@ def main() -> int:
     for image_path in validation:
         image = load_crop(image_path)
         torch_reference = run_torch(model, image)
-        int8_prediction = run_litert(interpreter, image)
+        try:
+            int8_prediction = run_litert(interpreter, image)
+        except Exception as exc:
+            report_path = args.report or args.output.with_suffix(".report.json")
+            failure_report = {
+                "status": "LITERT_INFERENCE_FAILED",
+                "runtime_eligible": False,
+                "smoke_test": bool(args.smoke_test),
+                "error": f"{type(exc).__name__}: {exc}",
+                "failed_validation_crop": str(image_path),
+                "failed_validation_crop_sha256": sha256_file(image_path),
+                "model": str(args.output.resolve()),
+                "model_size_bytes": args.output.stat().st_size,
+                "model_sha256": sha256_file(args.output),
+                "source_checkpoint_sha256": source_hashes["checkpoint"],
+                "source_config_sha256": source_hashes["config"],
+                "pt2e_capture_api": pt2e_capture_api,
+                "module_modes": module_modes,
+                "inputs": input_records,
+                "outputs": output_records,
+                "operator_graph_audit": {
+                    "status": graph_audit.get("status"),
+                    "operator_count": graph_audit.get("operator_count"),
+                    "float_compute_operator_count": graph_audit.get("float_compute_operator_count"),
+                    "errors": graph_audit.get("errors", []),
+                },
+                "div_operator_diagnostics": collect_div_operator_diagnostics(
+                    interpreter, include_runtime_values=True
+                ),
+            }
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            report_path.write_text(
+                json.dumps(failure_report, indent=2) + "\n", encoding="utf-8"
+            )
+            print(json.dumps(failure_report, indent=2))
+            raise
         torch_metrics.append(compare_predictions(torch_reference, int8_prediction))
         if fp16_interpreter is not None:
             fp16_prediction = run_litert(fp16_interpreter, image)

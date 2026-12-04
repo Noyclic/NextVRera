@@ -2,6 +2,14 @@
 
 ## 2026-12-04
 
+### RTMPose-M Hand PT2E capture mode and inference-failure diagnostics
+- Keep the official eager RTMPose-M Hand source model in eval mode, then explicitly mark every captured, prepared and converted PT2E GraphModule as eval metadata before LiteRT conversion. PyTorch 2.10's `torch.export.export(...).module()` defaults its GraphModule training flag to true and its `.eval()` method is unsupported; the captured graph already contains the source model's eval-time computation, so the exporter updates only module-mode metadata.
+- Add a regression test that proves exported graph mode can be corrected without invoking the unsupported `.eval()` method.
+- Add bounded diagnostics for every TFLite `DIV` node: node index, numerator/denominator tensor names, shapes, dtypes, affine scales/zero-points and best-effort runtime value summaries. A denominator whose quantized values all equal its zero-point is explicitly identified as representing zero.
+- Persist a machine-readable smoke report before aborting on LiteRT invoke failure, including the failing validation-crop hash, model/checkpoint hashes, module modes and DIV-node diagnostics. The failure remains fail-closed; no operator is silently replaced or excluded.
+- These changes diagnose the observed node 363 CPU invoke failure; they do not yet establish INT8 parity, production image calibration, QNN placement or Redmi-device success.
+
+
 ### RTMPose-M Hand / selective upstream model construction
 - Avoid the public MMPose init_model path in the exporter smoke preflight because MMPose 1.3.2 eagerly imports unrelated detector and transformer heads that require mmcv._ext, which mmcv-lite intentionally does not ship.
 - Import the real upstream RTMCCHead, its actual normalization/GAU helpers and required codec/evaluation utilities through narrow namespace packages; keep the genuine MMDetection CSPNeXt registry/class path.
