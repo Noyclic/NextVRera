@@ -143,3 +143,33 @@ Reference material:
 Do not assume the published FP16 file can be converted directly to INT8 without
 reconstructing the PyTorch module. The reference's graph rewrites and
 preprocessing are part of the reproducible model definition.
+
+
+### Ground-truth landmark accuracy (separate from PTQ parity)
+
+Open Images validation measures agreement between the FP32 and INT8 outputs
+on realistic, source-disjoint hand crops; its bounding boxes are not joint
+labels. A true accuracy result requires a separate authorized 21-keypoint
+validation dataset. The new `evaluate_landmark_accuracy.py` accepts a
+schema-1 manifest with dataset name, exact license, source URL, attribution,
+validation/test split, coordinate space `crop_256_pixels`, the canonical
+MMPose Hand5 keypoint order, and per-image SHA-256 plus 21
+`[x,y,visibility]` labels.
+
+The evaluator accepts only already-prepared 256x256 square crops, requires the
+ground-truth labels to be expressed in the exact same crop coordinate space,
+checks paths/hashes/keypoint order/license metadata, runs the integer model
+through the LiteRT CPU interpreter, and reports mean/median/P95/max pixel error
+plus PCK@2/@4/@8. Visibility 0 is ignored; 1 and 2 are scored. It deliberately
+does not invent an accuracy acceptance threshold or mark the model
+runtime-eligible. CPU accuracy measurement does not establish QNN HTP/DSP
+placement or sustained on-device performance.
+
+Example:
+```bash
+python tools/rtmpose-int8/evaluate_landmark_accuracy.py \\
+  --model build/rtmpose-hand-int8.tflite \\
+  --images-dir data/hand-landmarks/validation \\
+  --manifest data/hand-landmarks/validation.json \\
+  --report build/rtmpose-landmark-accuracy.json
+```
