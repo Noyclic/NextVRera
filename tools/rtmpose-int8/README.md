@@ -194,3 +194,59 @@ These are configurable with `--max-mean-error-px`, `--max-p95-error-px`,
 ground-truth accuracy claims: parity only measures agreement with the source
 model. A passing candidate still needs labeled accuracy review and strict QNN
 HTP and DSP device tests before runtime integration.
+
+
+## Ground-truth 21-landmark accuracy evaluator
+
+Reference parity and actual landmark accuracy are different measurements.
+Open Images V7 provides hand bounding boxes only, so it is appropriate for
+realistic calibration and FP32-vs-INT8 parity, not a 21-point accuracy claim.
+
+For a separate licensed/authorized 21-landmark validation set, prepare exact
+256x256 hand crops and transform every annotation into that same crop pixel
+space using the pinned Hand5 inference transform. The manifest schema is:
+
+```json
+{
+  "schema_version": 1,
+  "dataset": {
+    "name": "Dataset name",
+    "license": "Exact license identifier or URL",
+    "source_url": "https://dataset.example",
+    "attribution": "Required dataset/creator attribution"
+  },
+  "split": "validation",
+  "coordinate_space": "crop_256_pixels",
+  "keypoint_names": ["wrist", "thumb1", "...", "pinky_finger4"],
+  "samples": [
+    {
+      "image": "hand-0001.png",
+      "image_sha256": "<64 lowercase hex characters>",
+      "keypoints": [[12.0, 34.0, 2]]
+    }
+  ]
+}
+```
+
+The `keypoint_names` array must contain all 21 names in the exact MMPose
+Hand5 order. Each sample must contain 21 `[x, y, visibility]` triples;
+visibility 0 is ignored, while 1 and 2 are scored. Images must be 256x256,
+paths must remain inside the image directory, and SHA-256 hashes are verified.
+The evaluator rejects missing license/attribution metadata, duplicate images,
+wrong keypoint order, path traversal and malformed coordinates.
+
+Run the LiteRT CPU measurement after generating an actual integer candidate:
+
+```bash
+python tools/rtmpose-int8/evaluate_landmark_accuracy.py \\
+  --model build/rtmpose-hand-int8.tflite \\
+  --images-dir data/hand-landmarks/validation \\
+  --manifest data/hand-landmarks/validation.json \\
+  --report build/rtmpose-landmark-accuracy.json
+```
+
+The report includes mean/median/P95/max pixel error and PCK@2/@4/@8. It does
+not invent an acceptance threshold, certify the dataset license, prove DSP/HTP
+placement, or declare runtime eligibility. This evaluator expects pre-cropped
+images and labels in the same 256x256 coordinate frame; raw-image annotations
+must first be transformed with the model's exact crop geometry.
