@@ -22,6 +22,8 @@ from PIL import Image, ImageOps
 MANIFEST_NAME = "openimages_hand_rois_manifest.json"
 IMAGE_SIZE = 256
 DEFAULT_LICENSE = "CC BY 2.0"
+# MMPose v1.3.2 GetBBoxCenterScale default used by the pinned Hand5 val pipeline.
+DEFAULT_CONTEXT_SCALE = 1.25
 
 
 def open_csv_text(path: Path) -> TextIO:
@@ -230,7 +232,7 @@ def collect_hand_candidates(
 def make_square_hand_crop(
     image: Image.Image,
     box_xyxy_normalized: list[float],
-    context_scale: float = 1.35,
+    context_scale: float = DEFAULT_CONTEXT_SCALE,
     output_size: int = IMAGE_SIZE,
 ) -> Image.Image:
     if not 1.0 <= context_scale <= 3.0:
@@ -289,7 +291,7 @@ def prepare_hand_rois(
     min_samples: int = 32,
     seed: int = 20261204,
     allowed_license: str = DEFAULT_LICENSE,
-    context_scale: float = 1.35,
+    context_scale: float = DEFAULT_CONTEXT_SCALE,
     image_list_output: Path | None = None,
     image_list_only: bool = False,
 ) -> dict:
@@ -321,6 +323,9 @@ def prepare_hand_rois(
         "schema_version": 1,
         "status": "FAILED",
         "dataset": "Open Images V7",
+        "annotation_scope": "human_hand_bounding_boxes_only",
+        "landmark_ground_truth_available": False,
+        "validation_scope": "calibration_and_fp32_vs_int8_parity_only",
         "split": split,
         "label_name": "Human hand",
         "label_mid": hand_mid,
@@ -396,7 +401,7 @@ def main() -> int:
     parser.add_argument("--min-samples", type=int, default=32)
     parser.add_argument("--seed", type=int, default=20261204)
     parser.add_argument("--allowed-license", default=DEFAULT_LICENSE)
-    parser.add_argument("--context-scale", type=float, default=1.35)
+    parser.add_argument("--context-scale", type=float, default=DEFAULT_CONTEXT_SCALE)
     args = parser.parse_args()
     if args.max_samples < 1 or args.min_samples < 1:
         parser.error("sample limits must be positive.")
