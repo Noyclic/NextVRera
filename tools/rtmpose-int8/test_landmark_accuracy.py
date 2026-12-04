@@ -151,5 +151,47 @@ class LandmarkAccuracyEvaluationTests(unittest.TestCase):
             validate_manifest(document)
 
 
+    def test_accuracy_report_separates_occluded_and_visible_joints(self):
+        truth = [[float(i), float(i), 2] for i in range(21)]
+        truth[0][2] = 1
+        prediction = [[float(i), float(i)] for i in range(21)]
+        prediction[0] = [10.0, 0.0]
+        prediction[1] = [1.0, 1.0]
+        scored = score_sample(prediction, truth)
+        aggregate = aggregate_scores([scored])
+        self.assertEqual(aggregate["by_visibility"]["labelled_occluded"]["labelled_joint_count"], 1)
+        self.assertEqual(aggregate["by_visibility"]["labelled_occluded"]["mean_error_px"], 10.0)
+        self.assertEqual(aggregate["by_visibility"]["visible"]["labelled_joint_count"], 20)
+        self.assertEqual(aggregate["by_visibility"]["visible"]["mean_error_px"], 0.0)
+        self.assertEqual(aggregate["labelled_joint_count"], 21)
+
+    def test_accuracy_scorer_rejects_invalid_visibility_instead_of_truncating(self):
+        truth = [[float(i), float(i), 2] for i in range(21)]
+        prediction = [[float(i), float(i)] for i in range(21)]
+        truth[4][2] = 1.5
+        with self.assertRaisesRegex(ValueError, "Visibility"):
+            score_sample(prediction, truth)
+        truth[4][2] = True
+        with self.assertRaisesRegex(ValueError, "Visibility"):
+            score_sample(prediction, truth)
+
+    def test_accuracy_scorer_rejects_nonfinite_prediction_coordinates(self):
+        truth = [[float(i), float(i), 2] for i in range(21)]
+        prediction = [[float(i), float(i)] for i in range(21)]
+        prediction[9] = [float("nan"), 9.0]
+        with self.assertRaisesRegex(ValueError, "Non-finite"):
+            score_sample(prediction, truth)
+
+    def test_unlabelled_joint_is_explicitly_reported_without_fake_zero_error(self):
+        truth = [[float(i), float(i), 2] for i in range(21)]
+        truth[20][2] = 0
+        prediction = [[float(i), float(i)] for i in range(21)]
+        scored = score_sample(prediction, truth)
+        aggregate = aggregate_scores([scored])
+        self.assertEqual(aggregate["per_joint"]["pinky_finger4"]["status"], "NO_LABELS")
+        self.assertEqual(aggregate["per_joint"]["pinky_finger4"]["labelled_joint_count"], 0)
+        self.assertEqual(aggregate["by_visibility"]["labelled_occluded"]["status"], "NO_LABELS")
+
+
 if __name__ == "__main__":
     unittest.main()
