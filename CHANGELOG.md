@@ -2,6 +2,9 @@
 
 ## 2026-12-04
 
+### XR Shell / emulator smoke screenshot coverage
+- Save the real Mode Selector screen as `mode-selection.png` after the UI test confirms it is visible; satisfy the emulator artifact contract without weakening the navigation assertions.
+
 ### EndGVR / correct OpenSaberVR Android plugin selection
 - Correct the source profile: Unity enables `Assets/Oculus/VR/Plugins/1.41.0/Android/OVRPlugin.aar` (550,862 bytes, blob `62ef1fd821bdb2714b7dd4af712103984a23f533`) and disables the AndroidUniversal AAR (1,131,616 bytes, blob `b21f86ec985ca0976d1e292f57cb21c83d20fb34`).
 - Reclassify the previously measured 52 undefined `vrapi_*` imports / 75 companion exports as disabled-Universal reference-only data. The enabled Android AAR and distributed APK native contents remain not yet parsed.

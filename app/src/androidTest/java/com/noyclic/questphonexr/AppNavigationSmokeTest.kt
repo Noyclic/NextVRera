@@ -161,6 +161,7 @@ class AppNavigationSmokeTest {
             "The secondary mode selector could not be opened from XR Shell",
             device.wait(Until.hasObject(By.text("Выбери режим")), 5_000)
         )
+        saveScreenshot(context, device, "mode-selection.png")
         device.pressBack()
         assertTrue(
             "Returning from the mode selector did not restore XR Shell",
