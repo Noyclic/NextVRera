@@ -93,11 +93,9 @@ def build_candidates(document: dict, hand_side: str = "both") -> tuple[list[dict
         for side in selected_sides:
             valid_field, box_field, points_field = HAND_KEYPOINT_FIELDS[side]
             valid_value = annotation.get(valid_field)
-            # COCO-WholeBody JSON encodes *_valid as integer 0/1. Accept
-            # that documented representation plus native bool fixtures, but
-            # reject strings, floats and out-of-domain values.
-            is_valid = valid_value is True or (type(valid_value) is int and valid_value == 1)
-            if not is_valid:
+            # The upstream COCO-WholeBody schema declares *_valid as bool.
+            # Do not coerce numeric/string lookalikes into valid annotations.
+            if not isinstance(valid_value, bool) or not valid_value:
                 skipped[f"{side}_invalid_or_unlabelled"] += 1
                 continue
             box = annotation.get(box_field)
