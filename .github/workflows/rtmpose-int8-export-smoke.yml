@@ -189,12 +189,20 @@ jobs:
             --output build/rtmpose-hand-pt2e-reference-not-run.tflite
 
       - name: Install isolated LiteRT Quantizer environment
+        timeout-minutes: 25
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+          PIP_DEFAULT_TIMEOUT: "45"
         run: |
+          set -euo pipefail
+          mkdir -p build
           python -m venv .venv-litert-quantizer
-          .venv-litert-quantizer/bin/python -m pip install --upgrade pip
-          .venv-litert-quantizer/bin/python -m pip install \
-            -r tools/rtmpose-int8/requirements-quantizer.txt
-          .venv-litert-quantizer/bin/python -m pip check
+          {
+            .venv-litert-quantizer/bin/python -m pip install --upgrade pip --retries 4 --timeout 45
+            .venv-litert-quantizer/bin/python -m pip install --prefer-binary --retries 4 --timeout 45 \
+              -r tools/rtmpose-int8/requirements-quantizer.txt
+            .venv-litert-quantizer/bin/python -m pip check
+          } 2>&1 | tee build/quantizer-install.log
 
       - name: Run LiteRT static INT8 post-training quantizer smoke
         run: |
