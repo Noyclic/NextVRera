@@ -54,6 +54,27 @@ Static ELF inspection found the following for both ABIs:
 
 The selected AndroidUniversal AAR contains an `libOVRPlugin.so` with **52 unique undefined `vrapi_*` imports**. This is measured link-time evidence for the selected Unity source AAR, not direct proof of which ABI variants ended up in the distributed APK or that every function is reached during a game session.
 
+### Verified ELF symbol and dependency audit — 2026-12-04
+
+A dedicated GitHub Actions workflow downloaded the exact AARs from the pinned upstream commit, checked Git blob SHA-1 and byte size, checked Unity Android importer flags, and inspected the contained ELF files with GNU `readelf`. It emitted JSON and Markdown artifacts only; no vendor binary was copied into NextVRera.
+
+| AAR | Android importer | SHA-256 | Native variants |
+| --- | --- | --- | --- |
+| Selected AndroidUniversal | enabled | `833fc1c08b5792fb66db99a27b0ee695217f9978c82ceadb03ba700f75083bc2` | ARM64 and ARMv7 OVRPlugin/VrApi pairs |
+| Ordinary Android | disabled | `edfb9c972ea782e4c9862b121ef2615e704352409f0a42228cdc8666c07b9404` | ARMv7 pair only |
+
+The selected OVRPlugin ELF exports **407 global/weak `ovrp_*` symbols** and imports **52 undefined `vrapi_*` symbols**. The companion `libvrapi.so` exports **75 global/weak `vrapi_*` symbols**. The 52 imports resolve against the companion with **zero unresolved symbols** on both `arm64-v8a` and `armeabi-v7a`.
+
+| ABI | Consumer | Imports | Companion exports | Unresolved | Static result |
+| --- | --- | ---: | ---: | ---: | --- |
+| `arm64-v8a` | `libOVRPlugin.so` → `libvrapi.so` | 52 | 75 | 0 | `RESOLVED_IN_APK` |
+| `armeabi-v7a` | `libOVRPlugin.so` → `libvrapi.so` | 52 | 75 | 0 | `RESOLVED_IN_APK` |
+
+This separates two ABI surfaces: the managed Unity OVRPlugin wrapper resolves into 407 `ovrp_*` exports already present in `libOVRPlugin.so`; the native linker dependency that a compatibility implementation must study is the **52-symbol `vrapi_*` import surface**. The count alone is not enough to implement it: each C ABI signature, struct layout, calling convention and lifecycle behavior must be checked against the matching public API/header contract.
+
+The ordinary Android AAR is disabled and contains only an ARMv7 pair in the inspected archive. The selected AndroidUniversal AAR has ARM64 and ARMv7 pairs but no x86 JNI pair. Since Unity's project flags request ARMv7 + X86, this remains a possible x86 player coverage mismatch. It is not proof that the final distributed APK is broken: the APK may filter targets or package different native content. The final APK has not been retrieved or inspected.
+
+
 ### Measured VrApi imports used by OVRPlugin
 
 ```text

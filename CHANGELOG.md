@@ -5,6 +5,13 @@
 ### XR Shell / emulator smoke screenshot coverage
 - Save the real Mode Selector screen as `mode-selection.png` after the UI test confirms it is visible; satisfy the emulator artifact contract without weakening the navigation assertions.
 
+### EndGVR / automated OpenSaberVR AAR linker audit
+- Add a separate GitHub Actions workflow that pins the OpenSaberVR source commit, verifies AAR Git blob hashes and importer metadata, and parses the selected and disabled OVRPlugin AAR ELF contents with GNU readelf.
+- Confirm the selected AndroidUniversal AAR has ARM64 and ARMv7 OVRPlugin/VrApi pairs; the ordinary Android AAR is disabled and contains only an ARMv7 pair.
+- Confirm the selected `libOVRPlugin.so` exports 407 global/weak `ovrp_*` symbols and imports 52 undefined `vrapi_*` symbols; its same-ABI companion `libvrapi.so` exports 75 `vrapi_*` symbols.
+- Confirm all 52 imports resolve with zero unresolved symbols on both ARM64 and ARMv7. Keep this as source-AAR static evidence, not proof of final APK contents or runtime behavior.
+- Record the possible x86 coverage gap: Unity project flags mean ARMv7 + X86, while no x86 JNI pair was present in the selected AAR. Final APK ABI layout remains NOT_VERIFIED.
+
 ### EndGVR / confirm OpenSaberVR Android plugin selection
 - Verify the pinned Unity importer metadata: AndroidUniversal OVRPlugin AAR (1,131,616 bytes, blob `b21f86ec985ca0976d1e292f57cb21c83d20fb34`) is Android-enabled; ordinary Android AAR (550,862 bytes, blob `62ef1fd821bdb2714b7dd4af712103984a23f533`) is disabled.
 - Retain the 52 undefined `vrapi_*` imports and 75 companion exports as the selected AndroidUniversal source-AAR baseline, while keeping final APK ABI contents and runtime calls NOT_VERIFIED.
