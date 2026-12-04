@@ -2,6 +2,14 @@
 
 ## 2026-12-04
 
+### RTMPose-M Hand / selective upstream model construction
+- Avoid the public MMPose init_model path in the exporter smoke preflight because MMPose 1.3.2 eagerly imports unrelated detector and transformer heads that require mmcv._ext, which mmcv-lite intentionally does not ship.
+- Import the real upstream RTMCCHead, its actual normalization/GAU helpers and required codec/evaluation utilities through narrow namespace packages; keep the genuine MMDetection CSPNeXt registry/class path.
+- Construct the pinned Hand5 backbone/head configuration directly, omit only training loss and decoding objects that are outside the raw SimCC forward graph, and preserve the original SafeRMSNorm/GAU export rewrites.
+- Load only the pinned official checkpoint through PyTorch's safe weights-only loader; fail closed if any backbone/head parameter is missing or has a shape mismatch.
+- Extend exporter preflight to run both the real CSPNeXt backbone and RTMCCHead at 256x256, verify the expected 21x512 X/Y SimCC outputs, and assert that mmcv._ext was not imported. This remains a synthetic conversion smoke, not an accuracy or device-placement claim.
+
+
 ### RTMPose-M Hand INT8 CI dependency fix
 - Install the pinned NumPy 1.26.4 dependency before the shared RTMPose Python regression suite in Android CI. This matches the dedicated exporter-smoke environment and prevents the scoped legacy-chumpy compatibility helper from failing during tests that run before the heavy export dependencies are installed.
 - Keep the existing Pillow crop-audit dependency and all test coverage; this changes only CI environment setup and does not alter model/export behavior or runtime dependencies.
