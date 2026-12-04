@@ -5,7 +5,7 @@
 ### RTMPose-M Hand / selective upstream model construction
 - Avoid the public MMPose init_model path in the exporter smoke preflight because MMPose 1.3.2 eagerly imports unrelated detector and transformer heads that require mmcv._ext, which mmcv-lite intentionally does not ship.
 - Import the real upstream RTMCCHead, its actual normalization/GAU helpers and required codec/evaluation utilities through narrow namespace packages; keep the genuine MMDetection CSPNeXt registry/class path.
-- Construct the pinned Hand5 backbone/head configuration directly, omit only training loss and decoding objects that are outside the raw SimCC forward graph, and preserve the original SafeRMSNorm/GAU export rewrites.
+- Construct the pinned Hand5 backbone/head configuration directly, retain the real configured KLDiscretLoss required by RTMCCHead construction (it is not called by raw forward), omit decoder construction, and preserve the original SafeRMSNorm/GAU export rewrites.
 - Load only the pinned official checkpoint through PyTorch's safe weights-only loader; fail closed if any backbone/head parameter is missing or has a shape mismatch.
 - Extend exporter preflight to run both the real CSPNeXt backbone and RTMCCHead at 256x256, verify the expected 21x512 X/Y SimCC outputs, and assert that mmcv._ext was not imported. This remains a synthetic conversion smoke, not an accuracy or device-placement claim.
 
@@ -149,3 +149,4 @@
   on device.
 - Kept camera selection policy unchanged: the front camera remains opt-in and is never enabled
   automatically.
+- Register the upstream KLDiscretLoss module selectively from MMPose's classification-loss source instead of importing the broad losses catalogue or passing None to MMEngine's registry; keep the decoder disabled for raw SimCC export.
