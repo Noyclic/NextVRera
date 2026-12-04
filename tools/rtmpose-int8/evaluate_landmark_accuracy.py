@@ -15,6 +15,7 @@ import json
 import math
 import statistics
 import sys
+from urllib.parse import urlparse
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -111,6 +112,26 @@ def validate_manifest(document: Any) -> list[dict]:
             clean_points.append([x, y, visibility])
         if visible_count == 0:
             raise ValueError(f"Sample {index} has no labelled keypoints.")
+        if dataset.get("source_dataset") == "COCO-WholeBody":
+            provenance_fields = (
+                "source_image_id", "source_annotation_id", "source_image_url",
+                "image_license_id", "image_license_name", "image_license_url",
+                "hand_side",
+            )
+            for field in provenance_fields:
+                value = sample.get(field)
+                if not isinstance(value, (str, int)) or not str(value).strip():
+                    raise ValueError(
+                        f"COCO-WholeBody sample {index} requires per-image provenance field {field!r}."
+                    )
+            if sample["hand_side"] not in {"left", "right"}:
+                raise ValueError(f"COCO-WholeBody sample {index} has invalid hand_side.")
+            for field in ("source_image_url", "image_license_url"):
+                url = urlparse(str(sample[field]))
+                if url.scheme not in {"http", "https"} or not url.netloc:
+                    raise ValueError(
+                        f"COCO-WholeBody sample {index} has invalid {field}."
+                    )
         normalized.append({
             "image": normalized_path,
             "image_sha256": digest,
@@ -248,14 +269,22 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
         predicted = decoded_coordinates(*simcc).tolist()
         scored = score_sample(predicted, sample["keypoints"])
         per_sample.append(scored)
-        sample_summaries.append({
+        sample_summary = {
             "image": sample["image"],
             "image_sha256": sample["image_sha256"],
             "labelled_joint_count": scored["labelled_joint_count"],
             "mean_error_px": scored["mean_error_px"],
             "pck_4px_percent": scored["pck_4px_percent"],
             "max_error_px": scored["max_error_px"],
-        })
+        }
+        for field in (
+            "source_image_id", "source_annotation_id", "source_image_url",
+            "image_license_id", "image_license_name", "image_license_url",
+            "hand_side",
+        ):
+            if field in sample:
+                sample_summary[field] = sample[field]
+        sample_summaries.append(sample_summary)
 
     report = {
         "schema_version": 1,

@@ -258,3 +258,52 @@ LiteRT interpreter path and report generation only. The generated landmark
 coordinates are arbitrary dummy labels; the workflow marks the report
 `SMOKE_EVALUATOR_PLUMBING_ONLY`, and its error/PCK metrics have no accuracy
 meaning.
+
+
+## COCO-WholeBody 21-point hand validation import
+
+COCO-WholeBody provides left/right hand boxes and 21 2D keypoints per valid
+hand. Its upstream repository states that the dataset is for research and
+non-commercial use only; it identifies the annotations as CC BY 4.0, while
+the source images remain separately licensed by their owners. Commercial use
+of annotations requires permission from the listed rights holder. See the
+[official terms](https://github.com/jin-s13/COCO-WholeBody#terms-of-use) and
+the [annotation format](https://github.com/jin-s13/COCO-WholeBody/blob/master/data_format.md).
+
+No images or annotations are downloaded automatically or stored in this
+repository. After obtaining the dataset independently and confirming that its
+terms fit the intended use, prepare local validation crops:
+
+```bash
+python tools/rtmpose-int8/prepare_coco_wholebody_hand_validation.py \
+  --annotations data/coco_wholebody_val_v1.0.json \
+  --images-dir data/coco/val2017 \
+  --output-dir data/hand-landmarks/coco-wholebody-validation \
+  --split validation \
+  --max-samples 1024 \
+  --allow-research-noncommercial
+```
+
+The importer refuses to run without the explicit non-commercial acknowledgement,
+requires an image-level license URL/name and source URL for every retained image,
+skips invalid/unlicensed/missing samples, checks source image dimensions and safe
+paths, and stores each image's source/license provenance in the manifest and
+evaluator report. The generated images are local derivatives and must retain
+their source-image terms. They must not be uploaded into this public repository.
+
+Evaluate an existing INT8 candidate:
+
+```bash
+python tools/rtmpose-int8/evaluate_landmark_accuracy.py \
+  --model build/rtmpose-hand-int8-litert-ptq.tflite \
+  --images-dir data/hand-landmarks/coco-wholebody-validation \
+  --manifest data/hand-landmarks/coco-wholebody-validation/landmark_ground_truth_manifest.json \
+  --report build/rtmpose-coco-wholebody-landmark-accuracy.json
+```
+
+This is a non-commercial research benchmark path, not a blanket license grant
+for NextVRera or its model. It does not retrain the checkpoint. COCO-WholeBody
+is primarily a whole-body dataset rather than a purpose-built hand-only
+close-up benchmark, so report sample count and visible-joint coverage and
+treat the result as one external-domain evaluation, not proof of camera
+tracking quality.

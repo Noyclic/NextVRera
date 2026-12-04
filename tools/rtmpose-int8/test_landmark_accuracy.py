@@ -76,6 +76,24 @@ class LandmarkAccuracyEvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly 21"):
             validate_manifest(document)
 
+    def test_coco_wholebody_requires_and_preserves_per_image_license_provenance(self):
+        document = self.make_document("a" * 64)
+        document["dataset"]["source_dataset"] = "COCO-WholeBody"
+        sample = document["samples"][0]
+        sample.update({
+            "source_image_id": "123",
+            "source_annotation_id": "456",
+            "source_image_url": "https://flickr.example/source/123",
+            "image_license_id": "4",
+            "image_license_name": "CC BY 4.0",
+            "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
+            "hand_side": "left",
+        })
+        self.assertEqual(len(validate_manifest(document)), 1)
+        del sample["image_license_url"]
+        with self.assertRaisesRegex(ValueError, "image_license_url"):
+            validate_manifest(document)
+
     def test_manifest_requires_license_and_source_attribution(self):
         document = self.make_document("a" * 64)
         document["dataset"]["license"] = ""

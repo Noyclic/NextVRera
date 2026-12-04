@@ -112,6 +112,18 @@ class CocoWholeBodyHandImportTests(unittest.TestCase):
         self.assertAlmostEqual(transformed[0][0], expected)
         self.assertEqual(transformed[1], [0.0, 0.0, 0])
 
+    def test_crop_geometry_matches_shared_openimages_crop_transform(self):
+        from prepare_coco_wholebody_hand_validation import crop_geometry
+        width, height = 100, 80
+        box = [0.123, 0.21, 0.667, 0.88]
+        left, top, side = crop_geometry(width, height, box, 1.25)
+        left_px, right_px = box[0] * width, box[2] * width
+        top_px, bottom_px = box[1] * height, box[3] * height
+        expected_side = max(16, int(round(max(right_px-left_px, bottom_px-top_px) * 1.25)))
+        self.assertEqual(side, expected_side)
+        self.assertEqual(left, int(round((left_px+right_px)/2 - side/2)))
+        self.assertEqual(top, int(round((top_px+bottom_px)/2 - side/2)))
+
 
 if __name__ == "__main__":
     unittest.main()

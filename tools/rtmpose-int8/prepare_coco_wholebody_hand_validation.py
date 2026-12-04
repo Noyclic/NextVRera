@@ -180,15 +180,21 @@ def choose_candidates(candidates: list[dict], maximum: int, seed: int) -> list[d
 def crop_geometry(
     image_width: int,
     image_height: int,
-    box_xywh: list[float],
+    box_xyxy_normalized: list[float],
     context_scale: float,
 ) -> tuple[int, int, int]:
-    x, y, width, height = box_xywh
-    side = max(16, int(round(max(width, height) * context_scale)))
-    center_x, center_y = x + width / 2.0, y + height / 2.0
-    left = int(round(center_x - side / 2.0))
-    top = int(round(center_y - side / 2.0))
-    return left, top, side
+    # Keep these operations identical to make_square_hand_crop(), including
+    # normalized-coordinate round trips and integer crop origin selection.
+    x_min, y_min, x_max, y_max = box_xyxy_normalized
+    left_px, right_px = x_min * image_width, x_max * image_width
+    top_px, bottom_px = y_min * image_height, y_max * image_height
+    box_width, box_height = right_px - left_px, bottom_px - top_px
+    side = max(16, int(round(max(box_width, box_height) * context_scale)))
+    center_x = (left_px + right_px) / 2.0
+    center_y = (top_px + bottom_px) / 2.0
+    crop_left = int(round(center_x - side / 2.0))
+    crop_top = int(round(center_y - side / 2.0))
+    return crop_left, crop_top, side
 
 
 def transform_keypoints(
@@ -355,7 +361,7 @@ def prepare_coco_wholebody_hand_validation(
             crop_left, crop_top, crop_side = crop_geometry(
                 candidate["image_width"],
                 candidate["image_height"],
-                candidate["bbox_xywh"],
+                normalized_box,
                 context_scale,
             )
             keypoints = transform_keypoints(

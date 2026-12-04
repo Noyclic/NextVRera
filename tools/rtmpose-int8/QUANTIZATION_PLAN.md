@@ -173,3 +173,20 @@ python tools/rtmpose-int8/evaluate_landmark_accuracy.py \
   --manifest data/hand-landmarks/validation.json \
   --report build/rtmpose-landmark-accuracy.json
 ```
+
+
+### COCO-WholeBody 21-point local validation adapter
+
+A local-only importer is available for COCO-WholeBody V1.0. It uses the official
+left/right hand box and 21-point labels, transforms points into the exact
+256x256 crop pixel coordinates, and records the image's own license ID/name/URL
+plus source URL in every sample. The evaluator requires and preserves this
+provenance for COCO-WholeBody records.
+
+The dataset maintainer's terms state research/non-commercial use only for the
+dataset annotations, with image rights separately governed by the source
+Flickr/COCO image terms. Therefore the importer requires
+`--allow-research-noncommercial`, downloads nothing, stores no imagery in Git,
+and must not be used where those restrictions do not fit. This does not grant
+commercial rights to the hand annotations or individual images. Use an
+independently authorized dataset for any commercial validation path.

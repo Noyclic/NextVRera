@@ -2,6 +2,10 @@
 
 ## 2026-12-04
 
+### RTMPose-M Hand: add local, license-gated COCO-WholeBody 21-point validation import
+- Add a local importer for COCO-WholeBody left/right 21-point hand labels. It requires explicit research/non-commercial acknowledgement, verifies per-image license metadata/source URLs, checks paths/dimensions, aligns crop geometry to the shared ROI helper and records per-sample provenance.
+- Strengthen the ground-truth evaluator to require and retain image-level license/source data for COCO-WholeBody samples; no dataset files are downloaded or committed.
+
 ### RTMPose-M Hand: exercise the labelled evaluator against the INT8 artifact in CI
 - Extend exporter smoke with an end-to-end LiteRT CPU invocation through the ground-truth evaluator, using generated dummy labels only to test loading, tensor contract, inference and report generation.
 - Require the synthetic source marker and stamp the report `SMOKE_EVALUATOR_PLUMBING_ONLY`; dummy landmark errors/PCK are explicitly meaningless and never count as accuracy validation.
