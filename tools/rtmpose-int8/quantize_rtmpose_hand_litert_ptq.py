@@ -192,7 +192,7 @@ def main() -> int:
     }
     try:
         import numpy as np
-        from litert_quantizer import calibrator, quantizer
+        from litert_quantizer import calibrator, quantizer, recipe
 
         report["quantizer_version"] = importlib.metadata.version("litert-quantizer")
         if report["quantizer_version"] != "0.11.0":
@@ -236,7 +236,7 @@ def main() -> int:
         }
 
         quantizer_instance = quantizer.Quantizer(str(args.fp32_model))
-        quantizer_instance.load_quantization_recipe(quantizer.recipe.static_wi8_ai8())
+        quantizer_instance.load_quantization_recipe(recipe.static_wi8_ai8())
         if not quantizer_instance.need_calibration:
             raise RuntimeError("static_wi8_ai8 unexpectedly reports that calibration is not required.")
         calibration_result = quantizer_instance.calibrate(
