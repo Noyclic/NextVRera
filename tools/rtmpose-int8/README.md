@@ -217,12 +217,12 @@ space using the pinned Hand5 inference transform. The manifest schema is:
   },
   "split": "validation",
   "coordinate_space": "crop_256_pixels",
-  "keypoint_names": ["wrist", "thumb1", "...", "pinky_finger4"],
+  "keypoint_names": ["wrist", "thumb1", "thumb2", "thumb3", "thumb4", "forefinger1", "forefinger2", "forefinger3", "forefinger4", "middle_finger1", "middle_finger2", "middle_finger3", "middle_finger4", "ring_finger1", "ring_finger2", "ring_finger3", "ring_finger4", "pinky_finger1", "pinky_finger2", "pinky_finger3", "pinky_finger4"],
   "samples": [
     {
       "image": "hand-0001.png",
-      "image_sha256": "<64 lowercase hex characters>",
-      "keypoints": [[12.0, 34.0, 2]]
+      "image_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "keypoints": [[12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2]]
     }
   ]
 }
@@ -238,10 +238,10 @@ wrong keypoint order, path traversal and malformed coordinates.
 Run the LiteRT CPU measurement after generating an actual integer candidate:
 
 ```bash
-python tools/rtmpose-int8/evaluate_landmark_accuracy.py \\
-  --model build/rtmpose-hand-int8.tflite \\
-  --images-dir data/hand-landmarks/validation \\
-  --manifest data/hand-landmarks/validation.json \\
+python tools/rtmpose-int8/evaluate_landmark_accuracy.py \
+  --model build/rtmpose-hand-int8.tflite \
+  --images-dir data/hand-landmarks/validation \
+  --manifest data/hand-landmarks/validation.json \
   --report build/rtmpose-landmark-accuracy.json
 ```
 

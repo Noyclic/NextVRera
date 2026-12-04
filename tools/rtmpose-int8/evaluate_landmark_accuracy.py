@@ -204,7 +204,7 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
     tool_dir = Path(__file__).resolve().parent
     if str(tool_dir) not in sys.path:
         sys.path.insert(0, str(tool_dir))
-    from export_rtmpose_hand_int8 import decoded_coordinates, load_crop, run_litert
+    from export_rtmpose_hand_int8 import decoded_coordinates, load_crop, run_litert, tensor_record
     from validate_model import audit_operator_graph
 
     try:
@@ -220,10 +220,14 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
     outputs = interpreter.get_output_details()
     if len(inputs) != 1 or [int(x) for x in inputs[0]["shape"]] != [1, 3, 256, 256]:
         raise RuntimeError("Model input must be exactly [1,3,256,256].")
-    if inputs[0]["dtype"].__name__ not in {"int8", "uint8"}:
-        raise RuntimeError("Ground-truth INT8 evaluator requires an integer model input.")
     if len(outputs) != 2 or any([int(x) for x in item["shape"]] != [1, 21, 512] for item in outputs):
         raise RuntimeError("Model outputs must be ordered SimCC X/Y tensors [1,21,512].")
+    for label, detail in [("input", inputs[0]), ("simcc_x", outputs[0]), ("simcc_y", outputs[1])]:
+        record = tensor_record(detail)
+        if record["dtype"] not in {"int8", "uint8"} or not record["has_valid_affine_quantization"]:
+            raise RuntimeError(
+                f"Ground-truth INT8 evaluator requires valid affine integer {label} quantization metadata."
+            )
     graph_audit = audit_operator_graph(interpreter)
     if graph_audit.get("status") != "FULL_INTEGER_GRAPH_PASS":
         raise RuntimeError(

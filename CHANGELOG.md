@@ -2,6 +2,10 @@
 
 ## 2026-12-04
 
+### RTMPose-M Hand: enforce integer SimCC tensor metadata in accuracy evaluator
+- Require valid affine int8/uint8 quantization metadata on the model input and both SimCC outputs before measuring ground-truth accuracy; an integer-only internal graph alone is not enough to validate the public tensor contract.
+- Make the README manifest example complete and correct for all 21 ordered Hand5 landmarks.
+
 ### RTMPose-M Hand: add ground-truth 21-landmark evaluation harness
 - Add a separate evaluator for authorized 21-point hand-label datasets. It validates the canonical MMPose Hand5 keypoint order, declared license/source/attribution, per-image SHA-256, 256x256 crop coordinate space, visibility flags and safe relative paths.
 - Report ground-truth pixel errors and PCK@2/@4/@8 independently from FP32-vs-INT8 parity; do not infer acceptance thresholds, DSP placement or runtime eligibility from CPU metrics.

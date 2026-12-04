@@ -167,9 +167,9 @@ placement or sustained on-device performance.
 
 Example:
 ```bash
-python tools/rtmpose-int8/evaluate_landmark_accuracy.py \\
-  --model build/rtmpose-hand-int8.tflite \\
-  --images-dir data/hand-landmarks/validation \\
-  --manifest data/hand-landmarks/validation.json \\
+python tools/rtmpose-int8/evaluate_landmark_accuracy.py \
+  --model build/rtmpose-hand-int8.tflite \
+  --images-dir data/hand-landmarks/validation \
+  --manifest data/hand-landmarks/validation.json \
   --report build/rtmpose-landmark-accuracy.json
 ```
