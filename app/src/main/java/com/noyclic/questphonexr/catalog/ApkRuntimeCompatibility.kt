@@ -353,7 +353,7 @@ object ApkRuntimeCompatibility {
         val audit = ApkStaticAudit(
             nativeLibraries = packagedLibraries,
             nativeElfReports = nativeElfReports.toList(),
-            nativeLegacyDependencyChecks = NativeLegacyDependencyAuditor.inspect(nativeElfReports),
+            nativeLegacyDependencyChecks = NativeLegacyDependencyAuditor.inspect(nativeElfReports.toList()),
             sdkRuntimeMarkers = sdkRuntimeMarkers,
             manifestReferences = manifestReferences,
             metadataValues = info.vrMetadataValues.values.filter(::looksLikeXrReference).distinct().sorted(),
