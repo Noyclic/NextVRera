@@ -101,6 +101,28 @@ class RtmposeParityGateTests(unittest.TestCase):
         self.assertTrue(any("worst single-joint drift" in item for item in errors))
 
 
+class OfficialCheckpointSafeGlobalsTests(unittest.TestCase):
+    def test_allowlists_observed_numpy_dtype_classes_only(self):
+        import numpy as np
+        from export_rtmpose_hand_int8 import official_numpy_checkpoint_safe_globals
+
+        allowed = official_numpy_checkpoint_safe_globals(np)
+        self.assertIn(np.core.multiarray._reconstruct, allowed)
+        self.assertIn(np.core.multiarray.scalar, allowed)
+        self.assertIn(np.ndarray, allowed)
+        self.assertIn(np.dtype, allowed)
+
+        numpy_dtypes = getattr(np, "dtypes", None)
+        for name in ("UInt8DType", "Float32DType"):
+            dtype_class = getattr(numpy_dtypes, name, None)
+            if dtype_class is not None:
+                self.assertIn(dtype_class, allowed)
+
+        # The allowlist must not become a general-purpose pickle escape hatch.
+        import os
+        self.assertNotIn(os.system, allowed)
+
+
 class LegacyChumpyCompatibilityTests(unittest.TestCase):
     def test_numpy_and_inspect_aliases_are_scoped_and_restored(self):
         import inspect
