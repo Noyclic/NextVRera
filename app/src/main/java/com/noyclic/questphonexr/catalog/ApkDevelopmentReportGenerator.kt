@@ -264,7 +264,7 @@ internal object ApkDevelopmentReportGenerator {
         } else {
             audit.nativeLegacyDependencyChecks.forEach { check ->
                 out.appendLine(
-                    "- " + check.state.label + " · ABI=" + check.abi +
+                    "- " + check.state.name + " (" + check.state.label + ") · ABI=" + check.abi +
                         " · " + check.consumerPath + " → " + check.dependencyName +
                         " · provider=" + (check.providerPath ?: "not bundled in same ABI")
                 )
