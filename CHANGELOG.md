@@ -152,3 +152,4 @@
 - Register the upstream KLDiscretLoss module selectively from MMPose's classification-loss source instead of importing the broad losses catalogue or passing None to MMEngine's registry; keep the decoder disabled for raw SimCC export.
 - Keep exporter-smoke automation on a single push trigger for tracking branches (plus manual dispatch) and scope concurrency by Git ref, avoiding duplicate push/pull_request runs cancelling one another.
 - Fix the exporter preflight's CSPNeXt eval setup: the pinned upstream CSPNeXt.train() override returns None, so call `backbone.train(False)` separately instead of chaining `.eval()` and accidentally replacing the constructed model reference with None.
+- Add only the observed `numpy.dtypes.Float32DType` to the pinned checkpoint's PyTorch `weights_only=True` safe-global allowlist alongside the previously required UInt8 dtype; cover the allowlist with a unit test and never fall back to unrestricted pickle loading.
