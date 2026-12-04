@@ -105,36 +105,40 @@ class ProbeActivity : Activity() {
         setBusy(true)
         setStatus("QNN HTP: delegate initialization. NNAPI / XNNPACK disabled; placement is not assumed.")
         worker.execute {
-            val pair = ModelStore.installed(this)
-            if (pair == null) {
+            try {
+                val pair = ModelStore.installed(this)
+                if (pair == null) {
+                    modelsReady = false
+                    setStatus("ERROR: models are missing or failed SHA-256 verification.")
+                    return@execute
+                }
+                val results = listOf("PALM DETECTOR" to pair.detector, "HAND LANDMARK" to pair.landmark)
+                    .map { (label, file) -> label to runCatching { HtpModelProbe(this, file).use { it.run() } } }
+                val report = buildString {
+                    results.forEach { (label, result) ->
+                        append("\n[$label]\n")
+                        result.onSuccess { r ->
+                            append("QNN HTP warm-up: PASS\n")
+                            r.inputs.forEach { input -> append("Input ${input.index}: ${input.name} ${input.shape} ${input.type}\n") }
+                            r.outputs.forEach { out -> append("Output ${out.index}: ${out.name} ${out.shape} ${out.type}\n") }
+                            append("Warm-up: ${"%.2f".format(r.warmupMs)} ms\n")
+                            append("Median: ${"%.2f".format(r.medianMs)} ms · P95: ${"%.2f".format(r.p95Ms)} ms\n")
+                            append("Operator placement: ${r.placement}\n")
+                            append("Execution evidence: ${r.executionEvidence}\n")
+                            append("Note: unsupported ops may still fall back to builtin CPU kernels.\n")
+                        }.onFailure { e -> append("QNN HTP: FAIL\n${e.javaClass.simpleName}: ${e.message}\n") }
+                    }
+                    append("\nУспешный warm-up не доказывает полное размещение операций на HTP.")
+                    append("\nЭтот APK не активирует трекер EndXR.")
+                }
+                setStatus(report)
+            } catch (error: Exception) {
                 modelsReady = false
-                setStatus("ERROR: models are missing or failed SHA-256 verification.")
+                setStatus("QNN HTP PROBE FAILED\n${error.javaClass.simpleName}: ${error.message}")
+            } finally {
                 busy.set(false)
                 setBusy(false)
-                return@execute
             }
-            val results = listOf("PALM DETECTOR" to pair.detector, "HAND LANDMARK" to pair.landmark)
-                .map { (label, file) -> label to runCatching { HtpModelProbe(this, file).use { it.run() } } }
-            val report = buildString {
-                results.forEach { (label, result) ->
-                    append("\n[$label]\n")
-                    result.onSuccess { r ->
-                        append("QNN HTP warm-up: PASS\n")
-                        r.inputs.forEach { input -> append("Input ${input.index}: ${input.name} ${input.shape} ${input.type}\n") }
-                        r.outputs.forEach { out -> append("Output ${out.index}: ${out.name} ${out.shape} ${out.type}\n") }
-                        append("Warm-up: ${"%.2f".format(r.warmupMs)} ms\n")
-                        append("Median: ${"%.2f".format(r.medianMs)} ms · P95: ${"%.2f".format(r.p95Ms)} ms\n")
-                        append("Operator placement: ${r.placement}\n")
-                        append("Execution evidence: ${r.executionEvidence}\n")
-                        append("Note: unsupported ops may still fall back to builtin CPU kernels.\n")
-                    }.onFailure { e -> append("QNN HTP: FAIL\n${e.javaClass.simpleName}: ${e.message}\n") }
-                }
-                append("\nУспешный warm-up не доказывает полное размещение операций на HTP.")
-                append("\nЭтот APK не активирует трекер EndXR.")
-            }
-            setStatus(report)
-            busy.set(false)
-            setBusy(false)
         }
     }
 
