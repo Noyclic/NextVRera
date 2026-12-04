@@ -2,6 +2,14 @@
 
 ## 2026-12-04
 
+### RTMPose-M Hand: add separate FP32 → LiteRT static PTQ experiment
+- Add an optional official-checkpoint FP32 LiteRT export mode, with a bounded PyTorch-vs-LiteRT decoded-keypoint probe and a SHA-256-backed report. It can stop before the known-limited PT2E path.
+- Add an isolated Google LiteRT Quantizer 0.11.0 static INT8 PTQ runner using `static_wi8_ai8`, representative calibration payloads, a separate held-out set, per-tensor input/output quantization metadata, full operator graph audit and decoded-joint parity gates.
+- Pin `litert-quantizer==0.11.0` and `ai-edge-litert==2.3.0` in a dedicated requirements file; CI installs them in a separate virtual environment from MMPose/PyTorch/torchao.
+- Add calibration payload tests for flatbuffer and signature inputs, ambiguous signatures, empty/bad-shape samples and non-finite data.
+- Switch the default smoke workflow from the currently failing PT2E candidate to the FP32 baseline plus static LiteRT Quantizer route. Keep PT2E code for comparison; preserve synthetic smoke-only labeling. Any produced smoke candidate stays `runtime_eligible=false` even if CPU parity and integer graph checks pass; QNN and physical Redmi testing remain mandatory.
+- The separate LiteRT Quantizer is an Alpha-stage package. Its operator coverage, runtime invocation and numerical parity are not claimed until the new workflow completes.
+
 ### RTMPose-M Hand PT2E capture mode and inference-failure diagnostics
 - Keep the official eager RTMPose-M Hand source model in eval mode, then explicitly mark every captured, prepared and converted PT2E GraphModule as eval metadata before LiteRT conversion. PyTorch 2.10's `torch.export.export(...).module()` defaults its GraphModule training flag to true and its `.eval()` method is unsupported; the captured graph already contains the source model's eval-time computation, so the exporter updates only module-mode metadata.
 - Add a regression test that proves exported graph mode can be corrected without invoking the unsupported `.eval()` method.

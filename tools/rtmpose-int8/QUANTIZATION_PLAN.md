@@ -67,13 +67,26 @@ The RTMPose-M Hand model has no neck/PixelShuffle path. The reference reports
 `[1,21,512]`, and documents high PyTorch/LiteRT parity on its tested devices.
 Those numbers are reference-device results, not Redmi/Snapdragon 685 results.
 
-Google's LiteRT Torch PyTorch converter documents PT2E quantization, including
-a static mode configured with `is_dynamic=False`, representative calibration
-runs through the prepared model, and conversion with the matching
-`PT2EQuantizer` configuration. This is the preferred route to prototype
-before trying ONNX-to-TensorFlow conversion. It is not yet a proven
-full-integer QNN-compatible export: the generated TFLite I/O dtypes, scales,
-zero points, graph operators, and accuracy must still pass the gates above.
+The first PT2E experiment used LiteRT-Torch's `PT2EQuantizer` with
+`is_dynamic=False`. On the pinned RTMPose-M Hand graph it exported a TFLite
+artifact, but the interpreter audit found 154 float-connected compute
+operators out of 400, and the RTMCC `ScaleNorm` denominator at DIV node 363
+collapsed entirely to its quantized zero-point. The mode warning was fixed,
+but this experiment is not a usable full-integer route. Keep its code for
+comparison; do not make it the default exporter smoke.
+
+A separate Google AI Edge post-export quantizer is now being evaluated:
+`litert-quantizer==0.11.0` with `static_wi8_ai8`. It accepts an unquantized
+FP32 LiteRT FlatBuffer, collects activation statistics from representative
+inputs, then transforms weights and activations to integer tensors. The
+official toolkit documents support for operations including DIV, LOGISTIC,
+MUL, SQRT and RSQRT, so it is a better candidate for the RTMCC/ScaleNorm graph.
+The current CI route therefore exports an FP32 LiteRT baseline first and
+quantizes it in a separate pinned Python environment. Its smoke run uses only
+synthetic crops and can never be runtime-eligible. The toolkit is Alpha-stage;
+its successful package installation/API, operator coverage, CPU invocation,
+and parity all still need independent confirmation before considering a real
+hand-crop evaluation, QNN placement or phone deployment.
 
 Reference material:
 - [LiteRT Torch PyTorch converter and PT2E quantization](https://github.com/google-ai-edge/litert-torch/blob/main/docs/pytorch_converter/README.md)

@@ -175,7 +175,7 @@ jobs:
             --output-dir build/rtmpose-smoke-data \
             --calibration-count 24 --validation-count 12
 
-      - name: Run real-checkpoint PT2E to LiteRT INT8 smoke export
+      - name: Export clean FP32 LiteRT baseline for static PTQ
         run: |
           python tools/rtmpose-int8/export_rtmpose_hand_int8.py \
             --config configs/hand_2d_keypoint/rtmpose/hand5/rtmpose-m_8xb256-210e_hand5-256x256.py \
@@ -183,17 +183,40 @@ jobs:
             --calibration-dir build/rtmpose-smoke-data/calibration \
             --validation-dir build/rtmpose-smoke-data/validation \
             --calibration-limit 24 --validation-limit 12 \
-            --smoke-test \
-            --output build/rtmpose-hand-int8-smoke.tflite
+            --smoke-test --fp32-only --fp32-probe-limit 4 \
+            --fp32-output build/rtmpose-hand-fp32.tflite \
+            --fp32-report build/rtmpose-hand-fp32.report.json \
+            --output build/rtmpose-hand-pt2e-reference-not-run.tflite
 
-      - name: Upload smoke-only export and report
+      - name: Install isolated LiteRT Quantizer environment
+        run: |
+          python -m venv .venv-litert-quantizer
+          .venv-litert-quantizer/bin/python -m pip install --upgrade pip
+          .venv-litert-quantizer/bin/python -m pip install \
+            -r tools/rtmpose-int8/requirements-quantizer.txt
+          .venv-litert-quantizer/bin/python -m pip check
+
+      - name: Run LiteRT static INT8 post-training quantizer smoke
+        run: |
+          .venv-litert-quantizer/bin/python tools/rtmpose-int8/quantize_rtmpose_hand_litert_ptq.py \
+            --fp32-model build/rtmpose-hand-fp32.tflite \
+            --fp32-report build/rtmpose-hand-fp32.report.json \
+            --calibration-dir build/rtmpose-smoke-data/calibration \
+            --validation-dir build/rtmpose-smoke-data/validation \
+            --calibration-limit 24 --validation-limit 12 --num-threads 4 \
+            --smoke-test --output build/rtmpose-hand-int8-litert-ptq.tflite \
+            --report build/rtmpose-hand-int8-litert-ptq.report.json
+
+      - name: Upload FP32 baseline, static PTQ candidate and reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: rtmpose-m-hand-int8-smoke-${{ github.sha }}
           path: |
-            build/rtmpose-hand-int8-smoke.tflite
-            build/rtmpose-hand-int8-smoke.report.json
+            build/rtmpose-hand-fp32.tflite
+            build/rtmpose-hand-fp32.report.json
+            build/rtmpose-hand-int8-litert-ptq.tflite
+            build/rtmpose-hand-int8-litert-ptq.report.json
             build/rtmpose-smoke-data/SMOKE_ONLY.txt
           if-no-files-found: warn
           retention-days: 7

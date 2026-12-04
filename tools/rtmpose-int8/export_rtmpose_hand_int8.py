@@ -1102,6 +1102,145 @@ def parity_gate_errors(metrics: dict | None, label: str, *, max_mean_error_px: f
     return errors
 
 
+
+
+def aggregate_parity_rows(rows: list[dict]) -> dict | None:
+    """Aggregate decoded joint drift across a set of crops."""
+    if not rows:
+        return None
+    import numpy as np
+    joint_errors = np.asarray(
+        [value for row in rows for value in row["_joint_errors_px"]],
+        dtype=np.float32,
+    )
+    image_means = [float(row["mean_error_px"]) for row in rows]
+    image_p95s = [float(row["p95_error_px"]) for row in rows]
+    return {
+        "joint_count": int(joint_errors.size),
+        "image_count": len(rows),
+        "max_image_mean_error_px": max(image_means),
+        "max_image_p95_error_px": max(image_p95s),
+        "mean_error_px": float(np.mean(joint_errors)),
+        "median_error_px": float(np.median(joint_errors)),
+        "p95_error_px": float(np.percentile(joint_errors, 95)),
+        "max_error_px": float(np.max(joint_errors)),
+        "joints_within_2px_percent": float(np.mean(joint_errors <= 2.0) * 100.0),
+        "joints_within_4px_percent": float(np.mean(joint_errors <= 4.0) * 100.0),
+        "simcc_x_argmax_agreement_percent": float(
+            np.mean([row["simcc_x_argmax_agreement_percent"] for row in rows])
+        ),
+        "simcc_y_argmax_agreement_percent": float(
+            np.mean([row["simcc_y_argmax_agreement_percent"] for row in rows])
+        ),
+    }
+
+
+def export_fp32_litert_baseline(
+    model,
+    sample_args,
+    validation_paths: list[Path],
+    output: Path,
+    report_path: Path,
+    probe_limit: int,
+    litert_torch_module,
+    thresholds: dict,
+    smoke_test: bool,
+) -> dict:
+    """Export a float LiteRT graph and gate it against the eager official checkpoint."""
+    import numpy as np
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report = {
+        "status": "FP32_BASELINE_FAILED",
+        "runtime_eligible": False,
+        "smoke_test": bool(smoke_test),
+        "model": str(output.resolve()),
+        "errors": [],
+    }
+    try:
+        edge_model = litert_torch_module.convert(model, sample_args)
+        edge_model.export(str(output))
+        if not output.is_file() or output.stat().st_size <= 0:
+            raise RuntimeError("LiteRT Torch converter did not create the FP32 baseline.")
+        interpreter = interpreter_class()(model_path=str(output))
+        interpreter.allocate_tensors()
+        input_details = interpreter.get_input_details()
+        output_details = interpreter.get_output_details()
+        report["inputs"] = [
+            {"name": str(item["name"]), "shape": [int(v) for v in item["shape"]],
+             "dtype": np.dtype(item["dtype"]).name}
+            for item in input_details
+        ]
+        report["outputs"] = [
+            {"name": str(item["name"]), "shape": [int(v) for v in item["shape"]],
+             "dtype": np.dtype(item["dtype"]).name}
+            for item in output_details
+        ]
+        if len(input_details) != 1:
+            report["errors"].append(
+                f"Expected one FP32 input, found {len(input_details)}."
+            )
+        elif (
+            report["inputs"][0]["shape"] != EXPECTED_INPUT
+            or report["inputs"][0]["dtype"] != "float32"
+        ):
+            report["errors"].append(
+                f"FP32 input contract mismatch: {report['inputs']}"
+            )
+        if len(output_details) != 2:
+            report["errors"].append(
+                f"Expected two FP32 SimCC outputs, found {len(output_details)}."
+            )
+        elif (
+            [item["shape"] for item in report["outputs"]] != EXPECTED_OUTPUTS
+            or any(item["dtype"] != "float32" for item in report["outputs"])
+        ):
+            report["errors"].append(
+                f"FP32 SimCC output contract mismatch: {report['outputs']}"
+            )
+
+        probe_rows = []
+        if not report["errors"]:
+            for image_path in validation_paths[:probe_limit]:
+                image = load_crop(image_path)
+                torch_reference = run_torch(model, image)
+                litert_prediction = run_litert(interpreter, image)
+                probe_rows.append(compare_predictions(torch_reference, litert_prediction))
+        report["probe_count"] = len(probe_rows)
+        report["parity_vs_pytorch"] = aggregate_parity_rows(probe_rows)
+        report["parity_thresholds"] = thresholds
+        if not report["errors"]:
+            report["errors"].extend(parity_gate_errors(
+                report["parity_vs_pytorch"],
+                "FP32 LiteRT baseline vs PyTorch",
+                max_mean_error_px=thresholds["max_mean_error_px"],
+                max_p95_error_px=thresholds["max_p95_error_px"],
+                min_within_4px_percent=thresholds["min_within_4px_percent"],
+                max_image_mean_error_px=thresholds["max_image_mean_error_px"],
+                max_image_p95_error_px=thresholds["max_image_p95_error_px"],
+                max_joint_error_px=thresholds["max_joint_error_px"],
+            ))
+        report["status"] = (
+            "FP32_BASELINE_PASS" if not report["errors"] else "FP32_BASELINE_REJECTED"
+        )
+        report["model_size_bytes"] = output.stat().st_size
+        report["model_sha256"] = sha256_file(output)
+        report["limitations"] = [
+            "This is an unquantized reference graph, not an INT8 model.",
+            "A smoke-only baseline uses synthetic crops and is not eligible for runtime integration.",
+            "The separate LiteRT Quantizer path must pass integer graph and held-out parity gates.",
+        ]
+    except Exception as exc:
+        report["errors"].append(f"{type(exc).__name__}: {exc}")
+        if output.is_file():
+            report["model_size_bytes"] = output.stat().st_size
+            report["model_sha256"] = sha256_file(output)
+    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True, help="Official MMPose RTMPose-M Hand config (Hand5-trained).")
@@ -1111,6 +1250,14 @@ def main() -> int:
     parser.add_argument("--validation-dir", type=Path, required=True,
                         help="Separate held-out hand ROI directory; never use calibration images here.")
     parser.add_argument("--output", type=Path, required=True, help="Output INT8 candidate .tflite.")
+    parser.add_argument("--fp32-output", type=Path,
+                        help="Optional clean FP32 LiteRT baseline for the separate LiteRT Quantizer path.")
+    parser.add_argument("--fp32-report", type=Path,
+                        help="Optional JSON report path for the FP32 baseline.")
+    parser.add_argument("--fp32-probe-limit", type=int, default=4,
+                        help="Maximum held-out crops used to compare FP32 LiteRT against PyTorch.")
+    parser.add_argument("--fp32-only", action="store_true",
+                        help="Export and validate only the FP32 baseline; skip the PT2E experiment.")
     parser.add_argument("--fp16-reference", type=Path,
                         help="Optional existing RTMPose-Hand FP16 .tflite for parity comparison.")
     parser.add_argument("--calibration-limit", type=int, default=512)
@@ -1144,8 +1291,10 @@ def main() -> int:
         parser.error(str(exc))
     if not args.calibration_dir.is_dir() or not args.validation_dir.is_dir():
         parser.error("Both calibration and validation directories must exist.")
-    if args.calibration_limit < 1 or args.validation_limit < 1:
-        parser.error("Image limits must be positive.")
+    if args.calibration_limit < 1 or args.validation_limit < 1 or args.fp32_probe_limit < 1:
+        parser.error("Image limits and FP32 probe limit must be positive.")
+    if args.fp32_only and not args.fp32_output:
+        parser.error("--fp32-only requires --fp32-output.")
     try:
         calibration_inventory = audit_image_directory(args.calibration_dir)
         validation_inventory = audit_image_directory(args.validation_dir)
@@ -1186,6 +1335,33 @@ def main() -> int:
     }
     sample = load_crop(calibration[0])
     sample_args = (torch.from_numpy(sample),)
+
+    import litert_torch
+    fp32_report = None
+    if args.fp32_output:
+        fp32_report_path = args.fp32_report or args.fp32_output.with_suffix(".report.json")
+        fp32_report = export_fp32_litert_baseline(
+            model=model,
+            sample_args=sample_args,
+            validation_paths=validation,
+            output=args.fp32_output,
+            report_path=fp32_report_path,
+            probe_limit=min(args.fp32_probe_limit, len(validation)),
+            litert_torch_module=litert_torch,
+            thresholds={
+                "max_mean_error_px": args.max_mean_error_px,
+                "max_p95_error_px": args.max_p95_error_px,
+                "min_within_4px_percent": args.min_within_4px_percent,
+                "max_image_mean_error_px": args.max_image_mean_error_px,
+                "max_image_p95_error_px": args.max_image_p95_error_px,
+                "max_joint_error_px": args.max_joint_error_px,
+            },
+            smoke_test=args.smoke_test,
+        )
+        if fp32_report["status"] != "FP32_BASELINE_PASS":
+            return 2
+        if args.fp32_only:
+            return 0
 
     # PT2E static quantization: representative crops populate activation observers.
     from torchao.quantization.pt2e.quantize_pt2e import prepare_pt2e, convert_pt2e
@@ -1273,6 +1449,9 @@ def main() -> int:
                     "status": graph_audit.get("status"),
                     "operator_count": graph_audit.get("operator_count"),
                     "float_compute_operator_count": graph_audit.get("float_compute_operator_count"),
+                    "float_compute_operators": graph_audit.get("float_compute_operators", []),
+                    "unsupported_dtype_operator_count": graph_audit.get("unsupported_dtype_operator_count"),
+                    "unsupported_dtype_operators": graph_audit.get("unsupported_dtype_operators", []),
                     "errors": graph_audit.get("errors", []),
                 },
                 "div_operator_diagnostics": collect_div_operator_diagnostics(
