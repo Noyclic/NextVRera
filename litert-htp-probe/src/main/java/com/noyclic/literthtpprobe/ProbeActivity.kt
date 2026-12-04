@@ -1,6 +1,7 @@
 package com.noyclic.literthtpprobe
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.widget.Button
@@ -46,6 +47,10 @@ class ProbeActivity : Activity() {
             setOnClickListener { runProbe() }
         }
         root.addView(probe)
+        root.addView(Button(this).apply {
+            text = "ПРОВЕРИТЬ СОБСТВЕННЫЙ INT8 .TFLITE"
+            setOnClickListener { startActivity(Intent(this@ProbeActivity, ImportedModelActivity::class.java)) }
+        })
         root.addView(Button(this).apply { text = "ЗАКРЫТЬ"; setOnClickListener { finish() } })
         val scroll = ScrollView(this)
         status = TextView(this).apply {
