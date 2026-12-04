@@ -86,6 +86,43 @@ class CocoWholeBodyHandImportTests(unittest.TestCase):
             validate_sample_files(samples, output_dir)
             self.assertEqual(Image.open(output_dir / sample["image"]).size, (256, 256))
 
+    def test_candidate_builder_accepts_documented_integer_validity_flags(self):
+        doc = {
+            "licenses": [{"id": 4, "name": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/"}],
+            "images": [{
+                "id": 1, "file_name": "x.jpg", "width": 100, "height": 100,
+                "license": 4, "flickr_url": "https://flickr.example/x",
+            }],
+            "annotations": [{
+                "id": 2, "image_id": 1,
+                "lefthand_valid": 1,
+                "lefthand_box": [10, 10, 60, 60],
+                "lefthand_kpts": sum(([20, 20, 2] for _ in range(21)), []),
+                "righthand_valid": 0,
+                "righthand_box": [10, 10, 60, 60],
+                "righthand_kpts": sum(([20, 20, 2] for _ in range(21)), []),
+            }],
+        }
+        candidates, summary = build_candidates(doc, "both")
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["hand_side"], "left")
+        self.assertEqual(summary["skipped_counts"]["right_invalid_or_unlabelled"], 1)
+
+    def test_candidate_builder_rejects_out_of_domain_validity_flags(self):
+        doc = {
+            "licenses": [],
+            "images": [{"id": 1, "file_name": "x.jpg", "width": 100, "height": 100}],
+            "annotations": [{
+                "id": 2, "image_id": 1,
+                "lefthand_valid": 2,
+                "lefthand_box": [10, 10, 60, 60],
+                "lefthand_kpts": sum(([20, 20, 2] for _ in range(21)), []),
+            }],
+        }
+        candidates, summary = build_candidates(doc, "left")
+        self.assertEqual(candidates, [])
+        self.assertEqual(summary["skipped_counts"]["left_invalid_or_unlabelled"], 1)
+
     def test_candidate_builder_rejects_missing_per_image_license_record(self):
         doc = {
             "licenses": [],
