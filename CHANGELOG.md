@@ -3,6 +3,8 @@
 ## 2026-12-04
 
 ### Isolated LiteRT HTP probe: enforce the RTMPose-M Hand tensor contract
+
+- Preflight tensor metadata with CPU LiteRT before QNN delegate creation, then re-check the shape/type contract against the QNN-enabled interpreter result; invalid layouts are rejected before HTP initialization.
 - Require one INT8/UINT8 input tensor `[1,3,256,256]` and two INT8/UINT8 SimCC outputs `[1,21,512]` before the RTMPose-specific QNN test. Reject unrelated TFLite models and wrong layouts/resolutions before delegate initialization.
 - Add unit tests for the expected contract, uint8-compatible tensors, float/wrong-layout tensors, and malformed SimCC output counts/shapes.
 
