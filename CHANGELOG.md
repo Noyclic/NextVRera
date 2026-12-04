@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-04
+
+### EndGVR / correct OpenSaberVR Android plugin selection
+- Correct the source profile: Unity enables `Assets/Oculus/VR/Plugins/1.41.0/Android/OVRPlugin.aar` (550,862 bytes, blob `62ef1fd821bdb2714b7dd4af712103984a23f533`) and disables the AndroidUniversal AAR (1,131,616 bytes, blob `b21f86ec985ca0976d1e292f57cb21c83d20fb34`).
+- Reclassify the previously measured 52 undefined `vrapi_*` imports / 75 companion exports as disabled-Universal reference-only data. The enabled Android AAR and distributed APK native contents remain not yet parsed.
+- Decode Unity 2019.2 `AndroidTargetArchitectures: 5` using the matching Unity C# reference enum: ARMv7 (1) + X86 (4), with ARM64 excluded. The final APK ABI directories still require direct inspection.
+- Keep the measured source wrapper version 1.41.0 distinct from the Unity package manifest's `com.unity.xr.oculus.android` version 1.38.3.
+
+### APK development reports / native ELF evidence
+- Include bounded ELF metadata, DT_NEEDED, SONAME/RPATH/RUNPATH, imported/exported OVR/VrApi symbols and same-ABI dependency-resolution states in AI, technical and full copyable reports.
+- Add report generator regression coverage for native symbol lists and `RESOLVED_IN_APK` evidence; preserve the disclaimer that link-time matching is not runtime proof.
+
 ## 2026-12-03
 
 ### EndGVR / package-local VrApi dependency resolution

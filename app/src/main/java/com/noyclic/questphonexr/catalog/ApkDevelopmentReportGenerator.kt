@@ -62,6 +62,7 @@ internal object ApkDevelopmentReportGenerator {
         appendLine("Графические API-маркеры: " + display(context.assessment.audit.graphicsApiMarkers, 24))
         appendLine("Meta/Oculus/Quest-ссылки: " + display(context.assessment.audit.vendorRuntimeReferences, 24))
         appendLine("Нативные библиотеки: " + display(context.assessment.audit.nativeLibraries, 32))
+        appendNativeElfInventory(this, context.assessment.audit)
         appendLine("Разрешения из манифеста: " + display(context.info.requestedPermissions, 32))
         appendLine("uses-feature: " + display(context.info.requiredFeatures, 24))
         appendLine()
@@ -149,6 +150,7 @@ internal object ApkDevelopmentReportGenerator {
         appendEntries(this, "Providers", context.info.providerNames)
         appendLine()
         appendEntries(this, "Нативные библиотеки", context.assessment.audit.nativeLibraries)
+        appendNativeElfInventory(this, context.assessment.audit)
         appendEntries(this, "SDK / Runtime-маркеры", context.assessment.audit.sdkRuntimeMarkers)
         appendEntries(this, "VR-маркеры манифеста", context.assessment.audit.manifestReferences)
         appendEntries(this, "VR-значения metadata", context.assessment.audit.metadataValues)
@@ -225,6 +227,61 @@ internal object ApkDevelopmentReportGenerator {
             out.appendLine("  Влияние: " + clipped(finding.impact, 900))
             out.appendLine("  Следующий шаг: " + clipped(finding.nextStep, 900))
         }
+    }
+
+    private fun appendNativeElfInventory(out: StringBuilder, audit: ApkStaticAudit) {
+        out.appendLine()
+        out.appendLine("Native ELF dynamic contract (статические данные)")
+        if (audit.nativeElfReports.isEmpty()) {
+            out.appendLine("- ELF-файлы не разобраны или не обнаружены")
+        } else {
+            audit.nativeElfReports.forEach { report ->
+                out.appendLine("ELF: " + report.archivePath)
+                out.appendLine(
+                    "  ABI: " + report.abi +
+                        " · class=" + report.elfClassBits +
+                        " · machine=" + report.machine +
+                        " · abi-directory-mismatch=" + report.abiDirectoryMismatch
+                )
+                out.appendLine(
+                    "  Dynamic symbols inspected: " + report.dynamicSymbolsInspected +
+                        " · count=" + (report.dynamicSymbolCount?.toString() ?: "unknown") +
+                        " · input truncated=" + report.inputTruncated
+                )
+                out.appendLine("  SONAME: " + (report.soname ?: "not declared / unreadable"))
+                appendEntries(out, "  DT_NEEDED for " + report.archivePath, report.neededLibraries, 128)
+                appendEntries(out, "  Undefined vrapi_*/ovrp_* imports for " + report.archivePath, report.importedLegacySymbols, 512)
+                appendEntries(out, "  Global/weak vrapi_*/ovrp_* exports for " + report.archivePath, report.exportedLegacySymbols, 512)
+                appendEntries(out, "  Selected undefined OpenXR imports for " + report.archivePath, report.importedOpenXrSymbols, 64)
+                appendEntries(out, "  RPATH for " + report.archivePath, report.rpathEntries, 32)
+                appendEntries(out, "  RUNPATH for " + report.archivePath, report.runpathEntries, 32)
+            }
+        }
+
+        out.appendLine("Same-APK / same-ABI VrApi dependency resolution")
+        if (audit.nativeLegacyDependencyChecks.isEmpty()) {
+            out.appendLine("- DT_NEEDED libvrapi.so consumers were not found or were not inspected")
+        } else {
+            audit.nativeLegacyDependencyChecks.forEach { check ->
+                out.appendLine(
+                    "- " + check.state.label + " · ABI=" + check.abi +
+                        " · " + check.consumerPath + " → " + check.dependencyName +
+                        " · provider=" + (check.providerPath ?: "not bundled in same ABI")
+                )
+                out.appendLine(
+                    "  imported=" + check.importedSymbols.size +
+                        " · exported=" + check.exportedSymbols.size +
+                        " · unresolved=" + check.unresolvedSymbols.size
+                )
+                appendEntries(out, "  Imports for " + check.abi, check.importedSymbols, 512)
+                appendEntries(out, "  Companion exports for " + check.abi, check.exportedSymbols, 512)
+                appendEntries(out, "  Unresolved imports for " + check.abi, check.unresolvedSymbols, 512)
+            }
+        }
+        out.appendLine(
+            "Interpretation: ELF metadata and same-package export matching are static link evidence. " +
+                "They do not prove which provider the Android linker loads, that the game executes a call, or that a VR session succeeds."
+        )
     }
 
     private fun appendRuntimeInventory(out: StringBuilder) {

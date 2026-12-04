@@ -36,6 +36,46 @@ class ApkDevelopmentReportGeneratorTest {
         )
         val audit = ApkStaticAudit(
             nativeLibraries = listOf("libopenxr_loader.so", "libunity.so", "libgame.so"),
+            nativeElfReports = listOf(
+                NativeElfDynamicReport(
+                    archivePath = "lib/arm64-v8a/libOVRPlugin.so",
+                    elfClassBits = 64,
+                    machine = 183,
+                    abi = "arm64-v8a",
+                    neededLibraries = listOf("libvrapi.so", "libEGL.so"),
+                    importedLegacySymbols = listOf("vrapi_BeginFrame", "vrapi_WaitFrame"),
+                    importedOpenXrSymbols = emptyList(),
+                    dynamicSymbolCount = 64,
+                    inputTruncated = false,
+                    dynamicSymbolsInspected = true
+                ),
+                NativeElfDynamicReport(
+                    archivePath = "lib/arm64-v8a/libvrapi.so",
+                    elfClassBits = 64,
+                    machine = 183,
+                    abi = "arm64-v8a",
+                    neededLibraries = listOf("liblog.so"),
+                    importedLegacySymbols = emptyList(),
+                    importedOpenXrSymbols = emptyList(),
+                    dynamicSymbolCount = 100,
+                    inputTruncated = false,
+                    exportedLegacySymbols = listOf("vrapi_BeginFrame", "vrapi_WaitFrame"),
+                    dynamicSymbolsInspected = true,
+                    soname = "libvrapi.so"
+                )
+            ),
+            nativeLegacyDependencyChecks = listOf(
+                NativeLegacyDependencyCheck(
+                    abi = "arm64-v8a",
+                    consumerPath = "lib/arm64-v8a/libOVRPlugin.so",
+                    dependencyName = "libvrapi.so",
+                    providerPath = "lib/arm64-v8a/libvrapi.so",
+                    importedSymbols = listOf("vrapi_BeginFrame", "vrapi_WaitFrame"),
+                    exportedSymbols = listOf("vrapi_BeginFrame", "vrapi_WaitFrame"),
+                    unresolvedSymbols = emptyList(),
+                    state = NativeLegacyDependencyState.RESOLVED_IN_APK
+                )
+            ),
             sdkRuntimeMarkers = listOf("libopenxr_loader.so"),
             manifestReferences = listOf("com.oculus.vr.application.mode"),
             metadataValues = listOf("vr"),
@@ -89,6 +129,9 @@ class ApkDevelopmentReportGeneratorTest {
         assertTrue(report.contains("не создавать второй параллельный канал ввода", ignoreCase = true))
         assertTrue(report.contains("RuntimeBroker"))
         assertTrue(report.contains("Критерии приёмки"))
+        assertTrue(report.contains("Native ELF dynamic contract"))
+        assertTrue(report.contains("vrapi_BeginFrame"))
+        assertTrue(report.contains("RESOLVED_IN_APK"))
         assertFalse(report.contains("100% совместимость"))
     }
 
@@ -118,6 +161,12 @@ class ApkDevelopmentReportGeneratorTest {
         assertTrue(report.contains("OpenXR extensions, заявленные текущим EndXR registry"))
         assertTrue(report.contains("6DoF position tracking"))
         assertTrue(report.contains("RuntimeBroker"))
+        assertTrue(report.contains("Native ELF dynamic contract"))
+        assertTrue(report.contains("vrapi_BeginFrame"))
+        assertTrue(report.contains("vrapi_WaitFrame"))
+        assertTrue(report.contains("Same-APK / same-ABI VrApi dependency resolution"))
+        assertTrue(report.contains("RESOLVED_IN_APK"))
+        assertTrue(report.contains("lib/arm64-v8a/libvrapi.so"))
         assertTrue(report.contains("статически"))
     }
 
