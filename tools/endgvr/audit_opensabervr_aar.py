@@ -99,7 +99,7 @@ def parse_elf(path: Path, archive_path: str, abi_folder: str) -> dict[str, Any]:
     exported: set[str] = set()
     symbol_rows = 0
     symbol_pattern = re.compile(
-        r"^\s*\d+:\s+\S+\s+\d+\s+\S+\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*?)\s*$"
+        r"^\s*\d+:\s+\S+\s+\d+\s+\S+\s+(\S+)\s+(\S+)\s+(\S+)\s+(.+?)\s*$"
     )
     for line in symbols.splitlines():
         match = symbol_pattern.match(line)
