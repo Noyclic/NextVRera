@@ -1,5 +1,12 @@
 ## 2026-12-05
 
+### RTMPose ground-truth evaluator: expose per-joint failure patterns
+- Extend labelled 21-point evaluation reports with per-joint sample coverage, mean/median/P95/max pixel error and PCK@4/@8. Joints with no visible labels are explicitly marked `NO_LABELS` rather than silently omitted.
+- Preserve the existing aggregate metrics and smoke-only/runtime-ineligible semantics; synthetic CI labels remain plumbing-only and cannot be interpreted as model accuracy.
+- Add regression assertions for per-joint aggregation on exact predictions.
+
+## 2026-12-05
+
 ### RTMPose LiteRT: connect independent palm ROIs to the standalone tracker
 - Add a dedicated LiteRT hand-landmark estimator adapter that accepts independently detected palm ROIs, creates a bounded square crop, applies the RTMPose ImageNet NCHW preprocessing and invokes one RTMPose inference per detected hand.
 - The adapter implements the existing standalone LiteRT estimator contract, so it composes with the existing two-hand tracker for stable IDs, temporal association, bounded missed-frame handling and pinch estimation. It does not consume MediaPipe observations.
