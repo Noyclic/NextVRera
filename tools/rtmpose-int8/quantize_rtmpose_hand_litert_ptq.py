@@ -35,6 +35,44 @@ from export_rtmpose_hand_int8 import (
 from validate_model import audit_operator_graph
 
 
+
+
+def cross_split_openimages_source_ids(
+    calibration_dir: Path,
+    validation_dir: Path,
+) -> list[str]:
+    """Fail closed on reused Open Images source IDs across calibration/validation."""
+    manifest_name = "openimages_hand_rois_manifest.json"
+
+    def read_ids(root: Path) -> set[str] | None:
+        path = root / manifest_name
+        if not path.exists():
+            return None
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise ValueError(f"Cannot read Open Images ROI manifest {path}: {exc}") from exc
+        if document.get("status") != "PASS" or document.get("schema_version") != 1:
+            raise ValueError(f"Open Images ROI manifest is not a passing schema-1 manifest: {path}")
+        samples = document.get("samples")
+        if not isinstance(samples, list):
+            raise ValueError(f"Open Images ROI manifest has no samples list: {path}")
+        ids: set[str] = set()
+        for sample in samples:
+            if not isinstance(sample, dict):
+                raise ValueError(f"Malformed sample record in {path}")
+            image_id = sample.get("source_image_id")
+            if not isinstance(image_id, str) or not image_id.strip():
+                raise ValueError(f"Missing source_image_id in {path}")
+            ids.add(image_id.strip())
+        return ids
+
+    calibration_ids = read_ids(calibration_dir)
+    validation_ids = read_ids(validation_dir)
+    if calibration_ids is None or validation_ids is None:
+        return []
+    return sorted(calibration_ids.intersection(validation_ids))
+
 def build_calibration_data(
     signature_list: dict,
     input_details: list[dict],
@@ -172,6 +210,18 @@ def main() -> int:
         parser.error(
             f"Calibration/validation leakage: {len(overlap)} identical image(s) "
             "found across the complete directories."
+        )
+    try:
+        source_overlap = cross_split_openimages_source_ids(
+            args.calibration_dir, args.validation_dir
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+    if source_overlap:
+        parser.error(
+            "Calibration/validation source-image leakage: "
+            f"{len(source_overlap)} Open Images source image ID(s) overlap "
+            f"(examples: {source_overlap[:5]})."
         )
     calibration_entries = select_image_entries(
         calibration_inventory, args.calibration_limit, args.seed

@@ -88,6 +88,40 @@ its successful package installation/API, operator coverage, CPU invocation,
 and parity all still need independent confirmation before considering a real
 hand-crop evaluation, QNN placement or phone deployment.
 
+
+### Real crop preparation (separate from smoke)
+
+The synthetic CI crops only validate exporter plumbing. For actual calibration,
+use real Open Images V7 Human-hand ROIs and keep calibration/validation source IDs
+disjoint. The official Open Images download page links the box annotations,
+class-description CSV, image metadata and official downloader.py.
+
+First create an ID list from the train split for calibration:
+    python tools/rtmpose-int8/prepare_openimages_hand_rois.py \
+      --split train \
+      --boxes-csv data/openimages/oidv6-train-annotations-bbox.csv \
+      --class-descriptions-csv data/openimages/oidv7-class-descriptions-boxable.csv \
+      --image-metadata-csv data/openimages/train-images-boxable-with-rotation.csv \
+      --image-list-output build/openimages-train-hand-images.txt \
+      --image-list-only --max-samples 512 --min-samples 128
+
+Download those IDs with the official Open Images downloader.py, then run the
+same command again with --images-dir pointing to the downloaded folder and
+--output-dir build/rtmpose-calibration.
+
+Repeat with the validation annotations and validation image-metadata CSV to
+make the independent held-out set. The importer resolves the Human hand class
+MID by display name, defaults to CC BY 2.0 metadata, excludes nonzero rotations
+and occluded/truncated/group/depiction boxes, requires creator/title/source
+attribution, and writes source/crop SHA-256 plus source-image ID metadata.
+Keep the manifest alongside the generated crops. PTQ rejects overlapping
+source ImageIDs when both manifests are present. The data path only calibrates
+quantization ranges; it never trains or modifies the official checkpoint.
+
+Open Images recommends independently verifying per-image license terms before
+reuse or redistribution. Do not fetch OneHand10K automatically: its access and
+non-commercial research terms require explicit eligibility and permission.
+
 Reference material:
 - [LiteRT Torch PyTorch converter and PT2E quantization](https://github.com/google-ai-edge/litert-torch/blob/main/docs/pytorch_converter/README.md)
 - [Existing RTMPose-Hand LiteRT reference model and preprocessing](https://huggingface.co/litert-community/RTMPose-Hand-LiteRT)

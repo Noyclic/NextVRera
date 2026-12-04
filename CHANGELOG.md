@@ -2,6 +2,14 @@
 
 ## 2026-12-04
 
+### RTMPose-M Hand: add audited Open Images real-ROI preparation
+- Add prepare_openimages_hand_rois.py for real Open Images Human-hand bounding-box crops. Resolve the class MID by display name from the supplied class CSV rather than hardcoding it. Images are downloaded separately using the official downloader; no images are bundled or committed.
+- Filter by the requested per-image license (default CC BY 2.0), zero rotation, author/title/source URLs, high-confidence non-occluded/non-truncated/non-group/non-depiction hand boxes. Produce square context-padded 256x256 RGB ROIs and a per-image attribution manifest including source/crop SHA-256.
+- Add deterministic ID-list-only mode compatible with the official Open Images downloader, enabling calibration and validation to be selected from separate dataset splits. The utility performs data preparation only and never trains or changes the checkpoint.
+- Add PTQ validation that reads Open Images manifests and rejects source ImageID overlap between calibration and held-out validation directories, even if derived crop JPEG hashes differ. Add fixture tests for ROI creation, padding, license/metadata filters, image-list generation, stale-output protection and split leakage.
+- Real-world parity has not yet been rerun with these crops. Synthetic CI remains smoke-only, with runtime_eligible=false; verify retained image licenses before using or redistributing the real crop set.
+
+
 ### RTMPose-M Hand static PTQ smoke gate semantics
 - The LiteRT Quantizer smoke run proved the model can be quantized into a 265-operator integer-only graph and invoked on all 12 held-out synthetic smoke crops; zero float-connected compute operators and no CPU DIV failure were observed.
 - Its decoded-joint parity on synthetic crops did not meet production thresholds (mean 4.954 px, P95 12.498 px, 65.48% within 4 px). This remains recorded as a failed parity gate; synthetic crops are not a meaningful real-hand accuracy dataset.

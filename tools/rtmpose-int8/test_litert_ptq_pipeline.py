@@ -7,6 +7,7 @@ import numpy as np
 from quantize_rtmpose_hand_litert_ptq import (
     build_calibration_data,
     evaluate_candidate_gates,
+    cross_split_openimages_source_ids,
 )
 
 
@@ -112,6 +113,60 @@ class QuantizationGatePolicyTests(unittest.TestCase):
         self.assertEqual(result["errors"], structural)
         self.assertFalse(result["parity_gate_passed"])
         self.assertFalse(result["parity_gate_enforced"])
+
+
+class OpenImagesSplitLeakageTests(unittest.TestCase):
+    def test_same_source_id_is_reported_as_leakage(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            calibration = root / "calibration"
+            validation = root / "validation"
+            calibration.mkdir()
+            validation.mkdir()
+            manifest = {
+                "schema_version": 1, "status": "PASS",
+                "samples": [{"source_image_id": "img-001"}],
+            }
+            (calibration / "openimages_hand_rois_manifest.json").write_text(json.dumps(manifest))
+            (validation / "openimages_hand_rois_manifest.json").write_text(json.dumps(manifest))
+            self.assertEqual(
+                cross_split_openimages_source_ids(calibration, validation), ["img-001"]
+            )
+
+    def test_disjoint_source_ids_are_accepted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            calibration = root / "calibration"
+            validation = root / "validation"
+            calibration.mkdir()
+            validation.mkdir()
+            (calibration / "openimages_hand_rois_manifest.json").write_text(json.dumps({
+                "schema_version": 1, "status": "PASS",
+                "samples": [{"source_image_id": "train-001"}],
+            }))
+            (validation / "openimages_hand_rois_manifest.json").write_text(json.dumps({
+                "schema_version": 1, "status": "PASS",
+                "samples": [{"source_image_id": "validation-001"}],
+            }))
+            self.assertEqual(
+                cross_split_openimages_source_ids(calibration, validation), []
+            )
+
+    def test_failed_or_malformed_manifest_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            calibration = root / "calibration"
+            validation = root / "validation"
+            calibration.mkdir()
+            validation.mkdir()
+            (calibration / "openimages_hand_rois_manifest.json").write_text(json.dumps({
+                "schema_version": 1, "status": "FAILED", "samples": [],
+            }))
+            (validation / "openimages_hand_rois_manifest.json").write_text(json.dumps({
+                "schema_version": 1, "status": "PASS", "samples": [],
+            }))
+            with self.assertRaisesRegex(ValueError, "not a passing"):
+                cross_split_openimages_source_ids(calibration, validation)
 
 
 if __name__ == "__main__":
