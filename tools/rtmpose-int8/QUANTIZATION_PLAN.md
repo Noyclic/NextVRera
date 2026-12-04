@@ -119,6 +119,18 @@ Keep the manifest alongside the generated crops. PTQ rejects overlapping
 source ImageIDs when both manifests are present. The data path only calibrates
 quantization ranges; it never trains or modifies the official checkpoint.
 
+The default context scale is 1.25 to match the pinned MMPose v1.3.2
+`GetBBoxCenterScale` validation pipeline used before `TopdownAffine`.
+Open Images V7 supplies `Human hand` bounding boxes, not the model's 21 hand
+landmark ground-truth coordinates. Its train/validation crops are therefore
+suitable for representative calibration and held-out FP32-vs-INT8 parity only;
+they must not be described as measured keypoint accuracy. For a true landmark
+accuracy benchmark, use a separately licensed/authorized 21-point dataset and
+report its ground-truth metrics independently. Candidate datasets such as
+COCO-WholeBody and FreiHAND carry research/non-commercial restrictions, so this
+workflow does not automatically download them or assume they are permitted for
+all project uses.
+
 Open Images recommends independently verifying per-image license terms before
 reuse or redistribution. Do not fetch OneHand10K automatically: its access and
 non-commercial research terms require explicit eligibility and permission.
