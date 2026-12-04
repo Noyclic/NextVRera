@@ -2,6 +2,12 @@
 
 ## 2026-12-05
 
+### Exporter smoke report reviewed (run 47409794498, source HEAD 857f04dd)
+- Full FP32 export and static LiteRT Quantizer 0.11.0 INT8 smoke completed; candidate is 14,418,912 bytes versus 55,312,268-byte FP32 baseline (about 74% smaller).
+- Structural audit passed: 265 operators, zero float compute operators; input and both SimCC outputs are INT8 with affine quantization.
+- Synthetic-only parity is poor: mean drift 4.954 px, P95 12.498 px, only 65.48% joints within 4 px; SimCC argmax agreement 13.89% (X) / 5.16% (Y). The smoke parity gate is intentionally not enforced, and the report correctly says `SMOKE_ONLY_NOT_FOR_RUNTIME` / `runtime_eligible=false`.
+- These are synthetic fixture measurements, not real hand accuracy. The candidate must not be used by EndXR. Real Open Images calibration/held-out parity and a licensed 21-landmark evaluation remain required.
+
 ### HTP probe lifecycle and exporter CI diagnostics
 - Move native QNN delegate construction inside the probe's guarded cleanup path so initialization exceptions are reported through the same failure path as interpreter errors.
 - Bound isolated LiteRT Quantizer dependency installation to 25 minutes, configure finite pip network retries/timeouts, and retain the install log as a workflow artifact for diagnosing slow or failed package resolution.
