@@ -106,8 +106,8 @@ jobs:
               assert MODELS.module_dict.get("CSPNeXt") is CSPNeXt
 
               # Build the exact real backbone/head types from the pinned Hand5
-              # config, but omit training loss and decoder modules: the export
-              # wrapper consumes their raw SimCC forward outputs only.
+              # config, keeping the real configured KL loss object and
+              # omitting only decoder construction: export consumes raw SimCC.
               config = Config.fromfile(
                   "configs/hand_2d_keypoint/rtmpose/hand5/"
                   "rtmpose-m_8xb256-210e_hand5-256x256.py"
@@ -118,7 +118,6 @@ jobs:
               backbone = revert_sync_batchnorm(MODELS.build(backbone_cfg)).eval()
               head_cfg = dict(config.model.head)
               head_cfg.pop("type", None)
-              head_cfg["loss"] = None
               head_cfg["decoder"] = None
               head = RTMCCHead(**head_cfg).eval()
 
