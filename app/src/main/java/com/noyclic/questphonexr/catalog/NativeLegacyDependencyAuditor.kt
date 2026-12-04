@@ -32,12 +32,18 @@ internal object NativeLegacyDependencyAuditor {
             report.neededLibraries.any { it.equals("libvrapi.so", ignoreCase = true) }
         }
         return consumers.map { consumer ->
-            val sameAbiProvider = reports.firstOrNull { candidate ->
-                candidate.abi == consumer.abi &&
-                    candidate.archivePath.substringAfterLast('/').equals("libvrapi.so", ignoreCase = true) &&
-                    (consumer.packagedAbiDirectory == null ||
-                        candidate.packagedAbiDirectory == null ||
-                        candidate.packagedAbiDirectory == consumer.packagedAbiDirectory)
+            // A package-local DT_NEEDED resolution claim is valid only when both
+            // objects are in the same recognized lib/<abi>/ directory. A matching
+            // ELF machine alone is insufficient: assets/ or an unknown archive path
+            // is not a linker-visible ABI directory.
+            val consumerAbiDirectory = consumer.packagedAbiDirectory
+            val sameAbiProvider = consumerAbiDirectory?.let { expectedDirectory ->
+                reports.firstOrNull { candidate ->
+                    candidate.abi == consumer.abi &&
+                        candidate.packagedAbiDirectory == expectedDirectory &&
+                        candidate.archivePath.substringAfterLast('/')
+                            .equals("libvrapi.so", ignoreCase = true)
+                }
             }
             val imports = consumer.importedLegacySymbols
                 .filter { it.startsWith("vrapi_") }
