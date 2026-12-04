@@ -487,11 +487,20 @@ def build_torch_model(config: Path, checkpoint: str | Path):
         # Import only the actual RTMCC hand head and CSPNeXt backbone. The
         # public MMPose init_model path imports the entire detector/head
         # catalogue and fails on unrelated mmcv._ext-only operators.
-        from mmpose.models.utils.transformer import ScaleNorm
-        from mmpose.models.utils.rtmcc_block import RTMCCBlock, rope
         from mmdet.registry import MODELS as MMDET_MODELS
 
         head_class = load_real_rtmpose_head()
+        # The selective import above prepared the namespace package and loaded
+        # the genuine upstream head dependencies without running broad __init__.
+        transformer_module = importlib.import_module(
+            "mmpose.models.utils.transformer"
+        )
+        rtmcc_module = importlib.import_module(
+            "mmpose.models.utils.rtmcc_block"
+        )
+        ScaleNorm = transformer_module.ScaleNorm
+        RTMCCBlock = rtmcc_module.RTMCCBlock
+        rope = rtmcc_module.rope
         source_config = Config.fromfile(str(config))
         model_config = source_config.model
         if model_config.get("neck") is not None:
