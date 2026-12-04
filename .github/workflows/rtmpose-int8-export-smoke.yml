@@ -113,8 +113,39 @@ jobs:
               head = RTMCCHead(**head_cfg).eval()
 
               import torch
+              assert isinstance(backbone, CSPNeXt), type(backbone)
+              assert callable(backbone.forward), repr(backbone.forward)
+              print(
+                  "CSPNeXt:",
+                  type(backbone).__module__,
+                  type(backbone).__qualname__,
+                  "layers=", backbone.layers,
+                  "forward=", callable(backbone.forward),
+              )
+              # Reproduce the upstream CSPNeXt.forward loop explicitly so a
+              # failure identifies the exact real stage rather than collapsing
+              # into a generic Module call error.
+              outputs = []
+              x = torch.zeros(1, 3, 256, 256)
               with torch.inference_mode():
-                  features = backbone(torch.zeros(1, 3, 256, 256))
+                  for stage_index, layer_name in enumerate(backbone.layers):
+                      stage = getattr(backbone, layer_name)
+                      assert isinstance(stage, torch.nn.Module), (
+                          layer_name, type(stage)
+                      )
+                      assert callable(stage.forward), (
+                          layer_name, repr(stage.forward)
+                      )
+                      try:
+                          x = stage(x)
+                      except Exception as error:
+                          raise RuntimeError(
+                              f"Real CSPNeXt stage {layer_name} failed for "
+                              f"input shape {tuple(x.shape)} using {type(stage)}"
+                          ) from error
+                      if stage_index in backbone.out_indices:
+                          outputs.append(x)
+                  features = tuple(outputs)
                   simcc_x, simcc_y = head(features)
               assert len(features) == 1
               assert tuple(features[-1].shape[-2:]) == (8, 8)
