@@ -2,6 +2,11 @@
 
 ## 2026-12-04
 
+### RTMPose-M Hand: align real crop preparation with upstream validation
+- Set the Open Images hand ROI context scale to 1.25, matching the pinned MMPose v1.3.2 `GetBBoxCenterScale` validation transform before `TopdownAffine`; cover this default with a regression test.
+- Label Open Images outputs explicitly as bounding-box-only crops with no 21-landmark ground truth. PTQ reports now distinguish FP32-vs-INT8 parity from ground-truth landmark accuracy and require a separately licensed/authorized 21-point benchmark for accuracy claims.
+- No checkpoint weights, training code, or runtime tracker behavior changed.
+
 ### RTMPose-M Hand: harden Open Images split manifest pairing
 - Require either both Open Images train/calibration and validation/validation manifests or neither; reject a one-sided manifest instead of silently treating source-level leakage as clear. Validate that each manifest declares its expected split and reject mismatches.
 
