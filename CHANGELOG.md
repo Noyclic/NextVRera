@@ -2,6 +2,11 @@
 
 ## 2026-12-04
 
+### RTMPose-M Hand: add ground-truth 21-landmark evaluation harness
+- Add a separate evaluator for authorized 21-point hand-label datasets. It validates the canonical MMPose Hand5 keypoint order, declared license/source/attribution, per-image SHA-256, 256x256 crop coordinate space, visibility flags and safe relative paths.
+- Report ground-truth pixel errors and PCK@2/@4/@8 independently from FP32-vs-INT8 parity; do not infer acceptance thresholds, DSP placement or runtime eligibility from CPU metrics.
+- Add unit coverage for scoring, visibility masking, label order, malformed inputs, hash verification and coordinate bounds.
+
 ### RTMPose-M Hand: align real crop preparation with upstream validation
 - Set the Open Images hand ROI context scale to 1.25, matching the pinned MMPose v1.3.2 `GetBBoxCenterScale` validation transform before `TopdownAffine`; cover this default with a regression test.
 - Label Open Images outputs explicitly as bounding-box-only crops with no 21-landmark ground truth. PTQ reports now distinguish FP32-vs-INT8 parity from ground-truth landmark accuracy and require a separately licensed/authorized 21-point benchmark for accuracy claims.
