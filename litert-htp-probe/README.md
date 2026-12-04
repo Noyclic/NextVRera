@@ -39,3 +39,9 @@ two INT8/UINT8 SimCC outputs with shape `[1,21,512]`. A different layout,
 resolution, output count or floating-point tensor is rejected before the
 delegate test. This is a model-identity/compatibility guard, not a landmark
 accuracy or full HTP-placement result.
+
+
+The tensor contract is preflighted with a CPU LiteRT interpreter before the
+QNN delegate is created. This rejects wrong-model files without asking the
+HTP delegate to initialize them; the same metadata contract is checked again
+against the tensors exposed by the QNN-enabled interpreter after invocation.
