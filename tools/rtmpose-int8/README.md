@@ -250,3 +250,11 @@ not invent an acceptance threshold, certify the dataset license, prove DSP/HTP
 placement, or declare runtime eligibility. This evaluator expects pre-cropped
 images and labels in the same 256x256 coordinate frame; raw-image annotations
 must first be transformed with the model's exact crop geometry.
+
+
+The exporter-smoke workflow also invokes this evaluator against the generated
+INT8 model using a manifest marked `smoke_only: true`. That verifies the real
+LiteRT interpreter path and report generation only. The generated landmark
+coordinates are arbitrary dummy labels; the workflow marks the report
+`SMOKE_EVALUATOR_PLUMBING_ONLY`, and its error/PCK metrics have no accuracy
+meaning.

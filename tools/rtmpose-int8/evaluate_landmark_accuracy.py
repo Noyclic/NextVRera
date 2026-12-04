@@ -54,6 +54,9 @@ def validate_manifest(document: Any) -> list[dict]:
     if document.get("keypoint_names") != list(KEYPOINT_NAMES):
         raise ValueError("keypoint_names must exactly match the pinned MMPose Hand5 21-point order.")
 
+    smoke_only = document.get("smoke_only", False)
+    if not isinstance(smoke_only, bool):
+        raise ValueError("smoke_only must be a boolean when present.")
     samples = document.get("samples")
     if not isinstance(samples, list) or not samples:
         raise ValueError("Manifest must contain at least one labelled sample.")
@@ -256,7 +259,8 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
 
     report = {
         "schema_version": 1,
-        "status": "GROUND_TRUTH_MEASUREMENT_ONLY",
+        "status": "SMOKE_EVALUATOR_PLUMBING_ONLY" if document.get("smoke_only", False) else "GROUND_TRUTH_MEASUREMENT_ONLY",
+        "smoke_only": document.get("smoke_only", False),
         "runtime_eligible": False,
         "evaluation_type": "labelled_21_keypoint_accuracy",
         "runtime_provider": "LiteRT CPU interpreter",
@@ -274,7 +278,9 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
         },
         "metrics": aggregate_scores(per_sample),
         "samples": sample_summaries,
-        "limitations": [
+        "limitations": ([
+            "This is a synthetic CI plumbing fixture with arbitrary dummy landmarks. Its error/PCK values are meaningless and MUST NOT be used as an accuracy result."
+        ] if document.get("smoke_only", False) else []) + [
             "The input images must already be exact 256x256 hand crops with ground-truth points transformed into the same crop coordinate space.",
             "Only keypoints with visibility 1 or 2 contribute to metrics.",
             "No acceptance threshold is implied by this report; thresholds must be justified for the intended application.",

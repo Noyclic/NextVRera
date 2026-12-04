@@ -2,6 +2,10 @@
 
 ## 2026-12-04
 
+### RTMPose-M Hand: exercise the labelled evaluator against the INT8 artifact in CI
+- Extend exporter smoke with an end-to-end LiteRT CPU invocation through the ground-truth evaluator, using generated dummy labels only to test loading, tensor contract, inference and report generation.
+- Require the synthetic source marker and stamp the report `SMOKE_EVALUATOR_PLUMBING_ONLY`; dummy landmark errors/PCK are explicitly meaningless and never count as accuracy validation.
+
 ### RTMPose-M Hand: enforce integer SimCC tensor metadata in accuracy evaluator
 - Require valid affine int8/uint8 quantization metadata on the model input and both SimCC outputs before measuring ground-truth accuracy; an integer-only internal graph alone is not enough to validate the public tensor contract.
 - Make the README manifest example complete and correct for all 21 ordered Hand5 landmarks.

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from prepare_landmark_accuracy_smoke import build_smoke_manifest
 from evaluate_landmark_accuracy import (
     KEYPOINT_NAMES,
     aggregate_scores,
@@ -92,6 +93,27 @@ class LandmarkAccuracyEvaluationTests(unittest.TestCase):
             image_path.write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                 validate_sample_files(samples, root)
+
+    def test_synthetic_smoke_manifest_requires_explicit_fixture_marker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            images = root / "validation"
+            images.mkdir()
+            Image.new("RGB", (256, 256)).save(images / "synthetic.png")
+            manifest = root / "manifest.json"
+            with self.assertRaisesRegex(ValueError, "SMOKE_ONLY.txt"):
+                build_smoke_manifest(images, manifest)
+            (root / "SMOKE_ONLY.txt").write_text("SYNTHETIC DATA ONLY\\n", encoding="utf-8")
+            document = build_smoke_manifest(images, manifest)
+            self.assertTrue(document["smoke_only"])
+            self.assertEqual(len(document["samples"][0]["keypoints"]), 21)
+            self.assertEqual(json.loads(manifest.read_text())["dataset"]["name"], "Synthetic evaluator plumbing fixture")
+
+    def test_manifest_rejects_non_boolean_smoke_marker(self):
+        document = self.make_document("a" * 64)
+        document["smoke_only"] = "yes"
+        with self.assertRaisesRegex(ValueError, "smoke_only must be a boolean"):
+            validate_manifest(document)
 
     def test_nonfinite_or_out_of_crop_keypoints_are_rejected(self):
         document = self.make_document("a" * 64)

@@ -207,6 +207,17 @@ jobs:
             --smoke-test --output build/rtmpose-hand-int8-litert-ptq.tflite \
             --report build/rtmpose-hand-int8-litert-ptq.report.json
 
+
+      - name: Smoke-test labelled accuracy evaluator plumbing (synthetic only)
+        run: |
+          python tools/rtmpose-int8/prepare_landmark_accuracy_smoke.py \
+            --images-dir build/rtmpose-smoke-data/validation \
+            --manifest build/rtmpose-landmark-smoke/manifest.json
+          python tools/rtmpose-int8/evaluate_landmark_accuracy.py \
+            --model build/rtmpose-hand-int8-litert-ptq.tflite \
+            --images-dir build/rtmpose-smoke-data/validation \
+            --manifest build/rtmpose-landmark-smoke/manifest.json \
+            --report build/rtmpose-landmark-smoke/report.json
       - name: Upload FP32 baseline, static PTQ candidate and reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -218,5 +229,7 @@ jobs:
             build/rtmpose-hand-int8-litert-ptq.tflite
             build/rtmpose-hand-int8-litert-ptq.report.json
             build/rtmpose-smoke-data/SMOKE_ONLY.txt
+            build/rtmpose-landmark-smoke/manifest.json
+            build/rtmpose-landmark-smoke/report.json
           if-no-files-found: warn
           retention-days: 7
