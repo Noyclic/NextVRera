@@ -54,6 +54,52 @@ class NativeLegacyDependencyAuditorTest {
     }
 
     @Test
+    fun companionOutsideRecognizedAbiDirectoryDoesNotResolveConsumerDependency() {
+        val consumer = report(
+            path = "lib/arm64-v8a/libOVRPlugin.so",
+            abi = "arm64-v8a",
+            needed = listOf("libvrapi.so"),
+            imports = listOf("vrapi_Initialize")
+        )
+        val assetProvider = report(
+            path = "assets/native/libvrapi.so",
+            abi = "arm64-v8a",
+            needed = emptyList(),
+            exports = listOf("vrapi_Initialize")
+        )
+
+        val check = NativeLegacyDependencyAuditor.inspect(
+            listOf(consumer, assetProvider)
+        ).single()
+
+        assertEquals(NativeLegacyDependencyState.MISSING_BUNDLED_COMPANION, check.state)
+        assertTrue(check.providerPath == null)
+    }
+
+    @Test
+    fun consumerOutsideRecognizedAbiDirectoryCannotClaimPackageLocalResolution() {
+        val consumer = report(
+            path = "assets/native/libOVRPlugin.so",
+            abi = "arm64-v8a",
+            needed = listOf("libvrapi.so"),
+            imports = listOf("vrapi_Initialize")
+        )
+        val provider = report(
+            path = "lib/arm64-v8a/libvrapi.so",
+            abi = "arm64-v8a",
+            needed = emptyList(),
+            exports = listOf("vrapi_Initialize")
+        )
+
+        val check = NativeLegacyDependencyAuditor.inspect(
+            listOf(consumer, provider)
+        ).single()
+
+        assertEquals(NativeLegacyDependencyState.MISSING_BUNDLED_COMPANION, check.state)
+        assertTrue(check.providerPath == null)
+    }
+
+    @Test
     fun reportsUnresolvedImportsWithoutCallingItAProvenRuntimeFailure() {
         val consumer = report(
             path = "lib/arm64-v8a/libOVRPlugin.so",
