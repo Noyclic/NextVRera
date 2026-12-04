@@ -182,6 +182,7 @@ def score_sample(predicted: Sequence[Sequence[float]], keypoints: Sequence[Seque
     if len(predicted) != 21 or len(keypoints) != 21:
         raise ValueError("Predictions and ground truth must both contain exactly 21 points.")
     errors = []
+    joint_errors: dict[int, float] = {}
     for index, (prediction, truth) in enumerate(zip(predicted, keypoints)):
         if len(prediction) != 2 or len(truth) != 3:
             raise ValueError(f"Malformed coordinate pair at keypoint {index}.")
@@ -192,7 +193,9 @@ def score_sample(predicted: Sequence[Sequence[float]], keypoints: Sequence[Seque
         gx, gy = float(truth[0]), float(truth[1])
         if not all(math.isfinite(value) for value in (px, py, gx, gy)):
             raise ValueError(f"Non-finite coordinate at keypoint {index}.")
-        errors.append(math.hypot(px - gx, py - gy))
+        error = math.hypot(px - gx, py - gy)
+        errors.append(error)
+        joint_errors[index] = error
     if not errors:
         raise ValueError("A sample has no labelled keypoints to score.")
     return {
@@ -204,6 +207,7 @@ def score_sample(predicted: Sequence[Sequence[float]], keypoints: Sequence[Seque
         "pck_4px_percent": sum(error <= 4.0 for error in errors) / len(errors) * 100.0,
         "pck_8px_percent": sum(error <= 8.0 for error in errors) / len(errors) * 100.0,
         "_joint_errors_px": errors,
+        "_joint_errors_by_index": joint_errors,
     }
 
 
@@ -213,6 +217,27 @@ def aggregate_scores(per_sample: list[dict]) -> dict:
         raise ValueError("No visible labelled joints were available for evaluation.")
     ordered = sorted(errors)
     p95_index = max(0, math.ceil(0.95 * len(ordered)) - 1)
+    per_joint: dict[str, dict] = {}
+    for index, name in enumerate(KEYPOINT_NAMES):
+        joint_values = [
+            sample["_joint_errors_by_index"][index]
+            for sample in per_sample
+            if index in sample["_joint_errors_by_index"]
+        ]
+        if not joint_values:
+            per_joint[name] = {"labelled_joint_count": 0, "status": "NO_LABELS"}
+            continue
+        joint_ordered = sorted(joint_values)
+        joint_p95_index = max(0, math.ceil(0.95 * len(joint_ordered)) - 1)
+        per_joint[name] = {
+            "labelled_joint_count": len(joint_values),
+            "mean_error_px": statistics.fmean(joint_values),
+            "median_error_px": statistics.median(joint_values),
+            "p95_error_px": joint_ordered[joint_p95_index],
+            "max_error_px": joint_ordered[-1],
+            "pck_4px_percent": sum(value <= 4.0 for value in joint_values) / len(joint_values) * 100.0,
+            "pck_8px_percent": sum(value <= 8.0 for value in joint_values) / len(joint_values) * 100.0,
+        }
     return {
         "sample_count": len(per_sample),
         "labelled_joint_count": len(errors),
@@ -223,6 +248,7 @@ def aggregate_scores(per_sample: list[dict]) -> dict:
         "pck_2px_percent": sum(error <= 2.0 for error in errors) / len(errors) * 100.0,
         "pck_4px_percent": sum(error <= 4.0 for error in errors) / len(errors) * 100.0,
         "pck_8px_percent": sum(error <= 8.0 for error in errors) / len(errors) * 100.0,
+        "per_joint": per_joint,
     }
 
 
