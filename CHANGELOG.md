@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-04
+
+### RTMPose-M Hand INT8 CI dependency fix
+- Install the pinned NumPy 1.26.4 dependency before the shared RTMPose Python regression suite in Android CI. This matches the dedicated exporter-smoke environment and prevents the scoped legacy-chumpy compatibility helper from failing during tests that run before the heavy export dependencies are installed.
+- Keep the existing Pillow crop-audit dependency and all test coverage; this changes only CI environment setup and does not alter model/export behavior or runtime dependencies.
+
 ## 2026-12-02
 
 ### RTMPose-M Hand INT8 CI reliability
