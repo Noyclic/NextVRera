@@ -226,6 +226,36 @@ jobs:
             --images-dir build/rtmpose-smoke-data/validation \
             --manifest build/rtmpose-landmark-smoke/manifest.json \
             --report build/rtmpose-landmark-smoke/report.json
+      - name: Publish explicit smoke-only model report
+        if: always() && hashFiles('build/rtmpose-hand-int8-litert-ptq.report.json') != ''
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("build/rtmpose-hand-int8-litert-ptq.report.json").read_text())
+          parity = report.get("parity_vs_fp32", {})
+          graph = report.get("operator_graph_audit", {})
+          print("## RTMPose-M Hand INT8 exporter smoke")
+          print(f"- **Status:** {report.get('status', 'UNKNOWN')}")
+          print(f"- **Runtime eligible:** {report.get('runtime_eligible', False)}")
+          print(f"- **Synthetic smoke only:** {report.get('smoke_test', False)}")
+          print(f"- **Model size:** {report.get('model_size_bytes', 0):,} bytes")
+          print(f"- **Model SHA-256:** `{report.get('model_sha256', 'missing')}`")
+          print(f"- **Graph audit:** {graph.get('status', 'UNKNOWN')} "
+                f"({graph.get('operator_count', 0)} operators; "
+                f"{graph.get('float_compute_operator_count', 'unknown')} float compute operators)")
+          print(f"- **FP32 parity mean / P95:** "
+                f"{parity.get('mean_error_px', 'n/a')} / {parity.get('p95_error_px', 'n/a')} px")
+          print(f"- **Within 4 px:** {parity.get('joints_within_4px_percent', 'n/a')}%")
+          print(f"- **Parity gate passed / enforced:** "
+                f"{report.get('parity_gate_passed', False)} / "
+                f"{report.get('parity_gate_enforced', False)}")
+          print()
+          print("> Synthetic crops validate export plumbing only. These metrics are not "
+                "ground-truth hand accuracy; smoke artifacts must not be integrated into runtime.")
+          PY
+
       - name: Upload FP32 baseline, static PTQ candidate and reports
         if: always()
         uses: actions/upload-artifact@v4
