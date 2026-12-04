@@ -479,6 +479,25 @@ def install_mmpose_import_stubs() -> tuple[Any, dict[str, types.ModuleType]]:
 
 
 
+def official_numpy_checkpoint_safe_globals(np_module) -> list:
+    """Return the narrow NumPy allowlist required by the pinned official checkpoint."""
+    allowed = [
+        np_module.core.multiarray._reconstruct,
+        np_module.core.multiarray.scalar,
+        np_module.ndarray,
+        np_module.dtype,
+    ]
+    # NumPy 2.x serializes concrete dtype instances using these dedicated
+    # classes. Allow only the types actually observed in the pinned official
+    # RTMPose-M Hand checkpoint; never enable unrestricted pickle loading.
+    dtypes = getattr(np_module, "dtypes", None)
+    for name in ("UInt8DType", "Float32DType"):
+        dtype_class = getattr(dtypes, name, None)
+        if dtype_class is not None and dtype_class not in allowed:
+            allowed.append(dtype_class)
+    return allowed
+
+
 def build_torch_model(config: Path, checkpoint: str | Path):
     import torch
     import torch.nn as nn
@@ -577,16 +596,7 @@ def build_torch_model(config: Path, checkpoint: str | Path):
 
         # Keep PyTorch's safe weights-only loader enabled and allow only the
         # NumPy reconstruction primitives required by this trusted checkpoint.
-        safe_checkpoint_globals = [
-            np.core.multiarray._reconstruct,
-            np.core.multiarray.scalar,
-            np.ndarray,
-            np.dtype,
-        ]
-        numpy_dtypes = getattr(np, "dtypes", None)
-        uint8_dtype = getattr(numpy_dtypes, "UInt8DType", None)
-        if uint8_dtype is not None:
-            safe_checkpoint_globals.append(uint8_dtype)
+        safe_checkpoint_globals = official_numpy_checkpoint_safe_globals(np)
 
         with torch.serialization.safe_globals(safe_checkpoint_globals):
             checkpoint_data = load_checkpoint(
