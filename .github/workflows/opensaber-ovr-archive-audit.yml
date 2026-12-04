@@ -1,0 +1,46 @@
+name: OpenSaberVR selected Android OVRPlugin AAR audit
+
+on:
+  push:
+    branches:
+      - "integration/**"
+      - "tracking/**"
+    paths:
+      - "tools/endgvr/audit_opensabervr_aar.py"
+      - ".github/workflows/opensaber-ovr-archive-audit.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "tools/endgvr/audit_opensabervr_aar.py"
+      - ".github/workflows/opensaber-ovr-archive-audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Audit active and reference OVRPlugin archives
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout NextVRera source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify readelf availability
+        run: readelf --version | head -n 1
+
+      - name: Download and inspect pinned OpenSaberVR Unity AARs
+        run: python tools/endgvr/audit_opensabervr_aar.py --output-dir ci-results/opensaber-ovr-audit
+
+      - name: Upload source-package ELF audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenSaberVR-OVRPlugin-AAR-static-audit
+          path: ci-results/opensaber-ovr-audit/
+          if-no-files-found: error
+          retention-days: 14
