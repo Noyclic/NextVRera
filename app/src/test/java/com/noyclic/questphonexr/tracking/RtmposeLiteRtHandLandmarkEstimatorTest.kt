@@ -54,13 +54,15 @@ class RtmposeLiteRtHandLandmarkEstimatorTest {
         ))
         assertEquals(1, engine.submissions)
 
-        val validEngine = FakeEngine()
-        val validEstimator = RtmposeLiteRtHandLandmarkEstimator(validEngine)
-        assertNull(validEstimator.estimate(
-            frame,
+        // LiteRtPalmRegion validates its own invariants at construction, so malformed
+        // detector output cannot reach the estimator as an invalid region instance.
+        var invalidRegionRejected = false
+        try {
             LiteRtPalmRegion(Float.NaN, 0.5f, 0.2f, 0.2f, confidence = 0.9f)
-        ))
-        assertEquals(0, validEngine.submissions)
+        } catch (_: IllegalArgumentException) {
+            invalidRegionRejected = true
+        }
+        assertTrue(invalidRegionRejected)
     }
 
     @Test
