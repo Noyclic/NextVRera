@@ -4,6 +4,7 @@
 - Add a dedicated LiteRT hand-landmark estimator adapter that accepts independently detected palm ROIs, creates a bounded square crop, applies the RTMPose ImageNet NCHW preprocessing and invokes one RTMPose inference per detected hand.
 - The adapter implements the existing standalone LiteRT estimator contract, so it composes with the existing two-hand tracker for stable IDs, temporal association, bounded missed-frame handling and pinch estimation. It does not consume MediaPipe observations.
 - Keep the palm detector as an injected independent component; this patch does not claim a new palm model or detector weights. Handedness and metric depth remain unavailable from RTMPose-Hand and are reported as UNKNOWN/empty rather than fabricated.
+- Measure per-ROI RGB preprocessing time separately and expose it through the standalone tracker latency accounting.
 - Add regression coverage for two independent ROIs, sequential inference, stable IDs across frames, invalid regions, inference failures, timeout handling and 90-degree camera rotation.
 - The adapter waits on the camera-analysis worker for at most 250 ms by default. It must not be called from the UI thread. A timed-out inference is allowed to finish in the LiteRT worker so its input lease is not reused prematurely.
 - This is integration plumbing and synthetic-test coverage only. It does not establish real-camera landmark accuracy, CPU performance on Redmi Note 13, or QNN/DSP placement.
