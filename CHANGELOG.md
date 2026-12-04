@@ -150,3 +150,4 @@
 - Kept camera selection policy unchanged: the front camera remains opt-in and is never enabled
   automatically.
 - Register the upstream KLDiscretLoss module selectively from MMPose's classification-loss source instead of importing the broad losses catalogue or passing None to MMEngine's registry; keep the decoder disabled for raw SimCC export.
+- Keep exporter-smoke automation on a single push trigger for tracking branches (plus manual dispatch) and scope concurrency by Git ref, avoiding duplicate push/pull_request runs cancelling one another.
