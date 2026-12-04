@@ -2,9 +2,9 @@ name: RTMPose-M Hand INT8 exporter smoke
 
 on:
   workflow_dispatch:
-  # Push is the reliable trigger while this workflow itself is still introduced
-  # by PR #57 and therefore is not yet present on the base branch. Run on every
-  # branch update so documentation/config-only commits cannot silently skip it.
+  # Use one automatic trigger per branch update. A push to a PR branch
+  # already updates the PR; adding pull_request as well would run this costly
+  # export smoke twice for the same commit and race the concurrency group.
   push:
     branches:
       - "tracking/**"
