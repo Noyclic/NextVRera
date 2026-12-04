@@ -268,6 +268,7 @@ def load_real_rtmpose_head():
         ("mmpose.models.heads", root / "models" / "heads"),
         ("mmpose.models.heads.coord_cls_heads",
          root / "models" / "heads" / "coord_cls_heads"),
+        ("mmpose.models.losses", root / "models" / "losses"),
         ("mmpose.models.utils", root / "models" / "utils"),
         ("mmpose.codecs", root / "codecs"),
         ("mmpose.codecs.utils", root / "codecs" / "utils"),
@@ -292,6 +293,11 @@ def load_real_rtmpose_head():
         "get_simcc_normalized",
     ):
         setattr(codecs_utils, name, getattr(post_processing, name))
+
+    # RTMCCHead always constructs its configured loss object even when the
+    # exporter never calls loss(). Register the real lightweight KL loss rather
+    # than passing None (MMEngine Registry.build intentionally rejects None).
+    importlib.import_module("mmpose.models.losses.classification_loss")
 
     importlib.import_module("mmpose.evaluation.functional.mesh_eval")
     keypoint_eval = importlib.import_module(
@@ -544,9 +550,9 @@ def build_torch_model(config: Path, checkpoint: str | Path):
 
         head_config = dict(model_config.head)
         head_config.pop("type", None)
-        # Inference/export consumes raw SimCC tensors only. The decoder and
-        # loss are not part of the forward graph and are intentionally absent.
-        head_config["loss"] = None
+        # Preserve the official KLDiscretLoss configuration/registration;
+        # RTMCCHead requires its loss object at construction, but forward never
+        # invokes it. Only the decoder is outside this raw SimCC export graph.
         head_config["decoder"] = None
         head = head_class(**head_config)
 
