@@ -75,7 +75,7 @@ class OpenImagesHandRoiPreparationTests(unittest.TestCase):
                 "ImageID": "hand001", "Subset": "train",
                 "OriginalURL": "https://images.example/hand001.jpg",
                 "OriginalLandingURL": "https://source.example/hand001",
-                "License": "CC BY 2.0", "Author": "Example Author",
+                "License": "https://creativecommons.org/licenses/by/2.0/", "Author": "Example Author",
                 "Title": "Hand sample", "Rotation": "0",
             })
         return class_csv, boxes_csv, metadata_csv, image_root
@@ -94,7 +94,11 @@ class OpenImagesHandRoiPreparationTests(unittest.TestCase):
             with Image.open(crop_path) as crop:
                 self.assertEqual(crop.size, (256, 256))
             self.assertEqual(manifest["status"], "PASS")
-            self.assertEqual(manifest["samples"][0]["license"], "CC BY 2.0")
+            self.assertEqual(
+                manifest["samples"][0]["license"],
+                "https://creativecommons.org/licenses/by/2.0/",
+            )
+            self.assertEqual(manifest["samples"][0]["license_canonical"], "cc by 2.0")
             self.assertEqual(manifest["samples"][0]["author"], "Example Author")
             parsed = json.loads((output / MANIFEST_NAME).read_text())
             self.assertEqual(parsed["samples"][0]["source_image_id"], "hand001")
@@ -144,6 +148,25 @@ class OpenImagesHandRoiPreparationTests(unittest.TestCase):
                     "train", boxes, classes, metadata, images, output,
                     max_samples=8, min_samples=1,
                 )
+
+
+    def test_noncommercial_license_uri_is_excluded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            classes, boxes, metadata, _ = self.write_fixture(root)
+            text = metadata.read_text(encoding="utf-8")
+            metadata.write_text(
+                text.replace(
+                    "https://creativecommons.org/licenses/by/2.0/",
+                    "https://creativecommons.org/licenses/by-nc/2.0/",
+                ),
+                encoding="utf-8",
+            )
+            _, eligible, summary = collect_hand_candidates(
+                "train", boxes, classes, metadata
+            )
+            self.assertEqual(eligible, [])
+            self.assertEqual(summary["rejected_counts"]["license_mismatch"], 1)
 
 
 if __name__ == "__main__":

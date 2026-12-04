@@ -111,7 +111,8 @@ same command again with --images-dir pointing to the downloaded folder and
 
 Repeat with the validation annotations and validation image-metadata CSV to
 make the independent held-out set. The importer resolves the Human hand class
-MID by display name, defaults to CC BY 2.0 metadata, excludes nonzero rotations
+MID by display name, defaults to the Open Images CC BY 2.0 license URI (also
+accepting the CC BY 2.0 text alias), excludes nonzero rotations
 and occluded/truncated/group/depiction boxes, requires creator/title/source
 attribution, and writes source/crop SHA-256 plus source-image ID metadata.
 Keep the manifest alongside the generated crops. PTQ rejects overlapping

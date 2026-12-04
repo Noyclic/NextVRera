@@ -79,6 +79,17 @@ def normalised_box(row: dict[str, str]) -> tuple[float, float, float, float]:
     return x_min, y_min, x_max, y_max
 
 
+
+
+def canonical_license(value: str) -> str:
+    """Normalize documented Open Images license URLs and human-readable aliases."""
+    normalized = str(value).strip().casefold().rstrip("/")
+    aliases = {
+        "cc by 2.0": "cc by 2.0",
+        "https://creativecommons.org/licenses/by/2.0": "cc by 2.0",
+    }
+    return aliases.get(normalized, normalized)
+
 def collect_hand_candidates(
     split: str,
     boxes_csv: Path,
@@ -169,7 +180,7 @@ def collect_hand_candidates(
         if metadata.get("Subset", "").strip().casefold() != split:
             rejected["wrong_subset"] += 1
             continue
-        if metadata.get("License", "").strip().casefold() != allowed_license.strip().casefold():
+        if canonical_license(metadata.get("License", "")) != canonical_license(allowed_license):
             rejected["license_mismatch"] += 1
             continue
         try:
@@ -196,6 +207,7 @@ def collect_hand_candidates(
             "box_xyxy_normalized": list(best["box"]),
             "box_source": best["box_source"],
             "license": metadata["License"].strip(),
+            "license_canonical": canonical_license(metadata["License"]),
             "author": metadata["Author"].strip(),
             "title": metadata["Title"].strip(),
             "original_url": metadata["OriginalURL"].strip(),
