@@ -232,6 +232,14 @@ The `keypoint_names` array must contain all 21 names in the exact MMPose
 Hand5 order. Each sample must contain 21 `[x, y, visibility]` triples;
 visibility 0 is ignored, while 1 and 2 are scored. Images must be 256x256,
 paths must remain inside the image directory, and SHA-256 hashes are verified.
+The evaluator reports errors and PCK both overall and split by landmark visibility:
+visibility 1 (labelled but occluded) and visibility 2 (visible). This matters because
+a model can look deceptively good if occluded joints are mixed into a single
+aggregate without showing their separate failure rate. Missing visibility groups
+and unlabelled individual joints are emitted as NO_LABELS, never as zero error.
+The evaluator still does not declare runtime eligibility or imply an acceptance
+threshold. Synthetic smoke metrics remain meaningless.
+
 The evaluator rejects missing license/attribution metadata, duplicate images,
 wrong keypoint order, path traversal and malformed coordinates.
 
