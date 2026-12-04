@@ -239,5 +239,6 @@ jobs:
             build/rtmpose-smoke-data/SMOKE_ONLY.txt
             build/rtmpose-landmark-smoke/manifest.json
             build/rtmpose-landmark-smoke/report.json
+            build/quantizer-install.log
           if-no-files-found: warn
           retention-days: 7
