@@ -20,8 +20,6 @@ No proprietary library is copied into NextVRera, no APK is patched, and none of 
 | Selected AndroidUniversal AAR Git blob / size | `b21f86ec985ca0976d1e292f57cb21c83d20fb34` / 1,131,616 bytes |
 | Ordinary Android AAR importer | `Assets/Oculus/VR/Plugins/1.41.0/Android/OVRPlugin.aar` — Android disabled |
 | Ordinary Android AAR Git blob / size | `62ef1fd821bdb2714b7dd4af712103984a23f533` / 550,862 bytes |
-| Managed DllImport module | `OVRPlugin`, Cdecl |
-
 The Unity package manifest's Oculus package version and the managed/native OVRPlugin wrapper version are different (1.38.3 vs 1.41.0). Do not assume those version labels describe the same component.
 
 The Unity player settings declare Oculus as an enabled Android VR device. `AndroidTargetArchitectures` is serialized as `5`. Unity 2019.2 defines `ARMv7 = 1`, `ARM64 = 2` and `X86 = 4`, so this value means **ARMv7 + X86, with ARM64 excluded**. This interpretation is grounded in the [Unity 2019.2 PlayerSettingsAndroid binding source](https://github.com/Unity-Technologies/UnityCsReference/blob/2019.2/Editor/Mono/PlayerSettingsAndroid.bindings.cs). The final APK's actual ABI folders still need direct APK inspection; serialized project settings alone do not prove the output package contents.

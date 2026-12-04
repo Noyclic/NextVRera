@@ -31,7 +31,7 @@ AARS = [
         "meta_path": "Assets/Oculus/VR/Plugins/1.41.0/Android/OVRPlugin.aar.meta",
         "blob_sha": "62ef1fd821bdb2714b7dd4af712103984a23f533",
         "size": 550862,
-        "android_enabled": True,
+        "android_enabled": False,
     },
     {
         "key": "android_universal",
@@ -39,7 +39,7 @@ AARS = [
         "meta_path": "Assets/Oculus/VR/Plugins/1.41.0/AndroidUniversal/OVRPlugin.aar.meta",
         "blob_sha": "b21f86ec985ca0976d1e292f57cb21c83d20fb34",
         "size": 1131616,
-        "android_enabled": False,
+        "android_enabled": True,
     },
 ]
 LEGACY_PREFIXES = ("vrapi_", "ovrp_")
