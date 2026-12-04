@@ -44,7 +44,7 @@ def cross_split_openimages_source_ids(
     """Fail closed on reused Open Images source IDs across calibration/validation."""
     manifest_name = "openimages_hand_rois_manifest.json"
 
-    def read_ids(root: Path) -> set[str] | None:
+    def read_ids(root: Path, expected_split: str) -> set[str] | None:
         path = root / manifest_name
         if not path.exists():
             return None
@@ -54,6 +54,10 @@ def cross_split_openimages_source_ids(
             raise ValueError(f"Cannot read Open Images ROI manifest {path}: {exc}") from exc
         if document.get("status") != "PASS" or document.get("schema_version") != 1:
             raise ValueError(f"Open Images ROI manifest is not a passing schema-1 manifest: {path}")
+        if document.get("split") != expected_split:
+            raise ValueError(
+                f"Open Images ROI manifest {path} must declare split {expected_split!r}."
+            )
         samples = document.get("samples")
         if not isinstance(samples, list):
             raise ValueError(f"Open Images ROI manifest has no samples list: {path}")
@@ -67,10 +71,15 @@ def cross_split_openimages_source_ids(
             ids.add(image_id.strip())
         return ids
 
-    calibration_ids = read_ids(calibration_dir)
-    validation_ids = read_ids(validation_dir)
-    if calibration_ids is None or validation_ids is None:
+    calibration_ids = read_ids(calibration_dir, "train")
+    validation_ids = read_ids(validation_dir, "validation")
+    if calibration_ids is None and validation_ids is None:
         return []
+    if calibration_ids is None or validation_ids is None:
+        raise ValueError(
+            "Open Images source-split leakage cannot be checked: both calibration "
+            "and validation ROI manifests must be present, or neither may be present."
+        )
     return sorted(calibration_ids.intersection(validation_ids))
 
 def build_calibration_data(

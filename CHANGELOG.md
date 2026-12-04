@@ -2,6 +2,9 @@
 
 ## 2026-12-04
 
+### RTMPose-M Hand: harden Open Images split manifest pairing
+- Require either both Open Images train/calibration and validation/validation manifests or neither; reject a one-sided manifest instead of silently treating source-level leakage as clear. Validate that each manifest declares its expected split and reject mismatches.
+
 ### RTMPose-M Hand: add audited Open Images real-ROI preparation
 - Add prepare_openimages_hand_rois.py for real Open Images Human-hand bounding-box crops. Resolve the class MID by display name from the supplied class CSV rather than hardcoding it. Images are downloaded separately using the official downloader; no images are bundled or committed.
 - Filter by the requested per-image license (default CC BY 2.0), zero rotation, author/title/source URLs, high-confidence non-occluded/non-truncated/non-group/non-depiction hand boxes. Produce square context-padded 256x256 RGB ROIs and a per-image attribution manifest including source/crop SHA-256.

@@ -126,12 +126,16 @@ class OpenImagesSplitLeakageTests(unittest.TestCase):
             validation = root / "validation"
             calibration.mkdir()
             validation.mkdir()
-            manifest = {
-                "schema_version": 1, "status": "PASS",
+            calibration_manifest = {
+                "schema_version": 1, "status": "PASS", "split": "train",
                 "samples": [{"source_image_id": "img-001"}],
             }
-            (calibration / "openimages_hand_rois_manifest.json").write_text(json.dumps(manifest))
-            (validation / "openimages_hand_rois_manifest.json").write_text(json.dumps(manifest))
+            validation_manifest = {
+                "schema_version": 1, "status": "PASS", "split": "validation",
+                "samples": [{"source_image_id": "img-001"}],
+            }
+            (calibration / "openimages_hand_rois_manifest.json").write_text(json.dumps(calibration_manifest))
+            (validation / "openimages_hand_rois_manifest.json").write_text(json.dumps(validation_manifest))
             self.assertEqual(
                 cross_split_openimages_source_ids(calibration, validation), ["img-001"]
             )
@@ -144,11 +148,11 @@ class OpenImagesSplitLeakageTests(unittest.TestCase):
             calibration.mkdir()
             validation.mkdir()
             (calibration / "openimages_hand_rois_manifest.json").write_text(json.dumps({
-                "schema_version": 1, "status": "PASS",
+                "schema_version": 1, "status": "PASS", "split": "train",
                 "samples": [{"source_image_id": "train-001"}],
             }))
             (validation / "openimages_hand_rois_manifest.json").write_text(json.dumps({
-                "schema_version": 1, "status": "PASS",
+                "schema_version": 1, "status": "PASS", "split": "validation",
                 "samples": [{"source_image_id": "validation-001"}],
             }))
             self.assertEqual(
@@ -163,12 +167,27 @@ class OpenImagesSplitLeakageTests(unittest.TestCase):
             calibration.mkdir()
             validation.mkdir()
             (calibration / "openimages_hand_rois_manifest.json").write_text(json.dumps({
-                "schema_version": 1, "status": "FAILED", "samples": [],
+                "schema_version": 1, "status": "FAILED", "split": "train", "samples": [],
             }))
             (validation / "openimages_hand_rois_manifest.json").write_text(json.dumps({
-                "schema_version": 1, "status": "PASS", "samples": [],
+                "schema_version": 1, "status": "PASS", "split": "validation", "samples": [],
             }))
             with self.assertRaisesRegex(ValueError, "not a passing"):
+                cross_split_openimages_source_ids(calibration, validation)
+
+
+    def test_only_one_source_manifest_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            calibration = root / "calibration"
+            validation = root / "validation"
+            calibration.mkdir()
+            validation.mkdir()
+            (calibration / "openimages_hand_rois_manifest.json").write_text(json.dumps({
+                "schema_version": 1, "status": "PASS", "split": "train",
+                "samples": [{"source_image_id": "train-001"}],
+            }))
+            with self.assertRaisesRegex(ValueError, "both calibration and validation"):
                 cross_split_openimages_source_ids(calibration, validation)
 
 
