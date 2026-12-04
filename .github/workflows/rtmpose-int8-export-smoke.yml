@@ -2,15 +2,6 @@ name: RTMPose-M Hand INT8 exporter smoke
 
 on:
   workflow_dispatch:
-  pull_request:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/rtmpose-int8-export-smoke.yml"
-      - "tools/rtmpose-int8/export_rtmpose_hand_int8.py"
-      - "tools/rtmpose-int8/validate_model.py"
-      - "tools/rtmpose-int8/requirements-export.txt"
-      - "tools/rtmpose-int8/prepare_export_smoke_data.py"
   # Push is the reliable trigger while this workflow itself is still introduced
   # by PR #57 and therefore is not yet present on the base branch. Run on every
   # branch update so documentation/config-only commits cannot silently skip it.
@@ -22,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: rtmpose-int8-export-smoke
+  group: rtmpose-int8-export-smoke-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
