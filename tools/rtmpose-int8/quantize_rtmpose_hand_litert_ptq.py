@@ -257,6 +257,7 @@ def main() -> int:
         "limitations": [
             "This is post-training static quantization; it does not train or modify the official checkpoint.",
             "Parity is measured against the FP32 LiteRT graph, not ground-truth hand annotations.",
+            "Open Images V7 contributes hand bounding boxes only; its crops cannot establish 21-landmark accuracy.",
             "QNN HTP and QNN DSP must be probed separately on the physical Redmi target.",
             "A passing export on GitHub Actions does not prove deployment or speed on the phone.",
             *(
@@ -401,7 +402,9 @@ def main() -> int:
         report["model_sha256"] = sha256_file(args.output)
         report["runtime_eligible"] = False
         report["next_gates"] = [
-            "Use a licensed, diverse set of real hand crops for calibration and a separately held-out labelled validation set.",
+            "Use licensed, diverse Open Images hand crops for calibration and a source-disjoint held-out split for FP32-vs-INT8 parity.",
+            "For keypoint-accuracy claims, separately obtain a permitted 21-landmark benchmark and evaluate predictions against its ground-truth points.",
+            "Open Images box-only validation must not be reported as a 21-landmark accuracy result.",
             "Confirm exact integer operator coverage and numerical parity on those real crops.",
             "Probe QNN HTP and QNN DSP separately on the physical Redmi Note 13; reject silent CPU fallback.",
             "Only after provider placement is proven, add a separate LiteRT INT8 runner and leave MediaPipe/FP16 paths intact.",
