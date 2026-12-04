@@ -51,9 +51,11 @@ class HtpModelProbe(context: Context, private val file: File) : Closeable {
             setBackendType(QnnDelegate.Options.BackendType.HTP_BACKEND)
             setSkelLibraryDir(appContext.applicationInfo.nativeLibraryDir)
         }
-        val createdDelegate = QnnDelegate(qnnOptions)
-        delegate = createdDelegate
         try {
+            // Keep delegate construction inside the guarded lifecycle: native
+            // QNN initialization can fail before Interpreter creation.
+            val createdDelegate = QnnDelegate(qnnOptions)
+            delegate = createdDelegate
             options.addDelegate(createdDelegate)
             val active = Interpreter(model, options)
             interpreter = active
