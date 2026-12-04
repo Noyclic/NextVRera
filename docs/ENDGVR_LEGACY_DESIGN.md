@@ -145,5 +145,5 @@ The current non-goals remain in force: no APK repackaging, signature bypass, sil
 
 ## OpenSaberVR Quest — measured OVRPlugin 1.41.0 package profile
 
-See [OPENSABERVR_OVR_COMPATIBILITY_PROFILE.md](OPENSABERVR_OVR_COMPATIBILITY_PROFILE.md) for the Unity plugin importer evidence, Android target-architecture flags, and the **reference-only** 52-import / 75-export profile from the disabled AndroidUniversal AAR. The ordinary Android AAR is enabled but has not yet been parsed, and the distributed APK was not retrieved. Do not treat the Universal symbols as the selected Android bridge contract. This narrows the source-level target but does not implement the bridge or verify the APK's actual runtime path.
+See [OPENSABERVR_OVR_COMPATIBILITY_PROFILE.md](OPENSABERVR_OVR_COMPATIBILITY_PROFILE.md) for the confirmed Unity importer selection: AndroidUniversal OVRPlugin AAR enabled, ordinary Android AAR disabled. Its ARM64/ARMv7 source ELF baseline includes 52 undefined `vrapi_*` imports and 75 same-AAR companion exports. Unity's `AndroidTargetArchitectures: 5` decodes to ARMv7 + X86, so the x86 native packaging needs final-APK verification. The distributed APK was not retrieved; source-AAR evidence does not prove its actual ABI layout or runtime path. The bridge remains unimplemented.
 

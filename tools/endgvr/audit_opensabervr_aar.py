@@ -34,7 +34,7 @@ AARS = [
         "android_enabled": True,
     },
     {
-        "key": "android_universal_reference",
+        "key": "android_universal",
         "path": "Assets/Oculus/VR/Plugins/1.41.0/AndroidUniversal/OVRPlugin.aar",
         "meta_path": "Assets/Oculus/VR/Plugins/1.41.0/AndroidUniversal/OVRPlugin.aar.meta",
         "blob_sha": "b21f86ec985ca0976d1e292f57cb21c83d20fb34",
@@ -261,7 +261,7 @@ def build_markdown(report: dict[str, Any]) -> str:
         "",
         "## Interpretation",
         "",
-        "- Only the ordinary Android AAR is enabled by the pinned Unity importer metadata; AndroidUniversal is retained as a disabled reference.",
+        "- Only the AndroidUniversal AAR is enabled by the pinned Unity importer metadata; the ordinary Android AAR is retained as a disabled reference.",
         "- Project architecture settings describe intended player targets. The final APK ABI directories still need separate inspection.",
         "- Matching exports in an AAR are static package-local link evidence; they do not prove which APK libraries were packaged or loaded by Android.",
         "- No native binaries are copied into NextVRera, loaded, or executed.",
