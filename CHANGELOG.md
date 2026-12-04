@@ -2,6 +2,10 @@
 
 ## 2026-12-04
 
+### Isolated LiteRT HTP probe: enforce the RTMPose-M Hand tensor contract
+- Require one INT8/UINT8 input tensor `[1,3,256,256]` and two INT8/UINT8 SimCC outputs `[1,21,512]` before the RTMPose-specific QNN test. Reject unrelated TFLite models and wrong layouts/resolutions before delegate initialization.
+- Add unit tests for the expected contract, uint8-compatible tensors, float/wrong-layout tensors, and malformed SimCC output counts/shapes.
+
 ### Isolated LiteRT HTP probe: import and test a user-selected INT8 model
 - Add bounded SAF import for a user-selected `.tflite` file, verify the FlatBuffer `TFL3` identifier and SHA-256, reject files larger than 128 MiB, and keep the verified model in the probe APK's private no-backup storage without touching the Qualcomm reference models.
 - Add a dedicated QNN HTP delegate diagnostic for the selected artifact, showing model hash/size, tensor shapes/types, warm-up/median/P95, and explicit warnings that zero-filled input, requested delegate use, mixed CPU fallback and full HTP placement are not camera or placement proof.
