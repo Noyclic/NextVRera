@@ -2,6 +2,10 @@
 
 ## 2026-12-05
 
+### Isolated Qualcomm HTP probe: guarantee UI recovery after unexpected failures
+- Wrap the full reference-model probe worker in exception handling and a single `finally` cleanup so unexpected model-store/runtime failures cannot leave the probe buttons permanently disabled.
+- Preserve per-model QNN failure reporting and the explicit warning that delegate invocation does not prove full HTP placement.
+
 ### COCO-WholeBody importer: enforce the upstream boolean validity schema
 - Confirm the upstream annotation format declares `face_valid`, `lefthand_valid`, `righthand_valid` and `foot_valid` as booleans. Keep strict boolean validation and reject numeric/string lookalikes instead of coercing them.
 - Add a regression test for malformed numeric validity values. This is schema hardening only; no dataset was downloaded and no accuracy/device claim is made.
