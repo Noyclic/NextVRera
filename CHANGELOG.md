@@ -1,5 +1,14 @@
 ## 2026-12-05
 
+### RTMPose ground-truth evaluator: visibility-stratified error reporting
+- Separate labelled-but-occluded (visibility=1) and visible (visibility=2) landmark errors so a model cannot appear accurate only because difficult occluded joints are hidden inside one aggregate.
+- Preserve the overall PCK/error metrics and the per-joint report; report explicit NO_LABELS states instead of manufacturing zero-error values for missing joints or visibility groups.
+- Harden the standalone scorer against fractional/boolean visibility values and non-finite model coordinates, even when called outside manifest validation.
+- Add regression cases for occlusion stratification, missing visibility groups, malformed visibility and NaN predictions.
+- This remains an evaluation/reporting improvement only. It does not improve or certify the INT8 model, and does not change runtime eligibility.
+
+## 2026-12-05
+
 ### RTMPose ground-truth evaluator: expose per-joint failure patterns
 - Extend labelled 21-point evaluation reports with per-joint sample coverage, mean/median/P95/max pixel error and PCK@4/@8. Joints with no visible labels are explicitly marked `NO_LABELS` rather than silently omitted.
 - Preserve the existing aggregate metrics and smoke-only/runtime-ineligible semantics; synthetic CI labels remain plumbing-only and cannot be interpreted as model accuracy.
