@@ -47,6 +47,9 @@ class LandmarkAccuracyEvaluationTests(unittest.TestCase):
         aggregate = aggregate_scores([result])
         self.assertEqual(aggregate["labelled_joint_count"], 21)
         self.assertEqual(aggregate["p95_error_px"], 0.0)
+        self.assertEqual(aggregate["per_joint"]["wrist"]["labelled_joint_count"], 1)
+        self.assertEqual(aggregate["per_joint"]["wrist"]["mean_error_px"], 0.0)
+        self.assertEqual(aggregate["per_joint"]["thumb1"]["pck_4px_percent"], 100.0)
 
     def test_hidden_and_unlabelled_points_are_excluded(self):
         truth = [[float(i), float(i), 2] for i in range(21)]
