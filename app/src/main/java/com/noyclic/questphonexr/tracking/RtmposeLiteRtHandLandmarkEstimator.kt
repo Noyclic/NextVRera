@@ -46,14 +46,18 @@ class RtmposeLiteRtHandLandmarkEstimator(
         val rotatedHeight = if (rotation == 90 || rotation == 270) frame.widthPx else frame.heightPx
         val crop = createCrop(region, rotatedWidth, rotatedHeight) ?: return null
         val input = engine.acquireInputBuffer() ?: return null
-        if (!HandRoiRgbPreprocessor.writeRtmposeImageNetNchwFloat(
-                sourceArgb = frame.argbPixels,
-                crop = crop,
-                outputSizePx = RtmposeLiteRtRunner.INPUT_SIZE_PX,
-                destinationNchw = input,
-                sourceRotationDegrees = rotation
-            )
-        ) {
+        val preprocessingStarted = System.nanoTime()
+        val prepared = HandRoiRgbPreprocessor.writeRtmposeImageNetNchwFloat(
+            sourceArgb = frame.argbPixels,
+            crop = crop,
+            outputSizePx = RtmposeLiteRtRunner.INPUT_SIZE_PX,
+            destinationNchw = input,
+            sourceRotationDegrees = rotation
+        )
+        val preprocessingLatencyMs =
+            ((System.nanoTime() - preprocessingStarted) / NANOS_PER_MILLISECOND)
+                .coerceAtLeast(0L)
+        if (!prepared) {
             engine.discardInputBuffer()
             return null
         }
@@ -96,7 +100,7 @@ class RtmposeLiteRtHandLandmarkEstimator(
             presenceScore = decoded.qualityScore,
             side = HandSide.UNKNOWN,
             worldPoints = emptyList(),
-            preprocessingLatencyMs = 0L,
+            preprocessingLatencyMs = preprocessingLatencyMs,
             inferenceLatencyMs = inference.endToEndInferenceLatencyMs
         )
     }
@@ -134,5 +138,6 @@ class RtmposeLiteRtHandLandmarkEstimator(
     companion object {
         const val DEFAULT_CROP_PADDING_FACTOR = 1.6f
         const val DEFAULT_INFERENCE_TIMEOUT_MS = 250L
+        private const val NANOS_PER_MILLISECOND = 1_000_000L
     }
 }
