@@ -179,23 +179,34 @@ def validate_sample_files(samples: list[dict], images_dir: Path) -> None:
 
 
 def score_sample(predicted: Sequence[Sequence[float]], keypoints: Sequence[Sequence[float]]) -> dict:
+    """Score one hand and retain visibility strata for honest occlusion analysis."""
     if len(predicted) != 21 or len(keypoints) != 21:
         raise ValueError("Predictions and ground truth must both contain exactly 21 points.")
-    errors = []
+    errors: list[float] = []
     joint_errors: dict[int, float] = {}
+    visibility_errors: dict[int, list[float]] = {1: [], 2: []}
     for index, (prediction, truth) in enumerate(zip(predicted, keypoints)):
-        if len(prediction) != 2 or len(truth) != 3:
-            raise ValueError(f"Malformed coordinate pair at keypoint {index}.")
-        visibility = int(truth[2])
+        if not isinstance(prediction, (list, tuple)) or len(prediction) != 2:
+            raise ValueError(f"Prediction at keypoint {index} must be [x,y].")
+        if not isinstance(truth, (list, tuple)) or len(truth) != 3:
+            raise ValueError(f"Ground truth at keypoint {index} must be [x,y,visibility].")
+        raw_visibility = truth[2]
+        if isinstance(raw_visibility, bool) or raw_visibility not in (0, 1, 2):
+            raise ValueError(f"Visibility at keypoint {index} must be integer 0, 1, or 2.")
+        visibility = int(raw_visibility)
         if visibility == 0:
             continue
-        px, py = float(prediction[0]), float(prediction[1])
-        gx, gy = float(truth[0]), float(truth[1])
+        try:
+            px, py = float(prediction[0]), float(prediction[1])
+            gx, gy = float(truth[0]), float(truth[1])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Non-numeric coordinate at keypoint {index}.") from exc
         if not all(math.isfinite(value) for value in (px, py, gx, gy)):
             raise ValueError(f"Non-finite coordinate at keypoint {index}.")
         error = math.hypot(px - gx, py - gy)
         errors.append(error)
         joint_errors[index] = error
+        visibility_errors[visibility].append(error)
     if not errors:
         raise ValueError("A sample has no labelled keypoints to score.")
     return {
@@ -208,15 +219,32 @@ def score_sample(predicted: Sequence[Sequence[float]], keypoints: Sequence[Seque
         "pck_8px_percent": sum(error <= 8.0 for error in errors) / len(errors) * 100.0,
         "_joint_errors_px": errors,
         "_joint_errors_by_index": joint_errors,
+        "_visibility_errors": visibility_errors,
+    }
+
+
+def summarize_errors(errors: Sequence[float]) -> dict:
+    """Return stable pixel/PCK metrics for a non-empty error population."""
+    if not errors:
+        return {"labelled_joint_count": 0, "status": "NO_LABELS"}
+    ordered = sorted(float(value) for value in errors)
+    p95_index = max(0, math.ceil(0.95 * len(ordered)) - 1)
+    return {
+        "labelled_joint_count": len(ordered),
+        "mean_error_px": statistics.fmean(ordered),
+        "median_error_px": statistics.median(ordered),
+        "p95_error_px": ordered[p95_index],
+        "max_error_px": ordered[-1],
+        "pck_2px_percent": sum(value <= 2.0 for value in ordered) / len(ordered) * 100.0,
+        "pck_4px_percent": sum(value <= 4.0 for value in ordered) / len(ordered) * 100.0,
+        "pck_8px_percent": sum(value <= 8.0 for value in ordered) / len(ordered) * 100.0,
     }
 
 
 def aggregate_scores(per_sample: list[dict]) -> dict:
     errors = [value for sample in per_sample for value in sample["_joint_errors_px"]]
     if not errors:
-        raise ValueError("No visible labelled joints were available for evaluation.")
-    ordered = sorted(errors)
-    p95_index = max(0, math.ceil(0.95 * len(ordered)) - 1)
+        raise ValueError("No labelled joints were available for evaluation.")
     per_joint: dict[str, dict] = {}
     for index, name in enumerate(KEYPOINT_NAMES):
         joint_values = [
@@ -224,31 +252,27 @@ def aggregate_scores(per_sample: list[dict]) -> dict:
             for sample in per_sample
             if index in sample["_joint_errors_by_index"]
         ]
-        if not joint_values:
-            per_joint[name] = {"labelled_joint_count": 0, "status": "NO_LABELS"}
-            continue
-        joint_ordered = sorted(joint_values)
-        joint_p95_index = max(0, math.ceil(0.95 * len(joint_ordered)) - 1)
-        per_joint[name] = {
-            "labelled_joint_count": len(joint_values),
-            "mean_error_px": statistics.fmean(joint_values),
-            "median_error_px": statistics.median(joint_values),
-            "p95_error_px": joint_ordered[joint_p95_index],
-            "max_error_px": joint_ordered[-1],
-            "pck_4px_percent": sum(value <= 4.0 for value in joint_values) / len(joint_values) * 100.0,
-            "pck_8px_percent": sum(value <= 8.0 for value in joint_values) / len(joint_values) * 100.0,
-        }
+        per_joint[name] = summarize_errors(joint_values)
+
+    by_visibility = {}
+    for visibility, label in ((1, "labelled_occluded"), (2, "visible")):
+        values = [
+            error
+            for sample in per_sample
+            for error in sample.get("_visibility_errors", {}).get(visibility, [])
+        ]
+        by_visibility[label] = summarize_errors(values)
+
     return {
         "sample_count": len(per_sample),
-        "labelled_joint_count": len(errors),
-        "mean_error_px": statistics.fmean(errors),
-        "median_error_px": statistics.median(errors),
-        "p95_error_px": ordered[p95_index],
-        "max_error_px": ordered[-1],
-        "pck_2px_percent": sum(error <= 2.0 for error in errors) / len(errors) * 100.0,
-        "pck_4px_percent": sum(error <= 4.0 for error in errors) / len(errors) * 100.0,
-        "pck_8px_percent": sum(error <= 8.0 for error in errors) / len(errors) * 100.0,
+        **summarize_errors(errors),
         "per_joint": per_joint,
+        "by_visibility": by_visibility,
+        "interpretation": {
+            "visibility_1": "Labelled but occluded joints; reported separately and included in overall metrics.",
+            "visibility_2": "Visible joints; reported separately and included in overall metrics.",
+            "visibility_0": "Unlabelled joints; excluded from all error and PCK metrics.",
+        },
     }
 
 
