@@ -175,6 +175,24 @@ class LandmarkAccuracyEvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Visibility"):
             score_sample(prediction, truth)
 
+    def test_manifest_and_scorer_reject_float_visibility_even_when_integral(self):
+        document = self.make_document("a" * 64)
+        document["samples"][0]["keypoints"][0][2] = 1.0
+        with self.assertRaisesRegex(ValueError, "visibility must be 0, 1, or 2"):
+            validate_manifest(document)
+        truth = [[float(i), float(i), 2] for i in range(21)]
+        truth[0][2] = 2.0
+        prediction = [[float(i), float(i)] for i in range(21)]
+        with self.assertRaisesRegex(ValueError, "Visibility"):
+            score_sample(prediction, truth)
+
+    def test_scorer_rejects_boolean_coordinates(self):
+        truth = [[float(i), float(i), 2] for i in range(21)]
+        prediction = [[float(i), float(i)] for i in range(21)]
+        prediction[2] = [True, 2.0]
+        with self.assertRaisesRegex(ValueError, "Boolean coordinate"):
+            score_sample(prediction, truth)
+
     def test_accuracy_scorer_rejects_nonfinite_prediction_coordinates(self):
         truth = [[float(i), float(i), 2] for i in range(21)]
         prediction = [[float(i), float(i)] for i in range(21)]
