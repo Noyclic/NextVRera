@@ -105,7 +105,7 @@ def validate_manifest(document: Any) -> list[dict]:
                 raise ValueError(f"Sample {index} keypoint {point_index} coordinates must be numeric.") from exc
             if not math.isfinite(x) or not math.isfinite(y) or not (0.0 <= x < IMAGE_SIZE) or not (0.0 <= y < IMAGE_SIZE):
                 raise ValueError(f"Sample {index} keypoint {point_index} must be finite and inside the 256x256 crop.")
-            if isinstance(visibility, bool) or visibility not in (0, 1, 2):
+            if isinstance(visibility, bool) or not isinstance(visibility, int) or visibility not in (0, 1, 2):
                 raise ValueError(f"Sample {index} keypoint {point_index} visibility must be 0, 1, or 2.")
             visibility = int(visibility)
             visible_count += int(visibility > 0)
@@ -191,11 +191,13 @@ def score_sample(predicted: Sequence[Sequence[float]], keypoints: Sequence[Seque
         if not isinstance(truth, (list, tuple)) or len(truth) != 3:
             raise ValueError(f"Ground truth at keypoint {index} must be [x,y,visibility].")
         raw_visibility = truth[2]
-        if isinstance(raw_visibility, bool) or raw_visibility not in (0, 1, 2):
+        if isinstance(raw_visibility, bool) or not isinstance(raw_visibility, int) or raw_visibility not in (0, 1, 2):
             raise ValueError(f"Visibility at keypoint {index} must be integer 0, 1, or 2.")
         visibility = int(raw_visibility)
         if visibility == 0:
             continue
+        if any(isinstance(value, bool) for value in (*prediction, *truth[:2])):
+            raise ValueError(f"Boolean coordinate at keypoint {index}.")
         try:
             px, py = float(prediction[0]), float(prediction[1])
             gx, gy = float(truth[0]), float(truth[1])
