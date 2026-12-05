@@ -370,16 +370,10 @@ def prepare_coco_wholebody_hand_validation(
                     (x + width) / candidate["image_width"],
                     (y + height) / candidate["image_height"],
                 ]
-                crop = make_square_hand_crop(
-                    source, normalized_box, context_scale=context_scale, output_size=IMAGE_SIZE
+                crop, (crop_left, crop_top, crop_side) = make_runtime_square_hand_crop(
+                    source, normalized_box, context_scale=context_scale,
+                    minimum_crop_px=64, output_size=IMAGE_SIZE
                 )
-
-            crop_left, crop_top, crop_side = crop_geometry(
-                candidate["image_width"],
-                candidate["image_height"],
-                normalized_box,
-                context_scale,
-            )
             keypoints = transform_keypoints(
                 candidate["raw_keypoints"],
                 crop_left,
