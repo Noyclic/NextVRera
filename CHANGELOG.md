@@ -1,5 +1,12 @@
 ## 2026-12-05
 
+### RTMPose camera crop parity
+- Added a bounded square-crop helper that mirrors Android `HandRoiCrop` sizing and origin rules: ceil-based side, 64 px minimum, source-bound cap, truncation-toward-zero origin, and edge clamping without synthetic gray padding.
+- Switched COCO-WholeBody labelled validation crops to the runtime-equivalent geometry and aligned the default context scale with the Android estimator (1.6). Kept the original padded dataset crop helper intact for workflows that explicitly need it.
+- Updated edge regression coverage to assert the exact runtime crop geometry. This improves preprocessing comparability; it does not claim model accuracy or INT8 parity.
+
+## 2026-12-05
+
 ### RTMPose INT8 output decoding safeguards
 - Hardened RTMPose LiteRT output dequantization: validate INT8/UINT8 dtype, integer zero-points and dtype range, finite positive scales, and per-axis dimension/axis compatibility before broadcasting. Added per-tensor and per-axis SimCC regression cases plus malformed-metadata rejection tests. This is metadata-path hardening, not a claim that INT8 parity has passed.
 
