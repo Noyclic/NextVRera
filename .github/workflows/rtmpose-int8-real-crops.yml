@@ -24,6 +24,13 @@ on:
       seed:
         description: "Deterministic sampling seed"
         default: "20261205"
+      recipe:
+        description: "Quantization recipe (anything but static_wi8_ai8 is diagnostic only, never runtime-eligible)"
+        type: choice
+        default: static_wi8_ai8
+        options:
+          - static_wi8_ai8
+          - static_wi8_ai16
 
 permissions:
   contents: read
@@ -176,6 +183,7 @@ jobs:
       CAL_MAX: ${{ inputs.calibration_max }}
       HELD_MAX: ${{ inputs.heldout_max }}
       SEED: ${{ inputs.seed }}
+      RECIPE: ${{ inputs.recipe }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -274,6 +282,7 @@ jobs:
             --validation-dir build/crops-heldout \
             --calibration-limit "$CAL_MAX" --validation-limit "$HELD_MAX" \
             --seed "$SEED" --num-threads 4 \
+            --recipe "$RECIPE" \
             --output build/rtmpose-hand-int8-litert-ptq.tflite \
             --report build/rtmpose-hand-int8-litert-ptq.report.json
 
@@ -332,7 +341,7 @@ jobs:
                   parity = report.get("parity_vs_fp32") or report.get("parity") or {}
                   graph = report.get("operator_graph_audit") or {}
                   print(
-                      f"::notice title={label}::status={report.get('status')} "
+                      f"::notice title={label}::recipe={report.get('recipe')} status={report.get('status')} "
                       f"runtime_eligible={report.get('runtime_eligible')} "
                       f"parity_mean_px={parity.get('mean_error_px')} p95_px={parity.get('p95_error_px')} "
                       f"within4px_pct={parity.get('joints_within_4px_percent')} "

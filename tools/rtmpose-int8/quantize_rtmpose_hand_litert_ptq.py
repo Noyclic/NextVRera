@@ -156,6 +156,24 @@ def write_report(path: Path, report: dict) -> None:
     path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
+DEFAULT_RECIPE = "static_wi8_ai8"
+# Diagnostic-only recipes help locate where INT8 parity is lost. They are never
+# eligible for the runtime: 16-bit activations are not a deployment target here.
+DIAGNOSTIC_RECIPES = ("static_wi8_ai16",)
+ALLOWED_RECIPES = (DEFAULT_RECIPE, *DIAGNOSTIC_RECIPES)
+
+
+def resolve_status(recipe_name: str, errors: list, smoke_test: bool) -> str:
+    """Final report status; diagnostic recipes can never reach the runtime-pending status."""
+    if errors:
+        return "REJECTED"
+    if smoke_test:
+        return "SMOKE_ONLY_NOT_FOR_RUNTIME"
+    if recipe_name != DEFAULT_RECIPE:
+        return "DIAGNOSTIC_PARITY_PASS_NOT_FOR_RUNTIME"
+    return "INT8_PARITY_PASS_PENDING_QNN_AND_DEVICE"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fp32-model", type=Path, required=True)
@@ -175,6 +193,13 @@ def main() -> int:
     parser.add_argument("--min-within-4px-percent", type=float, default=95.0)
     parser.add_argument("--max-image-mean-error-px", type=float, default=4.0)
     parser.add_argument("--max-image-p95-error-px", type=float, default=8.0)
+    parser.add_argument(
+        "--recipe",
+        choices=ALLOWED_RECIPES,
+        default=DEFAULT_RECIPE,
+        help="Quantization recipe. Anything other than the default is diagnostic only "
+             "and can never produce a runtime-eligible model.",
+    )
     parser.add_argument("--smoke-test", action="store_true",
                         help="Use synthetic smoke-only crops; never mark the model runtime eligible.")
     args = parser.parse_args()
@@ -246,7 +271,8 @@ def main() -> int:
         "smoke_test": bool(args.smoke_test),
         "quantizer": "Google LiteRT Quantizer",
         "quantizer_version": None,
-        "recipe": "static_wi8_ai8",
+        "recipe": args.recipe,
+        "diagnostic_recipe": args.recipe != DEFAULT_RECIPE,
         "calibration_mode": "CALIBRATION_PROFILER_BASED",
         "fp32_model": str(args.fp32_model.resolve()),
         "fp32_model_sha256": fp32_hash,
@@ -312,9 +338,9 @@ def main() -> int:
         }
 
         quantizer_instance = quantizer.Quantizer(str(args.fp32_model))
-        quantizer_instance.load_quantization_recipe(recipe.static_wi8_ai8())
+        quantizer_instance.load_quantization_recipe(getattr(recipe, args.recipe)())
         if not quantizer_instance.need_calibration:
-            raise RuntimeError("static_wi8_ai8 unexpectedly reports that calibration is not required.")
+            raise RuntimeError(f"{args.recipe} unexpectedly reports that calibration is not required.")
         calibration_result = quantizer_instance.calibrate(
             calibration_data,
             num_threads=args.num_threads,
@@ -348,7 +374,7 @@ def main() -> int:
             errors.append(f"INT8 SimCC output shape contract mismatch: {output_records}")
         for label, records in (("input", input_records), ("output", output_records)):
             for record in records:
-                if record["dtype"] not in ("int8", "uint8"):
+                if args.recipe == DEFAULT_RECIPE and record["dtype"] not in ("int8", "uint8"):
                     errors.append(f"{label} {record['name']} is {record['dtype']}, not int8/uint8.")
                 if not record["has_valid_affine_quantization"]:
                     errors.append(f"{label} {record['name']} has invalid affine quantization.")
@@ -393,11 +419,7 @@ def main() -> int:
         report["parity_gate_passed"] = gate_result["parity_gate_passed"]
         report["parity_gate_enforced"] = gate_result["parity_gate_enforced"]
         report["errors"] = errors
-        report["status"] = (
-            "REJECTED" if errors else
-            "SMOKE_ONLY_NOT_FOR_RUNTIME" if args.smoke_test else
-            "INT8_PARITY_PASS_PENDING_QNN_AND_DEVICE"
-        )
+        report["status"] = resolve_status(args.recipe, errors, bool(args.smoke_test))
         report["model_size_bytes"] = args.output.stat().st_size
         report["model_sha256"] = sha256_file(args.output)
         report["runtime_eligible"] = False
@@ -416,9 +438,11 @@ def main() -> int:
             report["model_sha256"] = sha256_file(args.output)
     write_report(report_path, report)
     print(json.dumps(report, indent=2))
-    return 0 if report["status"] == "SMOKE_ONLY_NOT_FOR_RUNTIME" else (
-        0 if report["status"] == "INT8_PARITY_PASS_PENDING_QNN_AND_DEVICE" else 2
-    )
+    return 0 if report["status"] in (
+        "SMOKE_ONLY_NOT_FOR_RUNTIME",
+        "INT8_PARITY_PASS_PENDING_QNN_AND_DEVICE",
+        "DIAGNOSTIC_PARITY_PASS_NOT_FOR_RUNTIME",
+    ) else 2
 
 
 if __name__ == "__main__":
