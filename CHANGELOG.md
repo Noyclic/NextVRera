@@ -1,3 +1,8 @@
+## Unreleased
+
+- Hardened RTMPose landmark evaluation against float-valued visibility labels and boolean coordinates; added regression coverage.
+- Stabilized Sandbox settings accessibility anchors and improved UI smoke-test failure artifacts.
+
 ## 2026-12-05
 
 ### RTMPose ground-truth evaluator: visibility-stratified error reporting
