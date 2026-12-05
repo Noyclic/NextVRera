@@ -10,7 +10,7 @@ from prepare_coco_wholebody_hand_validation import (
     crop_geometry,
     transform_keypoints,
 )
-from prepare_openimages_hand_rois import make_square_hand_crop
+from prepare_openimages_hand_rois import make_runtime_square_hand_crop
 
 
 def make_document(width=640, height=480):
@@ -116,10 +116,13 @@ class CocoWholeBodyPreparationTests(unittest.TestCase):
         image = Image.new("RGB", (100, 80), (20, 40, 60))
         normalized_box = [0.0, 0.1, 0.2, 0.3]
         left, top, side = crop_geometry(100, 80, normalized_box, 2.0)
-        self.assertEqual((left, top, side), (-10, -4, 40))
-        crop = make_square_hand_crop(image, normalized_box, context_scale=2.0)
+        self.assertEqual((left, top, side), (0, 0, 40))
+        crop, runtime_geometry = make_runtime_square_hand_crop(
+            image, normalized_box, context_scale=2.0
+        )
+        self.assertEqual(runtime_geometry, (0, 0, 40))
         self.assertEqual(crop.size, (256, 256))
-        self.assertEqual(crop.getpixel((0, 0)), (128, 128, 128))
+        self.assertEqual(crop.getpixel((0, 0)), (20, 40, 60))
         self.assertEqual(crop.getpixel((128, 128)), (20, 40, 60))
 
     def test_candidate_sampling_is_reproducible_and_bounded(self):
