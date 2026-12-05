@@ -331,3 +331,17 @@ candidate rather than silently truncated. The crop-coordinate transform uses
 the same square ROI origin and PIL half-pixel resize mapping as the crop writer.
 Regression coverage lives in
 [`test_prepare_coco_wholebody_hand_validation.py`](test_prepare_coco_wholebody_hand_validation.py), including a real PIL crop at image edges to verify gray padding and deterministic bounded sampling.
+
+
+## Android crop parity (2026-12-05)
+
+The COCO-WholeBody hand validation importer now uses the same bounded square
+ROI geometry as Android `RtmposeLiteRtHandLandmarkEstimator`: side =
+`ceil(max(box_width, box_height) * cropPaddingFactor)`, bounded by the
+minimum source dimension and the configured 64 px minimum; origin uses
+Kotlin-compatible truncation toward zero followed by frame-bound clamping.
+The default context scale is 1.6, matching the Android adapter. In particular,
+a hand box touching an image edge is clamped to the image rather than padded
+with gray pixels. This makes labelled validation crops geometrically
+comparable to the current camera path. The original padded crop helper remains
+available for dataset workflows that explicitly require padding.
