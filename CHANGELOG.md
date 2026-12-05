@@ -93,6 +93,154 @@
 - Preserve the existing EndXR runtime, MediaPipe default, FP16 runner, and INT8 work without changing runtime selection or camera policy.
 - Fix JVM test isolation by deferring Android `Uri.parse()` until `EndXrGameSessionMonitor.read()` is called; pure lifecycle classification no longer invokes Android framework stubs during object initialization.
 
+## 2026-12-02
+
+### Align the isolated DSP probe with Qualcomm QAIRT 2.42
+- Upgrade only `:litert-dsp-probe` to TensorFlow Lite Interpreter 2.17.0, QNN Runtime 2.42.0 and QNN LiteRT Delegate 2.42.0, matching the Qualcomm hand-gesture W8A8 release toolchain.
+- Keep the strict `DSP_BACKEND` route, MobileNet INT8 control, explicit CPU reference action, and the existing V66 skeleton preflight. No HTP selection or automatic fallback is introduced.
+- Emit the pinned runtime/delegate/Interpreter dependency versions in each diagnostic report so device results can be tied to the exact APK.
+- Bump the isolated probe APK to 0.5.0. The main NextVRera app, MediaPipe default tracker and HTP probe dependencies are unchanged.
+- This is a compatibility upgrade to validate on-device, not a claim that the new runtime already passes on the Redmi or that the FLOAT32 hand models have become DSP-compatible.
+
+### Remove the inactive native delegate-construction prototype
+- Replace the unused custom JNI `TfLiteDelegate*` creation/profiling bridge with a read-only QNN library/symbol inspector.
+- Stop calling the unverified native delegate ABI or the guessed delegate API-version function signature. The active inference path continues to use Qualcomm's packaged Java `QnnDelegate`.
+- Per-op profiling remains disabled and operator placement remains `NOT_VERIFIED` until a supported profile path is independently validated.
+
+## 2026-12-02
+
+### Correctly recognize Qualcomm TFLite delegation log format
+- Parse the Qualcomm/TFLite runtime's actual `Replacing N out of N node(s) with delegate ... yielding P partitions` message in addition to the older delegated-node summary.
+- Add a regression test matching the Redmi Note 13 DSP diagnostic log so full graph delegation is not falsely reported as `NOT_REPORTED`.
+- This corrects the probe's verdict parser only; it does not change delegate selection, model execution or the separate `operatorPlacement=NOT_VERIFIED` limitation.
+
+## 2026-12-02
+
+### Reuse the previously validated MobileNet INT8 DSP control
+- Add the exact MobileNet V1 224 quantized model used by the earlier Hardware Probe as a control inside the existing DSP probe; pin its immutable Git revision, 4,276,352-byte size and Git blob SHA-1.
+- Run the MobileNet control first through the same Qualcomm Java `QnnDelegate` and TFLite Interpreter path, with the original deterministic synthetic byte pattern and a 100-inference stability sample.
+- Keep the CPU reference action separate and explicit; it is never an automatic fallback.
+- Accept both signed INT8 and unsigned UINT8 tensors only when quantization scale and zero point are valid. Continue to reject FLOAT32 hand models before QNN delegate creation.
+
+### LiteRT DSP Interpreter construction hardening
+- Route strict DSP execution through Qualcomm's packaged Java `QnnDelegate` wrapper, matching the established Interpreter integration pattern already used by the HTP probe with TensorFlow Lite 2.16.1 and QNN 2.34.0.
+- Stop injecting the experimental JNI-created external `TfLiteDelegate*` into `Interpreter.Options`; its exact native ABI compatibility with the pinned Interpreter build has not been independently established.
+- Keep the native external-delegate/profiler bridge in the repository for investigation, but do not instantiate it in the active inference path. Per-op profiling is explicitly disabled rather than inferred from symbol presence.
+- Preserve strict `DSP_BACKEND`, NNAPI/XNNPACK disabled, the INT8/UINT8 I/O preflight, and no automatic GPU/CPU fallback.
+- CI compilation and JVM coverage remain required; physical Redmi Note 13 DSP invocation and operator placement are not claimed by this code change.
+
+
+## 2026-11-29
+
+### QNN DSP FLOAT32 compatibility gate
+- Map QNN datatype code `0x0232` to `FLOAT32` using the QNN datatype encoding cross-checked against ONNX Runtime's QNN datatype conversion table.
+- Add a no-delegate, metadata-only TFLite interpreter preflight before any QNN initialization; it records input/output tensor contracts but never invokes the model or performs CPU fallback inference.
+- Require the QNN DSP probe model's input/output tensors to be INT8/UINT8 and stop early with a clear conversion requirement for FLOAT32 models.
+- Add explicit stage-machine transitions and tests for tensor compatibility, datatype decoding and strict preflight ordering.
+- Qualcomm's current QNN acceleration support documentation states the DSP backend supports quantized UINT8, while FLOAT32 models target other backends/precision paths. The current pinned MediaPipe hand assets are the FLOAT TFLite export.
+- Keep this a diagnostic guard, not a claim that a quantized model is already available or that DSP operator placement is verified.
+
+
+## 2026-11-29
+
+### QNN DSP diagnostics from Redmi device report #4
+- Start each model's PID-scoped logcat capture at the live tail (`-T 1`) so prior model runs and buffered system messages are not re-attributed to the current model.
+- Store native logs under model-specific block names and record a compact assessment of QNN datatype warnings, backend initialization failures, DSP skeleton load failures/retries and delegated-node coverage.
+- Preserve unknown Qualcomm datatype values as raw hexadecimal identifiers; do not infer a TFLite/QNN tensor type from the log code alone.
+- Downgrade a strict invocation to INCOMPLETE when native datatype/backend/skeleton errors are observed, full delegated-node coverage is absent, or fresh log capture is unavailable. Partial TFLite delegate partitioning leaves un-delegated operators on CPU by default; disabling NNAPI/XNNPACK does not disable TFLite CPU kernels. A returned Interpreter invocation alone is not a clean DSP validation.
+- Require delegatedNodes == totalNodes before calling the diagnostic invocation clean; a partial QNN partition is not a DSP-only run. Keep operator placement NOT_VERIFIED until a captured profile is successfully decoded and independently reviewed; no changes to MediaPipe, EndXR or the main runtime.
+
+
+## 2026-11-29
+
+### Qualcomm QNN per-operation profiling
+- Use QAIRT 2.34.0's documented external-delegate option `profiling=2` to enable Per Op Profiling when the pinned delegate exports the required plugin and profiler C symbols.
+- Create the QNN DSP delegate through `tflite_plugin_create_delegate`, pass explicit DSP backend/library/skeleton paths, retrieve `TfLiteQnnDelegateGetProfilingResult`, and destroy it through the matching plugin destroy function.
+- Preserve the existing Java `QnnDelegate` DSP path when the external profiling symbols are absent; this is still QNN DSP, not a CPU/GPU fallback, and remains explicitly unverified for operator placement.
+- Capture PID-scoped QNN/TFLite logcat and parse Qualcomm's documented delegated-node / partition summary when emitted.
+- Save bounded raw per-op profile buffers in app-private storage and include recent profile artifacts in the user-requested ZIP for later decoding with `qtld-profile-viewer`.
+- Record whether the warm-up profile clear succeeded and choose the matching `qtld-profile-viewer --num_warmup` value; mark latency as profiling-overhead-inclusive when Per Op Profiling is enabled.
+- Keep the DSP probe isolated; no MediaPipe, main app, EndXR or camera behavior changes.
+
+## 2026-11-29
+
+### QNN profiler API surface diagnostics
+- Record the actual Java methods and fields shipped by QNN 2.34.0's `QnnDelegate` wrapper and TensorFlow Lite `Delegate` interfaces.
+- Add a read-only native `dlsym` inventory for Qualcomm's delegate profiling entry points (`TfLiteQnnDelegateGetProfilingResult`, clear/create/options/delete) and QNN profile symbols.
+- Keep the strict QNN execution path unchanged: the diagnostic does not call profiler APIs, mutate delegate options, or claim operator placement.
+- Build the native symbol inspector only into the isolated DSP probe APK and require it in CI package validation.
+- This identifies whether the pinned Java/native package exposes a supported route to per-op profiling before attempting a native integration.
+
+
+## 2026-11-29
+
+### Qualcomm CDSP FastRPC visibility preflight
+- Declare optional `libcdsprpc.so` in the isolated DSP probe manifest, as required for apps targeting Android 12+ to request vendor native libraries explicitly.
+- Attempt to load the CDSP FastRPC client in the app class-loader namespace before constructing the QNN delegate or TensorFlow Lite Interpreter.
+- Persist a clear preflight result and stop safely when the library is missing or hidden, rather than entering the native QNN path that previously ended in SIGSEGV.
+- Add JVM regression tests for successful loading and linker-namespace failure.
+- This is a visibility check, not proof of DSP availability or operator placement; the OEM vendor public-library allowlist still controls access.
+
+
+## 2026-11-29
+
+### Restore the known-working Qualcomm DSP skeleton loading path
+- Stop passing Android `nativeLibraryDir` to QNN as the Hexagon skeleton search directory. Keep that directory for ARM64 host libraries such as `libQnnDsp.so`.
+- Extract packaged `libQnn*Skel.so` images from the APK (including split APKs) into app-private `noBackupFilesDir/qnn-dsp-skeletons`, validate little-endian ELF32 / Hexagon machine 164, and pass that directory to `setSkelLibraryDir()`.
+- Align Interpreter options with the previous working DSP integration: explicitly disable NNAPI and XNNPACK, but do not impose a new single-thread setting.
+- Keep strict DSP-only behavior and `operatorPlacement=NOT_VERIFIED`; this fixes a concrete skeleton-directory mismatch but does not claim that FastRPC or DSP execution is now proven.
+
+### Android CI compile fix
+- Replace the inaccessible ScrollView.LayoutParams reference with the public ViewGroup.LayoutParams API when attaching the diagnostic page to the scroll container.
+- Fixes the three Kotlin unresolved-reference errors reported at ProbeActivity.kt lines 121–123; no runtime behavior or DSP backend selection changes.
+
+### LiteRT DSP probe crash-log formatting
+- Separate crash records with real newline characters instead of literal backslash-n text, and avoid a leading blank line in a new crash log.
+- Fix the crash-log copy confirmation/error text to render on separate lines.
+- Align the manifest's requested orientation with the portrait-only diagnostic activity.
+
+### LiteRT DSP probe phone layout
+- Switch the standalone diagnostic screen to portrait orientation and place all actions plus the diagnostic journal in one vertically scrollable page, so controls remain reachable on phone-sized displays.
+
+
+### Persistent application crash log for LiteRT DSP probe
+- Add an app-private bounded crash log that captures uncaught Java/Kotlin exceptions, thread name, exception type/message, stack trace and the last durable diagnostic journal context.
+- On the next launch, append Android `ApplicationExitInfo` records (including native crash reason/status, PSS/RSS and tombstone availability) to the crash log. Raw native tombstone protobuf files remain separately included in ZIP diagnostics.
+- Add UI actions to view and copy the crash log without relying on an external PC/logcat session.
+- Include the crash log in exported ZIP bundles. Native fatal signals cannot be intercepted by an in-process Java handler; recovery relies on Android process-exit metadata and the system-provided tombstone after restart.
+
+
+### LiteRT / Qualcomm DSP native payload loading
+- Explicitly enable Android native-library extraction in the isolated DSP probe so QNN's configured `nativeLibraryDir` can contain the shared libraries and Hexagon DSP skeleton files expected by the Qualcomm delegate.
+- Before crossing the native Interpreter-construction boundary, verify that `libQnnDsp.so` is an AArch64 ELF and `libQnnDspV66Skel.so` is a Hexagon ELF in the actual runtime directory; missing or misclassified payloads now produce a readable preflight failure instead of a blind native attempt.
+- Extend CI APK validation to require both DSP payload files in the arm64 package.
+- Keep this as a packaging/preflight correction, not a claim that the device's OEM firmware permits DSP execution or that operator placement is verified.
+
+
+### LiteRT / Qualcomm DSP native crash investigation
+- Add an explicit no-delegate TensorFlow Lite reference control as a separate user-selected diagnostic action; it never runs automatically after a strict DSP failure and is never reported as a DSP pass.
+- Import the previous process exit history through Android `ApplicationExitInfo` on app startup; preserve native crash reason, signal status, process name, timestamp, PSS/RSS and the system description when available.
+- On Android 12+ save an available native crash tombstone stream as a raw bounded protobuf file; do not claim to decode it or rely on it always being available.
+- Add a bounded ZIP export containing current and archived reports, environment/native-library inventory and available raw tombstones.
+- Add ELF header inspection for class, byte order and machine identifiers to distinguish ARM host libraries from Hexagon DSP payloads without asserting QNN compatibility from headers alone.
+- Add a monotonic stage machine with separate strict-QNN and no-delegate reference paths; reject cross-mode stage transitions.
+- Expand latency output to min/median/p90/p95/max/mean/standard deviation and add JVM tests for timing, stage transitions, ELF headers and pinned model metadata.
+- Preserve strict DSP-only behavior, disable NNAPI/XNNPACK, leave operator placement `NOT_VERIFIED`, and keep MediaPipe, the primary app, EndXR and camera handling unchanged.
+
+### LiteRT / Qualcomm DSP diagnostic hardening
+- Move QNN delegate construction inside the guarded execution path and persist stage breadcrumbs before native QNN/TFLite boundaries; native SIGABRT/SIGSEGV remain process-fatal and are not misreported as catchable exceptions.
+- Add an app-private, synchronously flushed diagnostic journal with device ABI/SDK metadata, native-library directory inventory, full Java stack traces, and a copyable report that survives Activity recreation/process restart.
+- Guard the complete background-task lifecycle with a single finally path so busy controls are restored after catchable failures.
+- Record tensor metadata and per-model execution stages; preserve strict DSP-only behavior and explicitly keep operator placement NOT_VERIFIED.
+
+### LiteRT / Qualcomm DSP diagnostic
+- Add an isolated `litert-dsp-probe` APK using TensorFlow Lite Interpreter 2.16.1 and QNN 2.34.0; keep legacy QNN dependencies out of the main Play-services LiteRT app.
+- Add integrity-pinned, explicit-download Qualcomm Hand Detector and Hand Landmark models with size and SHA-256 verification.
+- Add strict QNN `DSP_BACKEND` delegate initialization and inference diagnostics for both models, including tensor signatures, warm-up, median/P95 latency, and copyable reports.
+- Keep operator placement explicitly `NOT_VERIFIED`; zero-filled input tests invocation only, not detection quality. No camera or tracker is activated.
+
+
+
 ## 2026-11-29
 
 ### NextVRera / RTMPose INT8
