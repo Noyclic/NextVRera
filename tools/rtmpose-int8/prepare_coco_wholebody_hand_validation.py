@@ -22,7 +22,7 @@ from PIL import Image
 from prepare_openimages_hand_rois import (
     DEFAULT_CONTEXT_SCALE,
     IMAGE_SIZE,
-    make_square_hand_crop,
+    make_runtime_square_hand_crop,
     sha256_file,
 )
 
@@ -207,8 +207,9 @@ def crop_geometry(
     side = min(max(requested, minimum_crop_px), min(image_width, image_height))
     center_x = (left_px + right_px) * 0.5
     center_y = (top_px + bottom_px) * 0.5
-    crop_left = min(max(int(center_x - side * 0.5), 0), image_width - side)
-    crop_top = min(max(int(center_y - side * 0.5), 0), image_height - side)
+    # Kotlin Float.roundToInt(): nearest integer, ties toward +infinity.
+    crop_left = min(max(math.floor(center_x - side * 0.5 + 0.5), 0), image_width - side)
+    crop_top = min(max(math.floor(center_y - side * 0.5 + 0.5), 0), image_height - side)
     return crop_left, crop_top, side
 
 

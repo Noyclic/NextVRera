@@ -273,7 +273,7 @@ def make_runtime_square_hand_crop(
 
     Unlike the dataset-authoring crop above, runtime crops never extend beyond
     the camera frame: their side is capped by min(width, height), and their
-    origin is truncated toward zero then clamped to the valid image rectangle.
+    origin is rounded like Kotlin roundToInt() then clamped to the valid image rectangle.
     """
     if not 1.0 <= context_scale <= 3.0:
         raise ValueError("context_scale must be in [1.0,3.0].")
@@ -296,9 +296,10 @@ def make_runtime_square_hand_crop(
     requested = math.ceil(max(box_width, box_height) * context_scale)
     side = min(max(requested, minimum_crop_px), min(width, height))
     center_x, center_y = (left + right) * 0.5, (top + bottom) * 0.5
-    # Kotlin Float.toInt() truncates toward zero (not round-to-nearest).
-    crop_left = min(max(int(center_x - side * 0.5), 0), width - side)
-    crop_top = min(max(int(center_y - side * 0.5), 0), height - side)
+    # Android HandRoiCrop uses Kotlin Float.roundToInt() for the crop origin:
+    # nearest integer, ties toward +infinity (the size uses ceil, above).
+    crop_left = min(max(math.floor(center_x - side * 0.5 + 0.5), 0), width - side)
+    crop_top = min(max(math.floor(center_y - side * 0.5 + 0.5), 0), height - side)
     crop = image.crop((crop_left, crop_top, crop_left + side, crop_top + side))
     resized = crop.resize((output_size, output_size), Image.Resampling.BILINEAR)
     return resized, (crop_left, crop_top, side)
