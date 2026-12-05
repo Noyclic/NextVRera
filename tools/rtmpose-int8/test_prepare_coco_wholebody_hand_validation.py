@@ -77,11 +77,11 @@ class CocoWholeBodyPreparationTests(unittest.TestCase):
         raw = []
         for index in range(21):
             raw.extend([10.0 + index, 20.0 + index, 1 if index == 0 else 2])
-        result = transform_keypoints(raw, 0, 0, 32, min_visible=21)
+        result = transform_keypoints(raw, 0, 0, 64, min_visible=21)
         self.assertEqual(result[0][2], 1)
         self.assertEqual(result[1][2], 2)
-        self.assertAlmostEqual(result[0][0], (10.0 + 0.5) * 8.0 - 0.5)
-        self.assertAlmostEqual(result[0][1], (20.0 + 0.5) * 8.0 - 0.5)
+        self.assertAlmostEqual(result[0][0], (10.0 + 0.5) * 4.0 - 0.5)
+        self.assertAlmostEqual(result[0][1], (20.0 + 0.5) * 4.0 - 0.5)
 
     def test_crop_transform_rejects_non_integer_visibility(self):
         raw = []
@@ -89,7 +89,7 @@ class CocoWholeBodyPreparationTests(unittest.TestCase):
             raw.extend([10.0 + index, 20.0 + index, 2])
         raw[2] = 1.0
         with self.assertRaisesRegex(ValueError, "COCO integer 0, 1, or 2"):
-            transform_keypoints(raw, 0, 0, 32, min_visible=1)
+            transform_keypoints(raw, 0, 0, 64, min_visible=1)
 
     def test_crop_transform_drops_outside_points_and_enforces_minimum(self):
         raw = []
@@ -98,7 +98,7 @@ class CocoWholeBodyPreparationTests(unittest.TestCase):
         raw[0:3] = [-100.0, -100.0, 2]
         with self.assertRaisesRegex(ValueError, "required minimum"):
             transform_keypoints(raw, 0, 0, 32, min_visible=21)
-        result = transform_keypoints(raw, 0, 0, 32, min_visible=20)
+        result = transform_keypoints(raw, 0, 0, 64, min_visible=20)
         self.assertEqual(result[0], [0.0, 0.0, 0])
         self.assertEqual(sum(point[2] > 0 for point in result), 20)
 
@@ -106,7 +106,7 @@ class CocoWholeBodyPreparationTests(unittest.TestCase):
         left, top, side = crop_geometry(
             640, 480, [0.125, 0.25, 0.375, 0.5], 1.25
         )
-        self.assertEqual((left, top, side), (120, 150, 200))
+        self.assertEqual((left, top, side), (60, 80, 200))
 
 
 if __name__ == "__main__":
