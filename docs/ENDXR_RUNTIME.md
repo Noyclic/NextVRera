@@ -86,3 +86,44 @@ The initial target is 20–30 FPS on the Redmi Note 13 4G. This is a goal, not a
 ## Camera lens privacy default
 
 All QuestPhoneXR hand-tracking entry points share `HandCameraPreference`. The rear camera is the default, including Sandbox, diagnostics and the persistent EndXR foreground service. The front camera is selected only after the user enables **Разрешить фронтальную камеру** in Sandbox settings. The choice is stored in app preferences and reused by service restarts; it is never inferred from camera availability. If the requested front lens is unavailable, the app stays on the rear lens. If the rear lens is unavailable, camera startup fails rather than silently enabling the front camera.
+
+
+## Managed Quest APK launch and in-app Game Host status (2026-12-02)
+
+NextVRera's Game Library now acts as the in-app control center for managed third-party launches. The library reads the app-owned EndXR runtime-event provider when it resumes and displays the most recent authorized game's package, instance/session lifecycle, successful projection-composition count, last event age, runtime PID, and the first/last trace stages when available. This is evidence from the actual third-party process, not a synthetic Sandbox result.
+
+The frame counter is intentionally described as successful EndXR projection composition: the native runtime has validated the two eye swapchain images and completed its GLES blit into the game's current EGL draw surface before emitting the periodic \`xr_end_frame\` event. It does **not** prove Android display scan-out, optical stereo correctness, or a playable game. A stale event while the session is marked running is reported as a stalled/unknown frame flow rather than silently treated as active rendering.
+
+The APK still runs as its own Android application/process. NextVRera can initiate and supervise the launch, grant package-scoped EndXR input/lifecycle access after explicit confirmation, and show session evidence on return; it cannot re-parent an arbitrary third-party Quest Activity into its own Activity. Android's Activity Embedding API is restricted to activities in the host task and same process, so it is not a general foreign-APK embedding mechanism. A true single-window presentation would require a separately engineered capture/compositor path or OS-level privileges and is not claimed by this patch.
+
+The Game Host panel is read-only and does not auto-grant permissions, start the camera, alter the selected camera, or change runtime selection. Ordinary launch remains separate from the managed EndXR preflight. Existing MediaPipe, FP16, and INT8 tracking routes are untouched.
+
+
+## Legacy Oculus Unity XR classification (2026-12-02)
+
+The OpenSaberVR-Quest source project is an older Unity Android Quest build: its checked-in project version is Unity 2019.2.4f1, its Packages/manifest.json includes com.unity.xr.oculus.android 1.38.3 and com.unity.xr.openvr.standalone 1.0.5, its ProjectSettings/ProjectSettings.asset enables Oculus for Android, and the Assets/Oculus tree contains OVRManager, OVRPlugin, OVRCameraRig and OVRInput. The project manifest does not list com.unity.xr.openxr. This is strong static evidence for the legacy Oculus Unity XR route, not proof of the exact native call path inside a particular installed APK.
+
+The APK analyzer now classifies libOVRPlugin.so, OVRPlugin AAR/DLL artifacts and selected OVR wrapper/native markers as legacy Oculus Unity XR evidence. It does not treat these as Khronos OpenXR calls. When an APK bundles both an OpenXR loader and OVRPlugin markers, the analyzer retains an OpenXR candidate route but emits a hybrid-provider warning: only runtime telemetry can establish which Unity provider the game actually selected. A legacy-only OVRPlugin build is not sent through the EndXR OpenXR preflight.
+
+This classification is diagnostic only. It does not implement VrApi/OVRPlugin compatibility. To run this old Unity build without rebuilding it, NextVRera would need a separate, substantial OVRPlugin/VrApi compatibility layer (including display lifecycle, tracking, input and native graphics interop). Alternatively, the game would need a source-level rebuild using Khronos OpenXR. Neither path is claimed complete here.
+
+
+### Companion legacy Oculus runtime libraries
+
+The analyzer also treats ELF string-table references to libvrapi.so and libvrintegrationloader.so as legacy Oculus runtime dependencies. The latter is a companion integration library used alongside VrApi by some Unity/Oculus builds. This helps identify a legacy client even when these are system DT_NEEDED dependencies and are not packaged as APK files themselves. The signal remains static evidence only; it does not prove which native entry points are called at runtime.
+
+
+## XR Shell home and task return flow (2026-12-03)
+
+NextVRera now starts in a dedicated **XR Shell** Activity. It is the app-owned home/control surface for the Game Library, imported Quest APK manager, Sandbox, hand/controller diagnostics and the secondary mode selector. The home screen reads the existing EndXR session event provider and shows the latest authorized caller package, session phase, runtime PID, projection-composition count and event age. The shell can offer a relaunch shortcut for the most recently observed package only when Android exposes a launcher Activity for that installed package.
+
+A managed Quest APK continues to execute in its own Android process and task. The shell does not re-parent a third-party Activity, mirror a foreign window, capture the game's framebuffer or draw a system overlay above it. The launch flow relies on Android task navigation: NextVRera remains underneath the launched game's task and is available again when Android returns to the previous task. An in-game NextVRera overlay and true same-window composition remain separate future engineering work requiring an explicit graphics-capture/compositor or privileged platform path.
+
+The shell's return/relaunch action is user-triggered. It never force-stops the game, grants runtime permissions, enables the camera, changes camera selection, or changes the active OpenXR provider. The imported APK manager remains responsible for APK installation/version checks and the existing explicit EndXR launch preflight. Existing MediaPipe, FP16 and INT8 tracking paths are unchanged.
+
+When the APK manager is opened from the Shell, it receives an explicit return-to-shell navigation flag and labels its back action accordingly. After a game returns and the user dismisses the launch diagnostic, the manager finishes so Android reveals the Shell beneath it. When APK management is opened from Game Library, no such flag is set; the manager keeps its library parent and does not unexpectedly redirect home.
+
+On every Shell resume, its home ScrollView returns to the top. This keeps the home actions immediately visible after returning from the secondary Mode Selector, APK management, or a third-party game task; it does not change task ownership or launch behavior.
+
+The emulator navigation smoke test now treats the stable accessibility description nextvrera:quest-apk-import as the contract for the APK import action, rather than coupling the test to a Russian display label that may be revised.
+

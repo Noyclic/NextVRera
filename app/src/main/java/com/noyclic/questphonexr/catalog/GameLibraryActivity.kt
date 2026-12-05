@@ -38,6 +38,8 @@ import com.noyclic.questphonexr.runtime.AndroidRuntimeBrokerProbe
 import com.noyclic.questphonexr.runtime.AndroidRuntimeBrokerContract
 import com.noyclic.questphonexr.runtime.RuntimeCapabilityState
 import com.noyclic.questphonexr.runtime.EndXrInputAccessManager
+import com.noyclic.questphonexr.runtime.EndXrGameSessionMonitor
+import com.noyclic.questphonexr.runtime.EndXrGameSessionReadResult
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -47,6 +49,7 @@ class GameLibraryActivity : ComponentActivity() {
     private lateinit var searchInput: EditText
     private lateinit var reportStore: GameTestReportStore
     private lateinit var deviceCompatibilityStatusView: TextView
+    private lateinit var gameSessionStatusView: TextView
     private val currentDevice by lazy { DeviceFingerprint.current() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,6 +63,56 @@ class GameLibraryActivity : ComponentActivity() {
             if (crashReports.shouldPromptForPendingReport()) {
                 crashReports.markPrompted()
                 showCrashReportDialog()
+            }
+        }
+    }
+
+
+    override fun onResume() {
+        super.onResume()
+        refreshGameSessionStatus()
+    }
+
+    private fun refreshGameSessionStatus() {
+        if (!::gameSessionStatusView.isInitialized) return
+        when (val result = EndXrGameSessionMonitor.read(this)) {
+            EndXrGameSessionReadResult.NoEvents -> {
+                gameSessionStatusView.text =
+                    "Пока нет событий от Quest APK. Импортируй установленную игру и выбери «Запустить через NextVRera + EndXR». " +
+                    "Обычный Android-запуск не выдаёт игре разрешение на ввод/телеметрию автоматически."
+                gameSessionStatusView.setTextColor(0xFFB8C2D0.toInt())
+            }
+            is EndXrGameSessionReadResult.Unavailable -> {
+                gameSessionStatusView.text = "Не удалось прочитать состояние EndXR: " + result.reason
+                gameSessionStatusView.setTextColor(0xFFFFD28A.toInt())
+            }
+            is EndXrGameSessionReadResult.Available -> {
+                val snapshot = result.snapshot
+                val age = if (snapshot.eventAgeMillis < 1_000L) {
+                    "только что"
+                } else {
+                    "${snapshot.eventAgeMillis / 1_000L} сек. назад"
+                }
+                val phaseColor = when (snapshot.phase) {
+                    com.noyclic.questphonexr.runtime.EndXrGameSessionPhase.FRAMES_COMPOSITED -> 0xFF8FE0B5.toInt()
+                    com.noyclic.questphonexr.runtime.EndXrGameSessionPhase.FRAME_FLOW_STALE,
+                    com.noyclic.questphonexr.runtime.EndXrGameSessionPhase.WAITING_FOR_FIRST_FRAME_STALE -> 0xFFFF9696.toInt()
+                    com.noyclic.questphonexr.runtime.EndXrGameSessionPhase.NO_GAME_EVENTS -> 0xFFB8C2D0.toInt()
+                    else -> 0xFFFFD28A.toInt()
+                }
+                gameSessionStatusView.text = buildString {
+                    append(snapshot.phase.label).append('\n')
+                    append("Игра: ").append(snapshot.callerPackage ?: "пакет не определён").append('\n')
+                    append("XR: instance=").append(if (snapshot.instanceCreated) "active" else if (snapshot.instanceSeen) "closed" else "not seen")
+                    append(" · session=").append(if (snapshot.sessionRunning) "running" else if (snapshot.sessionCreated) "ready" else "inactive").append('\n')
+                    append("Успешные композиции кадров: ").append(snapshot.compositedFrameCount).append('\n')
+                    append("Последнее событие: ").append(snapshot.lastEvent ?: "unknown").append(" · ").append(age).append('\n')
+                    append("Runtime PID: ").append(snapshot.runtimePid)
+                    snapshot.firstFailureStage?.let { append('\n').append("Первая ошибка трассы: ").append(it) }
+                    snapshot.lastSuccessfulStage?.let { append('\n').append("Последняя успешная стадия трассы: ").append(it) }
+                    append('\n').append("Важно: xrEndFrame/blit подтверждает композицию в EGL-поверхность игры, но не доказывает физический вывод на дисплей или корректную стереокартинку.")
+                }
+                gameSessionStatusView.setTextColor(phaseColor)
             }
         }
     }
@@ -469,7 +522,7 @@ class GameLibraryActivity : ComponentActivity() {
             setBackgroundResource(R.drawable.bg_nextvrera_atmosphere)
         }
 
-        root.addView(button("← Выбор режима").apply {
+        root.addView(button("← XR Shell").apply {
             setOnClickListener { finish() }
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -533,6 +586,31 @@ class GameLibraryActivity : ComponentActivity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) })
 
+        val gameSessionPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = rounded(0xFF202630.toInt(), dp(12).toFloat())
+        }
+        gameSessionPanel.addView(text(
+            "GAME HOST / ЖИВАЯ XR-СЕССИЯ",
+            12f,
+            0xFF8FD3B5.toInt(),
+            Typeface.BOLD
+        ))
+        gameSessionStatusView = text(
+            "Читаем последние события EndXR…",
+            12f,
+            0xFFD0D7E2.toInt()
+        ).apply { setPadding(0, dp(7), 0, dp(8)) }
+        gameSessionPanel.addView(gameSessionStatusView)
+        gameSessionPanel.addView(button("Обновить состояние XR").apply {
+            setOnClickListener { refreshGameSessionStatus() }
+        })
+        root.addView(gameSessionPanel, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+
         val compatibilityPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -558,7 +636,8 @@ class GameLibraryActivity : ComponentActivity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) })
 
-        val importApkButton = button("Мои APK · импорт и анализ").apply {
+        val importApkButton = button("Quest APK · импорт и запуск через NextVRera").apply {
+            contentDescription = "nextvrera:quest-apk-import"
             setOnClickListener {
                 startActivity(Intent(this@GameLibraryActivity, ApkImportActivity::class.java))
             }
