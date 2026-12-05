@@ -330,4 +330,4 @@ must also be JSON integers; malformed metadata is counted as a rejected
 candidate rather than silently truncated. The crop-coordinate transform uses
 the same square ROI origin and PIL half-pixel resize mapping as the crop writer.
 Regression coverage lives in
-[`test_prepare_coco_wholebody_hand_validation.py`](test_prepare_coco_wholebody_hand_validation.py).
+[`test_prepare_coco_wholebody_hand_validation.py`](test_prepare_coco_wholebody_hand_validation.py), including a real PIL crop at image edges to verify gray padding and deterministic bounded sampling.
