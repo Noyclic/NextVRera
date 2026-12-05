@@ -1,0 +1,6 @@
+# Isolated static post-training quantization environment (Linux x86_64, CPython 3.11).
+# Keep separate from the MMPose / PyTorch / torchao export environment.
+numpy==1.26.4
+Pillow==11.1.0
+ai-edge-litert==2.3.0
+litert-quantizer==0.11.0

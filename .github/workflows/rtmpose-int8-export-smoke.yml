@@ -1,0 +1,274 @@
+name: RTMPose-M Hand INT8 exporter smoke
+
+on:
+  workflow_dispatch:
+  # Use one automatic trigger per branch update. A push to a PR branch
+  # already updates the PR; adding pull_request as well would run this costly
+  # export smoke twice for the same commit and race the concurrency group.
+  push:
+    branches:
+      - "tracking/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rtmpose-int8-export-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  export-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: tools/rtmpose-int8/requirements-export.txt
+
+      - name: Run exporter and INT8 validator regression suite
+        run: |
+          python -m pip install "numpy==1.26.4" "Pillow>=10,<13"
+          python -m unittest discover -s tools/rtmpose-int8 -p 'test_*.py' -v
+
+      - name: Install pinned PyTorch CPU wheels
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu \
+            torch==2.10.0+cpu torchvision==0.25.0+cpu
+
+      - name: Prepare legacy MMPose optional dependency
+        run: |
+          # chumpy 0.70's setup.py imports pip; build it in the active
+          # environment instead of an isolated PEP 517 build environment.
+          python -m pip install numpy==1.26.4
+          python -m pip install --no-build-isolation chumpy==0.70
+
+      - name: Install RTMPose and LiteRT exporter dependencies
+        run: |
+          python -m pip install -r tools/rtmpose-int8/requirements-export.txt
+          python -m pip check
+
+      - name: Download official RTMPose-M Hand source files
+        run: |
+          CONFIG_PATH=configs/hand_2d_keypoint/rtmpose/hand5/rtmpose-m_8xb256-210e_hand5-256x256.py
+          mkdir -p "$(dirname "$CONFIG_PATH")" configs/_base_ weights
+          # Preserve the official config's relative _base_ inheritance layout.
+          curl --fail --location --retry 4 --retry-all-errors \
+            https://raw.githubusercontent.com/open-mmlab/mmpose/v1.3.2/configs/hand_2d_keypoint/rtmpose/hand5/rtmpose-m_8xb256-210e_hand5-256x256.py \
+            --output "$CONFIG_PATH"
+          curl --fail --location --retry 4 --retry-all-errors \
+            https://raw.githubusercontent.com/open-mmlab/mmpose/v1.3.2/configs/_base_/default_runtime.py \
+            --output configs/_base_/default_runtime.py
+          curl --fail --location --retry 4 --retry-all-errors \
+            https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth \
+            --output weights/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth
+          test "$(stat -c%s weights/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth)" -gt 10000000
+          echo "bda61adbc430825b176a5d5a45e3ee620105cc8c3096d7e2a06a847c3d9d2366  $CONFIG_PATH" | sha256sum --check -
+          echo "bb7df18270b1ca337192faae7a416b2dea23b45e798e832caab5781f41189d06  configs/_base_/default_runtime.py" | sha256sum --check -
+          echo "b74fb5941684fe13c337b8d4fce644293e12903fed5407f8b27921f107dc6003  weights/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth" | sha256sum --check -
+
+      - name: Preflight real RTMPose-M Hand modules and CPU forward
+        run: |
+          python - <<'PY'
+          import inspect, sys
+          from pathlib import Path
+          import torch, torchao, litert_torch
+          from ai_edge_litert.interpreter import Interpreter
+
+          sys.path.insert(0, str(Path("tools/rtmpose-int8").resolve()))
+          from export_rtmpose_hand_int8 import (
+              install_mmpose_import_stubs, load_real_mmdet_cspnext,
+              load_real_rtmpose_head,
+          )
+          original_getsourcefile, injected_stubs = install_mmpose_import_stubs()
+          try:
+              from mmengine.config import Config
+              from mmengine.model import revert_sync_batchnorm
+              from mmdet.registry import MODELS
+              CSPNeXt = load_real_mmdet_cspnext()
+              RTMCCHead = load_real_rtmpose_head()
+              assert CSPNeXt.__module__ == "mmdet.models.backbones.cspnext"
+              assert MODELS.module_dict.get("CSPNeXt") is CSPNeXt
+
+              # Build the exact real backbone/head types from the pinned Hand5
+              # config, keeping the real configured KL loss object and
+              # omitting only decoder construction: export consumes raw SimCC.
+              config = Config.fromfile(
+                  "configs/hand_2d_keypoint/rtmpose/hand5/"
+                  "rtmpose-m_8xb256-210e_hand5-256x256.py"
+              )
+              backbone_cfg = dict(config.model.backbone)
+              backbone_cfg.pop("_scope_", None)
+              backbone_cfg["init_cfg"] = None
+              backbone = revert_sync_batchnorm(MODELS.build(backbone_cfg))
+              # Upstream CSPNeXt.train() intentionally returns None, so do not
+              # chain Module.eval() (which delegates to train(False)) here.
+              backbone.train(False)
+              head_cfg = dict(config.model.head)
+              head_cfg.pop("type", None)
+              head_cfg["decoder"] = None
+              head = RTMCCHead(**head_cfg).eval()
+
+              import torch
+              assert isinstance(backbone, CSPNeXt), type(backbone)
+              assert callable(backbone.forward), repr(backbone.forward)
+              print(
+                  "CSPNeXt:",
+                  type(backbone).__module__,
+                  type(backbone).__qualname__,
+                  "layers=", backbone.layers,
+                  "forward=", callable(backbone.forward),
+              )
+              # Reproduce the upstream CSPNeXt.forward loop explicitly so a
+              # failure identifies the exact real stage rather than collapsing
+              # into a generic Module call error.
+              outputs = []
+              x = torch.zeros(1, 3, 256, 256)
+              with torch.inference_mode():
+                  for stage_index, layer_name in enumerate(backbone.layers):
+                      stage = getattr(backbone, layer_name)
+                      assert isinstance(stage, torch.nn.Module), (
+                          layer_name, type(stage)
+                      )
+                      assert callable(stage.forward), (
+                          layer_name, repr(stage.forward)
+                      )
+                      try:
+                          x = stage(x)
+                      except Exception as error:
+                          raise RuntimeError(
+                              f"Real CSPNeXt stage {layer_name} failed for "
+                              f"input shape {tuple(x.shape)} using {type(stage)}"
+                          ) from error
+                      if stage_index in backbone.out_indices:
+                          outputs.append(x)
+                  features = tuple(outputs)
+                  simcc_x, simcc_y = head(features)
+              assert len(features) == 1
+              assert tuple(features[-1].shape[-2:]) == (8, 8)
+              assert tuple(simcc_x.shape) == (1, 21, 512)
+              assert tuple(simcc_y.shape) == (1, 21, 512)
+              assert RTMCCHead.__module__ == "mmpose.models.heads.coord_cls_heads.rtmcc_head"
+              assert "mmcv._ext" not in sys.modules
+              print("Real upstream CSPNeXt + RTMCCHead CPU forward passed without mmcv._ext.")
+          finally:
+              inspect.getsourcefile = original_getsourcefile
+              for module_name, stub_module in injected_stubs.items():
+                  if sys.modules.get(module_name) is stub_module:
+                      del sys.modules[module_name]
+
+          print("torch:", torch.__version__)
+          print("torchao:", getattr(torchao, "__version__", "unknown"))
+          print("litert_torch:", getattr(litert_torch, "__version__", "unknown"))
+          print("LiteRT interpreter import: OK")
+          PY
+
+      - name: Generate synthetic smoke-only hand crops
+        run: |
+          python tools/rtmpose-int8/prepare_export_smoke_data.py \
+            --output-dir build/rtmpose-smoke-data \
+            --calibration-count 24 --validation-count 12
+
+      - name: Export clean FP32 LiteRT baseline for static PTQ
+        run: |
+          python tools/rtmpose-int8/export_rtmpose_hand_int8.py \
+            --config configs/hand_2d_keypoint/rtmpose/hand5/rtmpose-m_8xb256-210e_hand5-256x256.py \
+            --checkpoint weights/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth \
+            --calibration-dir build/rtmpose-smoke-data/calibration \
+            --validation-dir build/rtmpose-smoke-data/validation \
+            --calibration-limit 24 --validation-limit 12 \
+            --smoke-test --fp32-only --fp32-probe-limit 4 \
+            --fp32-output build/rtmpose-hand-fp32.tflite \
+            --fp32-report build/rtmpose-hand-fp32.report.json \
+            --output build/rtmpose-hand-pt2e-reference-not-run.tflite
+
+      - name: Install isolated LiteRT Quantizer environment
+        timeout-minutes: 25
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+          PIP_DEFAULT_TIMEOUT: "45"
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          python -m venv .venv-litert-quantizer
+          {
+            .venv-litert-quantizer/bin/python -m pip install --upgrade pip --retries 4 --timeout 45
+            .venv-litert-quantizer/bin/python -m pip install --prefer-binary --retries 4 --timeout 45 \
+              -r tools/rtmpose-int8/requirements-quantizer.txt
+            .venv-litert-quantizer/bin/python -m pip check
+          } 2>&1 | tee build/quantizer-install.log
+
+      - name: Run LiteRT static INT8 post-training quantizer smoke
+        run: |
+          .venv-litert-quantizer/bin/python tools/rtmpose-int8/quantize_rtmpose_hand_litert_ptq.py \
+            --fp32-model build/rtmpose-hand-fp32.tflite \
+            --fp32-report build/rtmpose-hand-fp32.report.json \
+            --calibration-dir build/rtmpose-smoke-data/calibration \
+            --validation-dir build/rtmpose-smoke-data/validation \
+            --calibration-limit 24 --validation-limit 12 --num-threads 4 \
+            --smoke-test --output build/rtmpose-hand-int8-litert-ptq.tflite \
+            --report build/rtmpose-hand-int8-litert-ptq.report.json
+
+
+      - name: Smoke-test labelled accuracy evaluator plumbing (synthetic only)
+        run: |
+          python tools/rtmpose-int8/prepare_landmark_accuracy_smoke.py \
+            --images-dir build/rtmpose-smoke-data/validation \
+            --manifest build/rtmpose-landmark-smoke/manifest.json
+          python tools/rtmpose-int8/evaluate_landmark_accuracy.py \
+            --model build/rtmpose-hand-int8-litert-ptq.tflite \
+            --images-dir build/rtmpose-smoke-data/validation \
+            --manifest build/rtmpose-landmark-smoke/manifest.json \
+            --report build/rtmpose-landmark-smoke/report.json
+      - name: Publish explicit smoke-only model report
+        if: always() && hashFiles('build/rtmpose-hand-int8-litert-ptq.report.json') != ''
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("build/rtmpose-hand-int8-litert-ptq.report.json").read_text())
+          parity = report.get("parity_vs_fp32", {})
+          graph = report.get("operator_graph_audit", {})
+          print("## RTMPose-M Hand INT8 exporter smoke")
+          print(f"- **Status:** {report.get('status', 'UNKNOWN')}")
+          print(f"- **Runtime eligible:** {report.get('runtime_eligible', False)}")
+          print(f"- **Synthetic smoke only:** {report.get('smoke_test', False)}")
+          print(f"- **Model size:** {report.get('model_size_bytes', 0):,} bytes")
+          print(f"- **Model SHA-256:** `{report.get('model_sha256', 'missing')}`")
+          print(f"- **Graph audit:** {graph.get('status', 'UNKNOWN')} "
+                f"({graph.get('operator_count', 0)} operators; "
+                f"{graph.get('float_compute_operator_count', 'unknown')} float compute operators)")
+          print(f"- **FP32 parity mean / P95:** "
+                f"{parity.get('mean_error_px', 'n/a')} / {parity.get('p95_error_px', 'n/a')} px")
+          print(f"- **Within 4 px:** {parity.get('joints_within_4px_percent', 'n/a')}%")
+          print(f"- **Parity gate passed / enforced:** "
+                f"{report.get('parity_gate_passed', False)} / "
+                f"{report.get('parity_gate_enforced', False)}")
+          print()
+          print("> Synthetic crops validate export plumbing only. These metrics are not "
+                "ground-truth hand accuracy; smoke artifacts must not be integrated into runtime.")
+          PY
+
+      - name: Upload FP32 baseline, static PTQ candidate and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rtmpose-m-hand-int8-smoke-${{ github.sha }}
+          path: |
+            build/rtmpose-hand-fp32.tflite
+            build/rtmpose-hand-fp32.report.json
+            build/rtmpose-hand-int8-litert-ptq.tflite
+            build/rtmpose-hand-int8-litert-ptq.report.json
+            build/rtmpose-smoke-data/SMOKE_ONLY.txt
+            build/rtmpose-landmark-smoke/manifest.json
+            build/rtmpose-landmark-smoke/report.json
+            build/quantizer-install.log
+          if-no-files-found: warn
+          retention-days: 7

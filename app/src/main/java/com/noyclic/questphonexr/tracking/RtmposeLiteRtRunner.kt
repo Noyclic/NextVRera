@@ -39,13 +39,17 @@ data class RtmposeInferenceResult(
  * inference may be in flight. After [submit] is called, the lease must not be modified until
  * the callback runs.
  *
- * This runner is intentionally GPU-only. The published FP16 graph has no supported XNNPACK
- * execution path; a missing/incompatible GPU must leave MediaPipe active rather than silently
- * switching to a very slow CPU reference path.
+ * The default remains the pinned FP16 GPU path. CPU execution is opt-in and requires a
+ * separately supplied, independently verified CPU-compatible model (normally FP32); the
+ * default FP16 artifact is never silently treated as a validated CPU model. Accelerator
+ * selection and model verification are explicit constructor inputs so CPU and GPU can be
+ * benchmarked without changing the model contract or MediaPipe fallback policy.
  */
 class RtmposeLiteRtRunner(
     context: Context,
-    private val modelFile: File = RtmposeModelStore.installedFile(context)
+    private val modelFile: File = RtmposeModelStore.installedFile(context),
+    private val accelerator: Accelerator = Accelerator.GPU,
+    private val verifyModel: (File) -> Boolean = RtmposeModelStore::verify
 ) : Closeable, RtmposeHandInferenceEngine {
     private val appContext = context.applicationContext
     private val executor = Executors.newSingleThreadExecutor { runnable ->
@@ -75,8 +79,8 @@ class RtmposeLiteRtRunner(
         try {
             executor.execute {
                 try {
-                    check(RtmposeModelStore.verify(modelFile)) {
-                        "Verified RTMPose model file is missing. Download it explicitly first."
+                    check(verifyModel(modelFile)) {
+                        "RTMPose model is missing or failed its configured integrity check."
                     }
 
                     // Use the Java builder form: LiteRT Play services 17.0.0 documents
@@ -85,7 +89,7 @@ class RtmposeLiteRtRunner(
                     // compiling the GPU-only model below rather than calling Environment
                     // introspection APIs (which can SIGBUS on older Play services modules).
                     val options = LiteRtInitializationOptions.builder()
-                        .setEnableGpu(true)
+                        .setEnableGpu(accelerator == Accelerator.GPU)
                         .build()
                     val createdEnvironment = Tasks.await(LiteRt.initialize(appContext, options))
                     environment = createdEnvironment
@@ -93,7 +97,7 @@ class RtmposeLiteRtRunner(
 
                     val compiledModel = CompiledModel.create(
                         modelFile.absolutePath,
-                        CompiledModel.Options(Accelerator.GPU),
+                        CompiledModel.Options(accelerator),
                         createdEnvironment
                     )
                     model = compiledModel
@@ -147,7 +151,7 @@ class RtmposeLiteRtRunner(
                         Result.success(
                             RtmposeRuntimeInfo(
                                 modelFile = modelFile,
-                                accelerator = Accelerator.GPU.name,
+                                accelerator = accelerator.name,
                                 inputElementCount = INPUT_ELEMENT_COUNT,
                                 outputElementCounts = warmupOutputs.map { it.size },
                                 warmupLatencyMs = warmupLatencyMs,

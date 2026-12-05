@@ -1,4 +1,4 @@
-# RTMPose-Hand INT8 validation gate
+# RTMPose-M Hand INT8 validation gate
 
 This folder is the first acceptance gate for the RTMPose INT8 workstream.
 
@@ -34,8 +34,12 @@ The validator requires:
 - int8/uint8 input and outputs;
 - valid affine quantization scales and zero points.
 
-A pass is only a tensor-contract pass. Float tensors, unsupported operators,
-accuracy drift and backend partitioning still require separate evidence.
+The validator reports only a tensor-contract pass. The exporter additionally
+audits operator-connected tensors and rejects a candidate when a compute op is
+connected to float16/float32/bfloat16 or unsupported non-integer tensor types
+(Quantize/Dequantize boundaries are reported separately; int32/int64/bool are
+allowed for accumulators and shape/index plumbing). This is still not proof of QNN support or backend
+placement: strict HTP and DSP device tests remain mandatory.
 
 ## Remaining acceptance gates
 
@@ -60,8 +64,9 @@ INT8, QNN, DSP, HTP or performance support on SM6225 / Snapdragon 685.
 
 ## Exact upstream source checkpoint
 
-Use the MMPose Hand5 pose checkpoint and config, not the existing FP16 TFLite
-file, as the quantization source:
+Use the **RTMPose-M Hand** pose checkpoint and config, not the existing FP16 TFLite
+file, as the quantization source. `Hand5` is the training-dataset/config identifier;
+`rtmpose-m` identifies the model scale/architecture:
 - Config: `configs/hand_2d_keypoint/rtmpose/hand5/rtmpose-m_8xb256-210e_hand5-256x256.py`
 - Weights: [official MMPose Hand5 checkpoint](https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.pth)
 - Optional separate detector: [RTMDet-Nano hand checkpoint](https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/rtmdet_nano_8xb32-300e_hand-267f9c8f.pth)
@@ -86,7 +91,7 @@ References:
 - [MMPose deployment guide](https://mmpose.readthedocs.io/en/latest/user_guides/how_to_deploy.html)
 
 The remaining engineering task is to prove a conversion route that preserves
-the Hand5 SimCC graph and preprocessing. A candidate ONNX-to-TensorFlow/TFLite
+the RTMPose-M Hand SimCC graph and preprocessing. A candidate ONNX-to-TensorFlow/TFLite
 route must be treated as experimental until all of the following pass:
 1. FP32 exported graph parity against the original PyTorch checkpoint.
 2. TFLite FP32 conversion parity against the exported graph.
@@ -108,7 +113,7 @@ flag creates TFLite.
 The published RTMPose-Hand FP16 reference documents a model-specific
 re-authoring step (SafeRMSNorm + GAU broadcast-reduce) before LiteRT conversion.
 Reproduce that wrapper and first prove FP32 parity with the official MMPose
-Hand5 checkpoint. Then apply PT2E static calibration and inspect the resulting
+RTMPose-M Hand checkpoint (trained on Hand5). Then apply PT2E static calibration and inspect the resulting
 artifact. A PT2E conversion succeeding does not guarantee INT8 external I/O or
 QNN compatibility; the artifact must pass this repository's validator and
 held-out parity tests before it is called an INT8 candidate.
@@ -116,24 +121,42 @@ held-out parity tests before it is called an INT8 candidate.
 See [QUANTIZATION_PLAN.md](QUANTIZATION_PLAN.md) for the updated route and
 [Google LiteRT Torch PT2E API](https://github.com/google-ai-edge/litert-torch/blob/main/docs/pytorch_converter/README.md).
 
+## Reproducible exporter smoke workflow
+
+A manually triggered workflow now installs a pinned Linux/Python exporter
+environment, downloads the official MMPose v1.3.2 RTMPose-M Hand checkpoint
+and config, generates deterministic synthetic crop fixtures, and attempts a
+real checkpoint-to-PT2E-to-LiteRT INT8 conversion.
+
+Run it from GitHub Actions → **RTMPose-M Hand INT8 exporter smoke (manual)**.
+The resulting artifact is labelled `SMOKE_ONLY_NOT_FOR_RUNTIME`. Synthetic
+crops are strictly for testing the conversion plumbing; they are not real
+hands, representative production calibration, or an accuracy set. The smoke
+mode records parity failures but still rejects invalid INT8 I/O, incorrect
+SimCC output shapes, float compute operators, and unsupported tensor types.
+
+See [EXPORT_ENVIRONMENT.md](EXPORT_ENVIRONMENT.md) for the pinned versions and
+execution details. A production export still requires genuine runtime crops,
+a separate held-out set, parity acceptance and physical QNN HTP/DSP validation.
+
 ## PT2E exporter prototype
 
 A first executable exporter now exists at
 [`export_rtmpose_hand_int8.py`](export_rtmpose_hand_int8.py). It loads the
-official Hand5 checkpoint, reproduces the published LiteRT-Hand SafeRMSNorm and
+official RTMPose-M Hand checkpoint (Hand5-trained), reproduces the published LiteRT-Hand SafeRMSNorm and
 GAU broadcast-reduce graph rewrites, applies PT2E static quantization, exports
 a candidate, inspects actual LiteRT input/output metadata, and measures decoded
 21-joint parity against PyTorch. An optional FP16 reference adds a second parity
 comparison.
 
 Run it in a Linux Python 3.11 environment with mutually compatible PyTorch and
-TorchAO versions, plus `litert-torch`, `ai-edge-litert`, `torchao`,
+TorchAO versions, plus `Pillow`, `litert-torch`, `ai-edge-litert`, `torchao`,
 `mmengine`, `mmcv-lite`, `mmpose`, `Pillow`, and the MMPose optional
-dependencies `munkres` and `json_tricks`. Install the exact Hand5 config
+dependencies `munkres` and `json_tricks`. Install the exact RTMPose-M Hand config
 through MMPose/MIM and download the pinned checkpoint from `SOURCE_MODEL.md`.
 
 Example (the two image directories must contain already-cropped square hand
-ROIs; do not put the same images in both directories):
+ROIs; do not put the same images in either directory or across splits):
 
 ```bash
 python tools/rtmpose-int8/export_rtmpose_hand_int8.py \
@@ -145,9 +168,180 @@ python tools/rtmpose-int8/export_rtmpose_hand_int8.py \
   --output build/rtmpose-hand-int8.tflite
 ```
 
-The script writes a JSON report beside the model by default. Exit code 0 means
-the public INT8 I/O tensor contract passed; exit code 2 means the file was
-exported but did not satisfy that contract; exit code 3 means the conversion
-or inference failed. A successful export still needs strict QNN HTP and DSP
-device tests. Parity is against model outputs, not labeled ground truth, so it
-does not replace a dataset-level keypoint accuracy evaluation.
+Before sampling, the exporter decodes and audits every image in both folders,
+rejects corrupt/non-square/tiny images and duplicate content, and checks for
+cross-split leakage across the complete directories (not just the sampled
+prefix). It then chooses a deterministic random subset without replacement;
+the seed and selected per-file SHA-256 manifest are recorded in the report.
+Use `--seed` to reproduce a particular calibration/validation sample.
+
+The script writes a JSON report beside the model by default. Exit code 0
+requires both the public INT8 I/O tensor contract and decoded-keypoint parity
+against the PyTorch source (and against the optional FP16 reference when
+provided). The report status is `INT8_IO_FULL_INTEGER_GRAPH_AND_REFERENCE_PARITY_PASS`;
+the exporter fails closed if it cannot inspect operator details or finds
+floating-point compute operators. Quantize/Dequantize boundaries are allowed,
+but QNN HTP/DSP compatibility still requires physical-device testing. Exit code 2 means the candidate was exported but failed a contract
+or parity gate; exit code 3 means conversion or inference failed.
+
+Default reference-parity gates are mean decoded-joint drift <= 2 px, global
+P95 drift <= 4 px, at least 95% of decoded joints within 4 px, per-crop
+mean/P95 drift <= 4/8 px, and no single joint drifting by more than 12 px.
+The per-crop and single-joint limits prevent a badly degraded hand or one
+catastrophic landmark from disappearing inside a global validation average.
+These are configurable with `--max-mean-error-px`, `--max-p95-error-px`,
+`--min-within-4px-percent`, and `--max-joint-error-px`. They are engineering regression thresholds, not
+ground-truth accuracy claims: parity only measures agreement with the source
+model. A passing candidate still needs labeled accuracy review and strict QNN
+HTP and DSP device tests before runtime integration.
+
+
+## Ground-truth 21-landmark accuracy evaluator
+
+Reference parity and actual landmark accuracy are different measurements.
+Open Images V7 provides hand bounding boxes only, so it is appropriate for
+realistic calibration and FP32-vs-INT8 parity, not a 21-point accuracy claim.
+
+For a separate licensed/authorized 21-landmark validation set, prepare exact
+256x256 hand crops and transform every annotation into that same crop pixel
+space using the pinned Hand5 inference transform. The manifest schema is:
+
+```json
+{
+  "schema_version": 1,
+  "dataset": {
+    "name": "Dataset name",
+    "license": "Exact license identifier or URL",
+    "source_url": "https://dataset.example",
+    "attribution": "Required dataset/creator attribution"
+  },
+  "split": "validation",
+  "coordinate_space": "crop_256_pixels",
+  "keypoint_names": ["wrist", "thumb1", "thumb2", "thumb3", "thumb4", "forefinger1", "forefinger2", "forefinger3", "forefinger4", "middle_finger1", "middle_finger2", "middle_finger3", "middle_finger4", "ring_finger1", "ring_finger2", "ring_finger3", "ring_finger4", "pinky_finger1", "pinky_finger2", "pinky_finger3", "pinky_finger4"],
+  "samples": [
+    {
+      "image": "hand-0001.png",
+      "image_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "keypoints": [[12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2], [12.0, 34.0, 2]]
+    }
+  ]
+}
+```
+
+The `keypoint_names` array must contain all 21 names in the exact MMPose
+Hand5 order. Each sample must contain 21 `[x, y, visibility]` triples;
+visibility 0 is ignored, while 1 and 2 are scored. Images must be 256x256,
+paths must remain inside the image directory, and SHA-256 hashes are verified.
+The evaluator reports errors and PCK both overall and split by landmark visibility:
+visibility 1 (labelled but occluded) and visibility 2 (visible). This matters because
+a model can look deceptively good if occluded joints are mixed into a single
+aggregate without showing their separate failure rate. Missing visibility groups
+and unlabelled individual joints are emitted as NO_LABELS, never as zero error.
+The evaluator still does not declare runtime eligibility or imply an acceptance
+threshold. Synthetic smoke metrics remain meaningless.
+
+The evaluator rejects missing license/attribution metadata, duplicate images,
+wrong keypoint order, path traversal and malformed coordinates.
+
+Run the LiteRT CPU measurement after generating an actual integer candidate:
+
+```bash
+python tools/rtmpose-int8/evaluate_landmark_accuracy.py \
+  --model build/rtmpose-hand-int8.tflite \
+  --images-dir data/hand-landmarks/validation \
+  --manifest data/hand-landmarks/validation.json \
+  --report build/rtmpose-landmark-accuracy.json
+```
+
+The report includes mean/median/P95/max pixel error and PCK@2/@4/@8. It does
+not invent an acceptance threshold, certify the dataset license, prove DSP/HTP
+placement, or declare runtime eligibility. This evaluator expects pre-cropped
+images and labels in the same 256x256 coordinate frame; raw-image annotations
+must first be transformed with the model's exact crop geometry.
+
+
+The exporter-smoke workflow also invokes this evaluator against the generated
+INT8 model using a manifest marked `smoke_only: true`. That verifies the real
+LiteRT interpreter path and report generation only. The generated landmark
+coordinates are arbitrary dummy labels; the workflow marks the report
+`SMOKE_EVALUATOR_PLUMBING_ONLY`, and its error/PCK metrics have no accuracy
+meaning.
+
+
+## COCO-WholeBody 21-point hand validation import
+
+COCO-WholeBody provides left/right hand boxes and 21 2D keypoints per valid
+hand. Its upstream repository states that the dataset is for research and
+non-commercial use only; it identifies the annotations as CC BY 4.0, while
+the source images remain separately licensed by their owners. Commercial use
+of annotations requires permission from the listed rights holder. See the
+[official terms](https://github.com/jin-s13/COCO-WholeBody#terms-of-use) and
+the [annotation format](https://github.com/jin-s13/COCO-WholeBody/blob/master/data_format.md).
+
+No images or annotations are downloaded automatically or stored in this
+repository. After obtaining the dataset independently and confirming that its
+terms fit the intended use, prepare local validation crops:
+
+```bash
+python tools/rtmpose-int8/prepare_coco_wholebody_hand_validation.py \
+  --annotations data/coco_wholebody_val_v1.0.json \
+  --images-dir data/coco/val2017 \
+  --output-dir data/hand-landmarks/coco-wholebody-validation \
+  --split validation \
+  --max-samples 1024 \
+  --allow-research-noncommercial
+```
+
+The importer refuses to run without the explicit non-commercial acknowledgement,
+requires an image-level license URL/name and source URL for every retained image,
+skips invalid/unlicensed/missing samples, checks source image dimensions and safe
+paths, and stores each image's source/license provenance in the manifest and
+evaluator report. The generated images are local derivatives and must retain
+their source-image terms. They must not be uploaded into this public repository.
+
+Evaluate an existing INT8 candidate:
+
+```bash
+python tools/rtmpose-int8/evaluate_landmark_accuracy.py \
+  --model build/rtmpose-hand-int8-litert-ptq.tflite \
+  --images-dir data/hand-landmarks/coco-wholebody-validation \
+  --manifest data/hand-landmarks/coco-wholebody-validation/landmark_ground_truth_manifest.json \
+  --report build/rtmpose-coco-wholebody-landmark-accuracy.json
+```
+
+This is a non-commercial research benchmark path, not a blanket license grant
+for NextVRera or its model. It does not retrain the checkpoint. COCO-WholeBody
+is primarily a whole-body dataset rather than a purpose-built hand-only
+close-up benchmark, so report sample count and visible-joint coverage and
+treat the result as one external-domain evaluation, not proof of camera
+tracking quality.
+
+
+**Strict label typing:** COCO visibility values must be JSON integers `0`, `1`, or `2`; integral-looking floats such as `1.0` are rejected. Boolean coordinates are rejected rather than silently converted to numeric values.
+
+
+## COCO-WholeBody label and crop integrity
+
+The hand-crop importer preserves upstream COCO visibility classes exactly:
+JSON integer `0` is unlabelled, `1` is labelled-but-occluded, and `2` is
+visible. It rejects booleans, fractional values, and integral-looking floats
+instead of converting arbitrary positive values into labels. Image dimensions
+must also be JSON integers; malformed metadata is counted as a rejected
+candidate rather than silently truncated. The crop-coordinate transform uses
+the same square ROI origin and PIL half-pixel resize mapping as the crop writer.
+Regression coverage lives in
+[`test_prepare_coco_wholebody_hand_validation.py`](test_prepare_coco_wholebody_hand_validation.py), including a real PIL crop at image edges to verify gray padding and deterministic bounded sampling.
+
+
+## Android crop parity (2026-12-05)
+
+The COCO-WholeBody hand validation importer now uses the same bounded square
+ROI geometry as Android `RtmposeLiteRtHandLandmarkEstimator`: side =
+`ceil(max(box_width, box_height) * cropPaddingFactor)`, bounded by the
+minimum source dimension and the configured 64 px minimum; origin uses
+Kotlin-compatible truncation toward zero followed by frame-bound clamping.
+The default context scale is 1.6, matching the Android adapter. In particular,
+a hand box touching an image edge is clamped to the image rather than padded
+with gray pixels. This makes labelled validation crops geometrically
+comparable to the current camera path. The original padded crop helper remains
+available for dataset workflows that explicitly require padding.

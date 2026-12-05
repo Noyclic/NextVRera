@@ -300,15 +300,35 @@ class AppNavigationSmokeTest {
         val trackingSourceLabel = "Источник трекинга · AUTO / ручной"
         val trackingSourceButton = By.text(trackingSourceLabel)
 
-        // The panel is normally open on first launch. Re-open it explicitly if a prior
-        // lifecycle change or immersive-mode transition left it hidden.
-        val showSettingsButton = By.text("Показать настройки")
-        if (device.wait(Until.hasObject(showSettingsButton), 750)) {
+        // Use stable accessibility descriptions rather than translated button text.
+        // The immersive-mode education sheet and activity recreation can delay the first
+        // accessibility snapshot even after the GLES probe has completed.
+        val settingsPanel = By.desc("Sandbox settings panel")
+        val showSettingsButton = By.desc("Show sandbox settings")
+        val hideSettingsButton = By.desc("Hide sandbox settings")
+        var settingsReady = device.wait(Until.hasObject(settingsPanel), 5_000)
+        if (!settingsReady && device.wait(Until.hasObject(showSettingsButton), 2_000)) {
             device.findObject(showSettingsButton).click()
+            settingsReady = device.wait(Until.hasObject(settingsPanel), 3_000)
+        }
+        if (settingsReady && device.wait(Until.hasObject(showSettingsButton), 500)) {
+            device.findObject(showSettingsButton).click()
+            settingsReady = device.wait(Until.hasObject(hideSettingsButton), 3_000)
+        }
+        if (!settingsReady) {
+            saveScreenshot(context, device, "sandbox-settings-panel-missing.png")
+            val hierarchy = File(context.cacheDir, "sandbox-settings-hierarchy.xml")
+            hierarchy.parentFile?.mkdirs()
+            device.dumpWindowHierarchy(hierarchy)
+            publishCiArtifact(context, hierarchy, "sandbox-settings-hierarchy.xml", "application/xml")
         }
         assertTrue(
-            "Sandbox settings panel did not become visible",
-            device.wait(Until.hasObject(By.text("Скрыть настройки")), 3_000)
+            "Sandbox settings panel did not become visible (panel=" +
+                device.hasObject(settingsPanel) + ", show=" +
+                device.hasObject(showSettingsButton) + ", hide=" +
+                device.hasObject(hideSettingsButton) + ", package=" +
+                device.currentPackageName + ")",
+            settingsReady && device.wait(Until.hasObject(hideSettingsButton), 3_000)
         )
 
         // UiScrollable.scrollIntoView() first calls scrollToBeginning(), which throws
