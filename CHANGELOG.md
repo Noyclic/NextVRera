@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Hardened COCO-WholeBody hand import: preserve only exact integer visibility classes, reject fractional/bool labels and non-integer image dimensions, and add crop-transform, provenance, unsafe-path and candidate-selection regression tests.
+
+## Unreleased
+
 - Hardened RTMPose landmark evaluation against float-valued visibility labels and boolean coordinates; added regression coverage.
 - Stabilized Sandbox settings accessibility anchors and improved UI smoke-test failure artifacts.
 
