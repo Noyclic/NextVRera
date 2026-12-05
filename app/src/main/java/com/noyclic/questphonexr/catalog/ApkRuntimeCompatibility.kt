@@ -36,6 +36,8 @@ enum class ApkLaunchRoute(val label: String) {
 
 data class ApkStaticAudit(
     val nativeLibraries: List<String> = emptyList(),
+    val nativeElfReports: List<NativeElfDynamicReport> = emptyList(),
+    val nativeLegacyDependencyChecks: List<NativeLegacyDependencyCheck> = emptyList(),
     val sdkRuntimeMarkers: List<String> = emptyList(),
     val manifestReferences: List<String> = emptyList(),
     val metadataValues: List<String> = emptyList(),
@@ -86,7 +88,8 @@ data class ApkRuntimeAssessment(
 object ApkRuntimeCompatibility {
     private data class ArchiveInspection(
         val entries: List<String>,
-        val nativeStringReferences: List<String>
+        val nativeStringReferences: List<String>,
+        val nativeElfReports: List<NativeElfDynamicReport>
     )
 
     // APK native-library scans are expensive. Keep a small process-wide LRU so
@@ -170,7 +173,8 @@ object ApkRuntimeCompatibility {
         deviceApiLevel = deviceApiLevel,
         supportedAbis = supportedAbis,
         missingRequiredFeatures = missingRequiredFeatures,
-        nativeStringReferences = archiveInspection.nativeStringReferences
+        nativeStringReferences = archiveInspection.nativeStringReferences,
+        nativeElfReports = archiveInspection.nativeElfReports
     )
 
     private fun archiveCacheKey(archive: File): String? {
@@ -196,7 +200,8 @@ object ApkRuntimeCompatibility {
         deviceApiLevel: Int,
         supportedAbis: Collection<String>,
         missingRequiredFeatures: Set<String>,
-        nativeStringReferences: Collection<String> = emptyList()
+        nativeStringReferences: Collection<String> = emptyList(),
+        nativeElfReports: Collection<NativeElfDynamicReport> = emptyList()
     ): ApkRuntimeAssessment {
         val lowerEntries = archiveEntries.map { it.lowercase() }
         val nativeLibraries = lowerEntries.filter { it.startsWith("lib/") && it.endsWith(".so") }
@@ -209,7 +214,11 @@ object ApkRuntimeCompatibility {
             requestedPermissions = info.requestedPermissions,
             activityNames = info.activityNames,
             serviceNames = info.serviceNames,
-            providerNames = info.providerNames
+            providerNames = info.providerNames,
+            nativeStringReferences = nativeStringReferences +
+                nativeElfReports.flatMap { report ->
+                    report.neededLibraries + report.importedLegacySymbols + report.exportedLegacySymbols + report.importedOpenXrSymbols
+                }
         )
         val engine = when {
             nativeLibraries.any { it.endsWith("/libunity.so") } ||
@@ -235,7 +244,10 @@ object ApkRuntimeCompatibility {
             vendorManifestReferences +
                 nativeLibraries.map { it.substringAfterLast('/') }
                     .filter(::looksLikeQuestRuntimeReference) +
-                nativeStringReferences.filter(::looksLikeQuestRuntimeReference)
+                nativeStringReferences.filter(::looksLikeQuestRuntimeReference) +
+                nativeElfReports.flatMap { report ->
+                    report.neededLibraries + report.importedLegacySymbols + report.importedOpenXrSymbols
+                }
             ).distinct().sorted().take(MAX_VENDOR_RUNTIME_REFERENCES)
         val questSignals = buildList {
             if (
@@ -271,6 +283,9 @@ object ApkRuntimeCompatibility {
                 EndGvrClassification.GEAR_VR_MARKED -> add("Gear VR (legacy)")
                 EndGvrClassification.LEGACY_OCULUS_MOBILE_SDK -> add("Legacy Oculus Mobile SDK")
                 EndGvrClassification.NO_GEAR_VR_EVIDENCE -> Unit
+            }
+            if (endGvrAssessment.legacyOculusMarkers.any { it.contains("Unity XR plugin") }) {
+                add("Oculus Unity XR (legacy)")
             }
             if (nativeLibraries.any { it.contains("openvr") || it.contains("steamvr") } ||
                 lowerEntries.any { it.contains("steamvr") }
@@ -308,9 +323,11 @@ object ApkRuntimeCompatibility {
         val advertisedOpenXrExtensions = EndXrRuntimeReadiness.openXrExtensions
             .map { it.name }
             .toSet()
-        val openXrEntryPointReferences = OPENXR_ENTRY_POINT_MARKERS.filter { marker ->
-            nativeStringReferences.any { it.equals(marker, ignoreCase = true) }
-        }
+        val openXrEntryPointReferences = (
+            OPENXR_ENTRY_POINT_MARKERS.filter { marker ->
+                nativeStringReferences.any { it.equals(marker, ignoreCase = true) }
+            } + nativeElfReports.flatMap { it.importedOpenXrSymbols }
+        ).distinct().sorted()
         val graphicsApiMarkers = (
             GRAPHICS_API_MARKERS.filter { marker ->
                 nativeStringReferences.any { it.equals(marker, ignoreCase = true) }
@@ -327,10 +344,16 @@ object ApkRuntimeCompatibility {
         val sdkRuntimeMarkers = (
             packagedLibraries.filter(::looksLikeSdkRuntimeLibrary) +
                 manifestReferences.filter(::looksLikeSdkRuntimeReference) +
-                componentReferences.filter(::looksLikeSdkRuntimeReference)
+                componentReferences.filter(::looksLikeSdkRuntimeReference) +
+                nativeStringReferences.filter(::looksLikeSdkRuntimeReference) +
+                nativeElfReports.flatMap { report ->
+                    report.neededLibraries + report.importedLegacySymbols + report.importedOpenXrSymbols
+                }
             ).distinct().sorted()
         val audit = ApkStaticAudit(
             nativeLibraries = packagedLibraries,
+            nativeElfReports = nativeElfReports.toList(),
+            nativeLegacyDependencyChecks = NativeLegacyDependencyAuditor.inspect(nativeElfReports.toList()),
             sdkRuntimeMarkers = sdkRuntimeMarkers,
             manifestReferences = manifestReferences,
             metadataValues = info.vrMetadataValues.values.filter(::looksLikeXrReference).distinct().sorted(),
@@ -357,6 +380,12 @@ object ApkRuntimeCompatibility {
             if (info.nativeAbis.isNotEmpty() && info.nativeAbis.none { it in supportedAbis }) {
                 add("ABI APK (${info.nativeAbis.joinToString()}) не совпадает с ABI телефона (${supportedAbis.joinToString()}).")
             }
+            nativeElfReports.filter { it.abiDirectoryMismatch }.forEach { report ->
+                add(
+                    "ELF ABI mismatch: ${report.archivePath} лежит в папке ${report.packagedAbiDirectory}, " +
+                        "но ELF machine/класс определяет ${report.abi}. Android не сможет загрузить эту библиотеку из указанного ABI split."
+                )
+            }
         }
         val missingFeatureWarning = missingRequiredFeatures.takeIf { it.isNotEmpty() }?.let {
             "Не найдены заявленные uses-feature: ${it.sorted().joinToString()}. Это может повлиять на функции приложения и фильтрацию Google Play, но само по себе не доказывает запрет sideload-установки APK."
@@ -366,8 +395,8 @@ object ApkRuntimeCompatibility {
             hardBlockers.isNotEmpty() -> ApkLaunchRoute.DEVICE_REQUIREMENTS_BLOCKED
             endGvrAssessment.classification == EndGvrClassification.GEAR_VR_MARKED ->
                 ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE
-            // Hybrid APKs that bundle both libopenxr_loader.so and legacy libvrapi.so should
-            // prioritize the managed OpenXR EndXR route unless explicit Gear VR markers exist.
+            // A bundled OpenXR loader wins the static route, but does not prove Unity selected
+            // its OpenXR provider at runtime when a legacy OVRPlugin is bundled as well.
             "OpenXR" in xrTechnologies -> ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE
             endGvrAssessment.classification == EndGvrClassification.LEGACY_OCULUS_MOBILE_SDK ->
                 ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE
@@ -386,8 +415,42 @@ object ApkRuntimeCompatibility {
                     add("APK использует признаки Quest/Meta. На обычном Android нет системного Quest Runtime и Meta XR-сервисов; нужен отдельный порт или полноценная совместимая среда.")
                 ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE ->
                     add("Обнаружены явные маркеры Samsung Gear VR. EndGVR пока выполняет только статическую классификацию: legacy runtime, сервисы и игровой запуск ещё не реализованы и не подтверждены.")
-                ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE ->
-                    add("Найдена libvrapi.so — признак legacy Oculus Mobile SDK. Это само по себе не доказывает, что приложение предназначено именно для Gear VR; нужно проверить манифест, сервисы и требования устройства.")
+                ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE -> {
+                    val evidence = endGvrAssessment.legacyOculusMarkers.joinToString()
+                        .ifBlank { "Oculus Mobile/Unity XR markers" }
+                    val unityPlugin = endGvrAssessment.legacyOculusMarkers.any {
+                        it.contains("Unity XR plugin")
+                    }
+                    if (unityPlugin) {
+                        add("Обнаружен legacy Oculus Unity XR / OVRPlugin: $evidence. Это не Khronos OpenXR-клиент; текущий EndXR OpenXR Runtime не может напрямую обслужить такие вызовы. Нужен отдельный OVRPlugin/VrApi bridge либо пересборка игры под OpenXR.")
+                    } else {
+                        add("Обнаружен legacy Oculus Mobile SDK: $evidence. Это не доказывает, что приложение предназначено именно для Gear VR; нужно проверить манифест, сервисы и реальные native-вызовы.")
+                    }
+
+                    val matchingElf = nativeElfReports.filter { it.hasLegacyOvrEvidence }
+                    if (matchingElf.isNotEmpty()) {
+                        val dynamicEvidence = matchingElf.joinToString("; ") { report ->
+                            val deps = report.neededLibraries.filter {
+                                it.contains("vrapi", true) ||
+                                    it.contains("vrintegrationloader", true) ||
+                                    it.contains("ovr", true)
+                            }
+                            val imports = report.importedLegacySymbols
+                            report.archivePath + " [" + report.abi + "]" +
+                                (if (deps.isEmpty()) "" else " DT_NEEDED=" + deps.joinToString()) +
+                                (if (imports.isEmpty()) "" else " imports=" + imports.take(24).joinToString())
+                        }
+                        add("ELF dynamic-link evidence: $dynamicEvidence. DT_NEEDED и undefined imports показывают статический линковочный контракт, но не доказывают, что игра дошла до соответствующего вызова.")
+                        if (matchingElf.any { report ->
+                                report.neededLibraries.any { it.equals("libvrapi.so", true) }
+                            }
+                        ) {
+                            add("Найден прямой DT_NEEDED на libvrapi.so. Библиотека должна разрешаться в linker namespace самого процесса игры; библиотека, находящаяся только в APK NextVRera, не подставляется автоматически в namespace отдельного Quest APK.")
+                        }
+                    } else if (nativeElfReports.isEmpty()) {
+                        add("ELF dynamic-link contract пока не прочитан: доступны только имена библиотек/строковые маркеры. Точный DT_NEEDED и список импортируемых vrapi_/ovrp_ функций остаются неизвестными.")
+                    }
+                }
                 ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE -> {
                     add("Обнаружены OpenXR-маркеры. Нужен активный Android OpenXR Runtime с поддержкой расширений и графического API. Один OpenXR Loader в NextVRera не является Runtime.")
                     if (missingRequiredFeatures.isNotEmpty()) {
@@ -398,7 +461,10 @@ object ApkRuntimeCompatibility {
                         )
                     }
                     if (questSignals.isNotEmpty()) {
-                        add("В этом APK также найдены Meta/Oculus компоненты. Попытка через EndXR имеет смысл только если игра действительно идёт через Khronos OpenXR Loader; отдельные Meta Runtime API и сервисы EndXR пока не заменяет.")
+                        add("В этом APK также найдены Meta/Oculus компоненты. Khronos OpenXR путь работает только если Unity/игра реально выберет OpenXR provider; отдельные Meta Runtime API и сервисы EndXR пока не заменяет.")
+                    }
+                    if (endGvrAssessment.legacyOculusMarkers.isNotEmpty()) {
+                        add("В APK одновременно найдены OpenXR и legacy Oculus/OVRPlugin маркеры: ${endGvrAssessment.legacyOculusMarkers.joinToString()}. Наличие libopenxr_loader.so не доказывает, какой XR provider выбрала игра; решающим будет реальный xrCreateInstance/EndXR event trace.")
                     }
                 }
                 ApkLaunchRoute.XR_SOURCE_ADAPTATION_REQUIRED ->
@@ -456,6 +522,19 @@ object ApkRuntimeCompatibility {
                     )
                 )
             }
+            nativeElfReports.filter { it.abiDirectoryMismatch }.forEach { report ->
+                add(
+                    ApkCompatibilityFinding(
+                        id = "native-elf-abi-directory-mismatch",
+                        severity = ApkCompatibilityFindingSeverity.BLOCKER,
+                        title = "ABI папка не совпадает с ELF machine",
+                        evidence = "${report.archivePath} · заявленный каталог ${report.packagedAbiDirectory} · фактический ELF ABI ${report.abi}",
+                        impact = "Android выбирает native-библиотеки по ABI-каталогу APK, но сам ELF содержит заголовок другого ABI. Загрузка этой .so завершится ошибкой.",
+                        nextStep = "Пересобрать или правильно упаковать native-библиотеку в соответствующий lib/<abi>/ каталог; не обходить проверку загрузчика."
+                    )
+                )
+            }
+
             if (missingRequiredFeatures.isNotEmpty()) {
                 add(
                     ApkCompatibilityFinding(
@@ -477,6 +556,18 @@ object ApkRuntimeCompatibility {
                         evidence = vendorRuntimeReferences.ifEmpty { questSignals }.joinToString(),
                         impact = "EndXR предоставляет собственный OpenXR Runtime, но не подменяет автоматически приватные Meta Runtime API, системные Quest-службы или vendor-permissions.",
                         nextStep = "Сопоставить разрешения, службы и библиотеки с реальными вызовами игры; для обязательных Meta API потребуется отдельная реализация или порт."
+                    )
+                )
+            }
+            if ("OpenXR" in xrTechnologies && endGvrAssessment.legacyOculusMarkers.isNotEmpty()) {
+                add(
+                    ApkCompatibilityFinding(
+                        id = "legacy-oculus-openxr-hybrid",
+                        severity = ApkCompatibilityFindingSeverity.WARNING,
+                        title = "В APK смешаны OpenXR и legacy Oculus XR маркеры",
+                        evidence = endGvrAssessment.legacyOculusMarkers.joinToString(),
+                        impact = "Unity может выбрать legacy Oculus XR provider даже при наличии OpenXR Loader; статический анализ не показывает фактически выбранный provider.",
+                        nextStep = "Проверить, появляются ли xrCreateInstance и xrCreateSession в EndXR telemetry. Если событий нет, исследовать OVRPlugin/VrApi path отдельно."
                     )
                 )
             }
@@ -559,6 +650,86 @@ object ApkRuntimeCompatibility {
                     )
                 )
             }
+            if (
+                route == ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE ||
+                route == ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE
+            ) {
+                val reports = audit.nativeElfReports
+                if (reports.isNotEmpty()) {
+                    val ovrReports = reports.filter { it.hasLegacyOvrEvidence }
+                    add(
+                        ApkCompatibilityFinding(
+                            id = "legacy-native-elf-contract",
+                            severity = if (ovrReports.isNotEmpty()) ApkCompatibilityFindingSeverity.WARNING else ApkCompatibilityFindingSeverity.INFO,
+                            title = "ELF native ABI / dynamic imports",
+                            evidence = (if (ovrReports.isEmpty()) reports else ovrReports)
+                                .joinToString("; ") { report ->
+                                    report.archivePath + " · " + report.abi +
+                                        (if (report.abiDirectoryMismatch) " · ABI FOLDER MISMATCH" else "") +
+                                        " · SONAME " + (report.soname ?: "не указан") +
+                                        " · DT_NEEDED " + report.neededLibraries.joinToString().ifBlank { "нет" } +
+                                        " · OVR imports " + report.importedLegacySymbols.take(12).joinToString().ifBlank { "не найдены" } +
+                                        (if (report.rpathEntries.isEmpty()) "" else " · RPATH " + report.rpathEntries.joinToString()) +
+                                        (if (report.runpathEntries.isEmpty()) "" else " · RUNPATH " + report.runpathEntries.joinToString())
+                                },
+                            impact = "ELF metadata confirms packaging and link-time imports only. It does not prove runtime calls or successful loading.",
+                            nextStep = "Сверить этот ABI и список импортов с отдельно реализуемым backend. Native-библиотека из NextVRera не становится автоматически доступной в отдельном процессе APK из-за Android linker namespace isolation."
+                        )
+                    )
+                }
+            }
+            if (
+                route == ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE ||
+                route == ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE
+            ) {
+                audit.nativeLegacyDependencyChecks.forEach { check ->
+                    val severity = when (check.state) {
+                        NativeLegacyDependencyState.RESOLVED_IN_APK,
+                        NativeLegacyDependencyState.EXPORT_TABLE_UNVERIFIED ->
+                            ApkCompatibilityFindingSeverity.INFO
+                        NativeLegacyDependencyState.MISSING_BUNDLED_COMPANION,
+                        NativeLegacyDependencyState.UNRESOLVED_IMPORTS ->
+                            ApkCompatibilityFindingSeverity.WARNING
+                    }
+                    val unresolvedPreview = check.unresolvedSymbols.take(16).joinToString()
+                    add(
+                        ApkCompatibilityFinding(
+                            id = "legacy-vrapi-link-resolution-" + check.abi,
+                            severity = severity,
+                            title = "VrApi DT_NEEDED / экспорт символов · " + check.abi,
+                            evidence = buildString {
+                                append(check.consumerPath).append(" → ").append(check.dependencyName)
+                                append(" · provider=").append(check.providerPath ?: "not bundled in same ABI")
+                                append(" · imports=").append(check.importedSymbols.size)
+                                append(" · exports=").append(check.exportedSymbols.size)
+                                if (unresolvedPreview.isNotBlank()) {
+                                    append(" · unresolved=").append(unresolvedPreview)
+                                }
+                            },
+                            impact = when (check.state) {
+                                NativeLegacyDependencyState.RESOLVED_IN_APK ->
+                                    "Все найденные undefined vrapi_* imports имеют соответствующие global/weak exports в companion libvrapi.so того же ABI. Это подтверждает только статический link contract."
+                                NativeLegacyDependencyState.MISSING_BUNDLED_COMPANION ->
+                                    "В APK не найден companion libvrapi.so для этого ABI. Системный/vendor linker namespace ещё может предоставить зависимость; обычный Android/целевое устройство нужно проверять отдельно."
+                                NativeLegacyDependencyState.EXPORT_TABLE_UNVERIFIED ->
+                                    "Companion libvrapi.so найден, но его .dynsym exports не удалось надёжно прочитать. Нельзя объявить импорт разрешённым."
+                                NativeLegacyDependencyState.UNRESOLVED_IMPORTS ->
+                                    "Часть undefined vrapi_* imports не найдена среди экспортов bundled companion. Это потенциальная ошибка динамической загрузки, но нужно учитывать остальные зависимости и symbol scope."
+                            },
+                            nextStep = when (check.state) {
+                                NativeLegacyDependencyState.RESOLVED_IN_APK ->
+                                    "Сохранить package-local dependency pair как предварительно согласованный; затем проверять runtime загрузку, ABI и реальные функции."
+                                NativeLegacyDependencyState.MISSING_BUNDLED_COMPANION ->
+                                    "Проверить, предоставляет ли целевой Android системную libvrapi.so в namespace процесса; для OpenSaberVR Quest ожидается vendor/Meta компонент или bundled companion."
+                                NativeLegacyDependencyState.EXPORT_TABLE_UNVERIFIED ->
+                                    "Получить полный, неусечённый ELF dynamic symbol table для companion library."
+                                NativeLegacyDependencyState.UNRESOLVED_IMPORTS ->
+                                    "Проверить ABI, версию OVRPlugin/VrApi и недостающие символы; не подменять функции фиктивными успешными результатами."
+                            }
+                        )
+                    )
+                }
+            }
             if (route == ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE ||
                 route == ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE
             ) {
@@ -568,10 +739,10 @@ object ApkRuntimeCompatibility {
                         severity = ApkCompatibilityFindingSeverity.WARNING,
                         title = "Обнаружен legacy Oculus/Gear VR runtime",
                         evidence = (audit.sdkRuntimeMarkers + audit.componentReferences)
-                            .filter { it.contains("vrapi", true) || it.contains("samsung", true) || it.contains("oculus", true) }
+                            .filter { it.contains("vrapi", true) || it.contains("ovrplugin", true) || it.contains("ovrp_", true) || it.contains("samsung", true) || it.contains("oculus", true) }
                             .distinct().joinToString().ifBlank { route.label },
                         impact = "EndXR автоматически не реализует старый Oculus Mobile/Gear VR API. EndGVR остаётся отдельным путём исследования, а не подтверждённой средой запуска.",
-                        nextStep = "Определить точный VR SDK и сервисный контракт; наличие libvrapi.so само по себе не доказывает совместимость."
+                        nextStep = "Определить фактический OVRPlugin/VrApi ABI. Для legacy Oculus XR потребуется отдельный совместимый bridge или пересборка игры на Khronos OpenXR; наличие библиотеки само по себе не доказывает совместимость."
                     )
                 )
             }
@@ -593,11 +764,12 @@ object ApkRuntimeCompatibility {
     }
 
     private fun inspectArchive(archive: File): ArchiveInspection {
-        if (!archive.isFile) return ArchiveInspection(emptyList(), emptyList())
+        if (!archive.isFile) return ArchiveInspection(emptyList(), emptyList(), emptyList())
         return runCatching {
             ZipFile(archive).use { zip ->
                 val entries = mutableListOf<String>()
                 val references = sortedSetOf<String>()
+                val elfReports = mutableListOf<NativeElfDynamicReport>()
                 var remainingBudget = MAX_TOTAL_NATIVE_SCAN_BYTES
                 val enumeration = zip.entries()
                 while (enumeration.hasMoreElements()) {
@@ -614,15 +786,15 @@ object ApkRuntimeCompatibility {
                         )
                         val scannedBytes = runCatching {
                             zip.getInputStream(entry).use { input ->
-                                scanNativeLibrary(input, byteLimit, references)
+                                scanNativeLibrary(input, byteLimit, entry.name, references, elfReports)
                             }
                         }.getOrDefault(0L)
                         remainingBudget -= scannedBytes
                     }
                 }
-                ArchiveInspection(entries, references.toList())
+                ArchiveInspection(entries, references.toList(), elfReports.toList())
             }
-        }.getOrDefault(ArchiveInspection(emptyList(), emptyList()))
+        }.getOrDefault(ArchiveInspection(emptyList(), emptyList(), emptyList()))
     }
 
     /**
@@ -633,9 +805,12 @@ object ApkRuntimeCompatibility {
     private fun scanNativeLibrary(
         input: InputStream,
         byteLimit: Long,
-        references: MutableSet<String>
+        archivePath: String,
+        references: MutableSet<String>,
+        elfReports: MutableList<NativeElfDynamicReport>
     ): Long {
         val buffer = ByteArray(32 * 1024)
+        val captured = java.io.ByteArrayOutputStream(minOf(byteLimit, 256L * 1024L).toInt())
         var scannedBytes = 0L
         var carry = ""
         while (scannedBytes < byteLimit) {
@@ -643,6 +818,7 @@ object ApkRuntimeCompatibility {
             val read = input.read(buffer, 0, requested)
             if (read <= 0) break
             scannedBytes += read
+            captured.write(buffer, 0, read)
             val chunk = String(buffer, 0, read, StandardCharsets.ISO_8859_1)
             val searchable = carry + chunk
             XR_EXTENSION_PATTERN.findAll(searchable).forEach { match ->
@@ -659,6 +835,12 @@ object ApkRuntimeCompatibility {
             }
             carry = searchable.takeLast(MAX_STRING_CARRY)
         }
+        val truncated = if (scannedBytes >= byteLimit) input.read() >= 0 else false
+        NativeElfDynamicInspector.inspect(
+            archivePath = archivePath,
+            bytes = captured.toByteArray(),
+            inputTruncated = truncated
+        )?.let(elfReports::add)
         return scannedBytes
     }
 
@@ -673,6 +855,10 @@ object ApkRuntimeCompatibility {
             "quest",
             "ovrplugin",
             "ovrplatformloader",
+            "ovrmanager",
+            "ovrcamerarig",
+            "ovrp_",
+            "vrintegrationloader",
             "meta.xr"
         ).any(normalized::contains)
     }
@@ -695,7 +881,7 @@ object ApkRuntimeCompatibility {
     private fun looksLikeSdkRuntimeReference(value: String): Boolean {
         val normalized = value.lowercase()
         return listOf(
-            "vrapi", "ovr", "oculus", "samsung.android.hmt",
+            "vrapi", "ovr", "ovrp_", "vrintegrationloader", "oculus", "samsung.android.hmt",
             "samsung.android.vr", "gearvr", "gear_vr", "gear-vr",
             "openxr", "openvr", "steamvr"
         ).any { marker -> normalized.contains(marker) }

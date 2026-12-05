@@ -61,6 +61,9 @@ class ApkImportActivity : ComponentActivity() {
     private var pendingRuntimeTraceGranted: Boolean = false
     private var runtimeTelemetryCheckGeneration: Long = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val returnToShellAfterLaunchReport: Boolean by lazy {
+        intent.getBooleanExtra(EXTRA_RETURN_TO_SHELL, false)
+    }
     private var endXrPrepDialog: AlertDialog? = null
     private val endXrPrepRows = mutableMapOf<String, TextView>()
     private var endXrPrepActionButton: Button? = null
@@ -221,7 +224,8 @@ class ApkImportActivity : ComponentActivity() {
             setPadding(dp(18), dp(14), dp(18), dp(12))
             setBackgroundResource(com.noyclic.questphonexr.R.drawable.bg_nextvrera_atmosphere)
         }
-        root.addView(button("← Библиотека").apply { setOnClickListener { finish() } },
+        val backDestination = if (returnToShellAfterLaunchReport) "← XR Shell" else "← Библиотека"
+        root.addView(button(backDestination).apply { setOnClickListener { finish() } },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(text("NextVRera  /  ФАЙЛЫ ИГР", 12f, 0xFF9CA9BC.toInt(), Typeface.BOLD))
         root.addView(text("Импорт APK", 28f, Color.WHITE, Typeface.BOLD))
@@ -469,6 +473,38 @@ class ApkImportActivity : ComponentActivity() {
                 "Нативные библиотеки",
                 audit.nativeLibraries.takeIf { it.isNotEmpty() }?.joinToString() ?: "не обнаружены"
             )
+            audit.nativeElfReports.take(12).forEach { report ->
+                val summary = buildString {
+                    append(report.abi)
+                    if (report.abiDirectoryMismatch) append(" · ABI FOLDER MISMATCH")
+                    report.soname?.let { append(" · SONAME ").append(it) }
+                    append(" · DT_NEEDED: ")
+                        .append(report.neededLibraries.joinToString().ifBlank { "нет" })
+                    if (report.importedLegacySymbols.isNotEmpty()) {
+                        append(" · OVR imports: ")
+                            .append(report.importedLegacySymbols.take(12).joinToString())
+                    }
+                    if (report.rpathEntries.isNotEmpty()) {
+                        append(" · RPATH: ").append(report.rpathEntries.joinToString())
+                    }
+                    if (report.runpathEntries.isNotEmpty()) {
+                        append(" · RUNPATH: ").append(report.runpathEntries.joinToString())
+                    }
+                }
+                addAuditLine(card, "ELF · " + report.archivePath.substringAfterLast('/'), summary)
+            }
+            audit.nativeLegacyDependencyChecks.forEach { check ->
+                val summary = buildString {
+                    append(check.state.label)
+                    append(" · imports=").append(check.importedSymbols.size)
+                    append(" · exports=").append(check.exportedSymbols.size)
+                    check.providerPath?.let { append(" · ").append(it) }
+                    if (check.unresolvedSymbols.isNotEmpty()) {
+                        append(" · unresolved=").append(check.unresolvedSymbols.take(8).joinToString())
+                    }
+                }
+                addAuditLine(card, "VrApi link · " + check.abi, summary)
+            }
             if (audit.sdkRuntimeMarkers.isNotEmpty()) {
                 addAuditLine(card, "SDK / Runtime следы", audit.sdkRuntimeMarkers)
             }
@@ -1632,6 +1668,13 @@ class ApkImportActivity : ComponentActivity() {
                 Toast.makeText(this, "Лог скопирован. Вставь его сюда.", Toast.LENGTH_LONG).show()
             }
         }
+        dialog.setOnDismissListener {
+            // When APK management was opened from the Shell, the game returns to this
+            // Activity first. After the launch report is dismissed, reveal the Shell.
+            if (returnToShellAfterLaunchReport && !isFinishing && !isDestroyed) {
+                finish()
+            }
+        }
         dialog.show()
     }
 
@@ -1865,4 +1908,9 @@ class ApkImportActivity : ComponentActivity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    companion object {
+        const val EXTRA_RETURN_TO_SHELL =
+            "com.noyclic.questphonexr.extra.RETURN_TO_SHELL"
+    }
 }
