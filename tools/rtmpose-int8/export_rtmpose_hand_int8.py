@@ -887,21 +887,47 @@ def quantize_input(value, detail):
 
 
 def dequantize_output(value, detail):
+    """Convert LiteRT output to float32, validating the complete affine metadata contract."""
     import numpy as np
-    dtype = detail["dtype"]
-    if dtype not in (np.int8, np.uint8):
+
+    value = np.asarray(value)
+    dtype = np.dtype(detail["dtype"])
+    if dtype in (np.float16, np.float32):
         return value.astype(np.float32)
+    if dtype not in (np.int8, np.uint8) or not np.issubdtype(value.dtype, np.integer):
+        raise RuntimeError(
+            f"RTMPose output dtype {dtype.name} is neither float nor supported quantized INT8/UINT8."
+        )
+
     qp = detail.get("quantization_parameters") or {}
-    scales = np.asarray(qp.get("scales", []), dtype=np.float32)
-    zero_points = np.asarray(qp.get("zero_points", []), dtype=np.float32)
-    if scales.size == 0 or scales.size != zero_points.size or not np.all(np.isfinite(scales)) or np.any(scales <= 0):
+    scales = np.asarray(qp.get("scales", []), dtype=np.float32).reshape(-1)
+    raw_zero_points = np.asarray(qp.get("zero_points", [])).reshape(-1)
+    if (
+        scales.size == 0
+        or scales.size != raw_zero_points.size
+        or not np.all(np.isfinite(scales))
+        or np.any(scales <= 0)
+        or not np.issubdtype(raw_zero_points.dtype, np.integer)
+    ):
         raise RuntimeError("RTMPose output has invalid affine quantization.")
+    limits = np.iinfo(dtype)
+    if np.any(raw_zero_points < limits.min) or np.any(raw_zero_points > limits.max):
+        raise RuntimeError("RTMPose output zero-points are outside the tensor dtype range.")
+
+    zero_points = raw_zero_points.astype(np.float32)
     if scales.size == 1:
         return (value.astype(np.float32) - zero_points[0]) * scales[0]
-    axis = int(qp.get("quantized_dimension", 0))
+
+    axis = int(qp.get("quantized_dimension", -1))
+    if axis < 0 or axis >= value.ndim or value.shape[axis] != scales.size:
+        raise RuntimeError(
+            "RTMPose output per-axis quantization metadata does not match the tensor shape."
+        )
     broadcast = [1] * value.ndim
     broadcast[axis] = scales.size
-    return (value.astype(np.float32) - zero_points.reshape(broadcast)) * scales.reshape(broadcast)
+    return (
+        value.astype(np.float32) - zero_points.reshape(broadcast)
+    ) * scales.reshape(broadcast)
 
 
 def run_litert(interpreter, image):
