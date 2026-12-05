@@ -896,6 +896,10 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         val topPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xE60C111B.toInt())
+            // Stable accessibility anchor for instrumentation and assistive technology.
+            contentDescription = "Sandbox settings panel"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            visibility = View.VISIBLE
         }
         browserSettingsPanel = topPanel
 
@@ -1290,6 +1294,11 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             val willShow = topPanel.visibility != View.VISIBLE
             topPanel.visibility = if (willShow) View.VISIBLE else View.GONE
             settingsToggle.text = if (willShow) "Скрыть настройки" else "Показать настройки"
+            settingsToggle.contentDescription =
+                if (willShow) "Hide sandbox settings" else "Show sandbox settings"
+        }.apply {
+            contentDescription = "Hide sandbox settings"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
         root.addView(
             settingsToggle,
