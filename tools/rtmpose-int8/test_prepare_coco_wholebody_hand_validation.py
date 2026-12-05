@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import unittest
 
+from PIL import Image
+
 from prepare_coco_wholebody_hand_validation import (
     build_candidates,
+    choose_candidates,
     crop_geometry,
     transform_keypoints,
 )
+from prepare_openimages_hand_rois import make_square_hand_crop
 
 
 def make_document(width=640, height=480):
@@ -107,6 +111,28 @@ class CocoWholeBodyPreparationTests(unittest.TestCase):
             640, 480, [0.125, 0.25, 0.375, 0.5], 1.25
         )
         self.assertEqual((left, top, side), (60, 80, 200))
+
+    def test_crop_geometry_matches_real_crop_padding_at_image_edges(self):
+        image = Image.new("RGB", (100, 80), (20, 40, 60))
+        normalized_box = [0.0, 0.1, 0.2, 0.3]
+        left, top, side = crop_geometry(100, 80, normalized_box, 2.0)
+        self.assertEqual((left, top, side), (-10, -4, 40))
+        crop = make_square_hand_crop(image, normalized_box, context_scale=2.0)
+        self.assertEqual(crop.size, (256, 256))
+        self.assertEqual(crop.getpixel((0, 0)), (128, 128, 128))
+        self.assertEqual(crop.getpixel((128, 128)), (20, 40, 60))
+
+    def test_candidate_sampling_is_reproducible_and_bounded(self):
+        candidates = [{"id": str(index)} for index in range(50)]
+        first = choose_candidates(candidates, maximum=12, seed=991)
+        second = choose_candidates(candidates, maximum=12, seed=991)
+        self.assertEqual(first, second)
+        self.assertEqual(len(first), 12)
+        self.assertTrue(all(item in candidates for item in first))
+
+    def test_candidate_sampling_rejects_non_positive_limit(self):
+        with self.assertRaisesRegex(ValueError, "maximum must be positive"):
+            choose_candidates([{"id": "one"}], maximum=0, seed=1)
 
 
 if __name__ == "__main__":
