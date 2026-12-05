@@ -143,5 +143,85 @@ class LegacyChumpyCompatibilityTests(unittest.TestCase):
             self.assertFalse(hasattr(inspect, "getargspec"))
 
 
+class LiteRtOutputDequantizationTests(unittest.TestCase):
+    def test_dequantizes_per_tensor_int8_and_uint8(self):
+        import numpy as np
+        from export_rtmpose_hand_int8 import dequantize_output
+
+        int8 = dequantize_output(
+            np.asarray([-3, 0, 5], dtype=np.int8),
+            {"dtype": np.int8, "quantization_parameters": {
+                "scales": [0.25], "zero_points": [-1],
+            }},
+        )
+        np.testing.assert_allclose(int8, [-0.5, 0.25, 1.5])
+
+        uint8 = dequantize_output(
+            np.asarray([0, 128, 255], dtype=np.uint8),
+            {"dtype": np.uint8, "quantization_parameters": {
+                "scales": [0.5], "zero_points": [128],
+            }},
+        )
+        np.testing.assert_allclose(uint8, [-64.0, 0.0, 63.5])
+
+    def test_dequantizes_per_axis_simcc_outputs_on_declared_axis(self):
+        import numpy as np
+        from export_rtmpose_hand_int8 import dequantize_output
+
+        quantized = np.asarray(
+            [[[2, 4], [6, 8], [10, 12]]], dtype=np.int8
+        )
+        decoded = dequantize_output(
+            quantized,
+            {"dtype": np.int8, "quantization_parameters": {
+                "scales": [0.5, 0.25, 0.125],
+                "zero_points": [0, 2, -2],
+                "quantized_dimension": 1,
+            }},
+        )
+        np.testing.assert_allclose(
+            decoded, [[[1.0, 2.0], [1.0, 1.5], [1.5, 1.75]]]
+        )
+
+    def test_rejects_per_axis_metadata_with_invalid_axis_or_dimension(self):
+        import numpy as np
+        from export_rtmpose_hand_int8 import dequantize_output
+
+        value = np.zeros((1, 3, 2), dtype=np.int8)
+        base = {"dtype": np.int8, "quantization_parameters": {
+            "scales": [0.5, 0.25, 0.125], "zero_points": [0, 0, 0],
+            "quantized_dimension": 1,
+        }}
+        for axis in (-1, 3, 2):
+            with self.subTest(axis=axis):
+                detail = {**base, "quantization_parameters": {
+                    **base["quantization_parameters"], "quantized_dimension": axis,
+                }}
+                with self.assertRaisesRegex(RuntimeError, "per-axis quantization"):
+                    dequantize_output(value, detail)
+
+    def test_rejects_invalid_scale_zero_point_and_unexpected_integer_dtype(self):
+        import numpy as np
+        from export_rtmpose_hand_int8 import dequantize_output
+
+        value = np.asarray([1, 2], dtype=np.int8)
+        cases = [
+            {"scales": [0.0], "zero_points": [0]},
+            {"scales": [float("nan")], "zero_points": [0]},
+            {"scales": [0.5, 0.25], "zero_points": [0]},
+            {"scales": [0.5], "zero_points": [128]},
+            {"scales": [0.5], "zero_points": [0.5]},
+        ]
+        for qp in cases:
+            with self.subTest(qp=qp):
+                with self.assertRaisesRegex(RuntimeError, "affine quantization|zero-points"):
+                    dequantize_output(value, {"dtype": np.int8, "quantization_parameters": qp})
+        with self.assertRaisesRegex(RuntimeError, "neither float nor supported"):
+            dequantize_output(
+                np.asarray([1, 2], dtype=np.int16),
+                {"dtype": np.int16, "quantization_parameters": {}},
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
