@@ -1,3 +1,8 @@
+## 2026-12-05
+
+### RTMPose INT8 output decoding safeguards
+- Hardened RTMPose LiteRT output dequantization: validate INT8/UINT8 dtype, integer zero-points and dtype range, finite positive scales, and per-axis dimension/axis compatibility before broadcasting. Added per-tensor and per-axis SimCC regression cases plus malformed-metadata rejection tests. This is metadata-path hardening, not a claim that INT8 parity has passed.
+
 ## Unreleased
 
 - Hardened COCO-WholeBody hand import: preserve only exact integer visibility classes, reject fractional/bool labels and non-integer image dimensions, and add crop-transform, provenance, unsafe-path, edge-padding and deterministic candidate-sampling regression tests.
