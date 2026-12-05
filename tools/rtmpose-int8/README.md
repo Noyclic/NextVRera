@@ -315,3 +315,6 @@ is primarily a whole-body dataset rather than a purpose-built hand-only
 close-up benchmark, so report sample count and visible-joint coverage and
 treat the result as one external-domain evaluation, not proof of camera
 tracking quality.
+
+
+**Strict label typing:** COCO visibility values must be JSON integers `0`, `1`, or `2`; integral-looking floats such as `1.0` are rejected. Boolean coordinates are rejected rather than silently converted to numeric values.
