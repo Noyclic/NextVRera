@@ -309,6 +309,43 @@ jobs:
           echo >> "$GITHUB_STEP_SUMMARY"
           echo "Checkpoint SHA-256 (observed, not yet pinned): \`$(cut -d' ' -f1 build-checkpoint.sha256)\`" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Expose key metrics as annotations
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          def esc(text):
+              return str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")[:600]
+
+          for label, path in (
+              ("FP32 baseline", "build/rtmpose-hand-fp32.report.json"),
+              ("INT8 PTQ candidate", "build/rtmpose-hand-int8-litert-ptq.report.json"),
+          ):
+              file = Path(path)
+              if not file.is_file():
+                  print(f"::warning title={label}::report missing ({path})")
+                  continue
+              try:
+                  report = json.loads(file.read_text(encoding="utf-8"))
+                  parity = report.get("parity_vs_fp32") or report.get("parity") or {}
+                  graph = report.get("operator_graph_audit") or {}
+                  print(
+                      f"::notice title={label}::status={report.get('status')} "
+                      f"runtime_eligible={report.get('runtime_eligible')} "
+                      f"parity_mean_px={parity.get('mean_error_px')} p95_px={parity.get('p95_error_px')} "
+                      f"within4px_pct={parity.get('joints_within_4px_percent')} "
+                      f"max_joint_px={parity.get('max_joint_error_px')} "
+                      f"gate_passed={report.get('parity_gate_passed')} "
+                      f"graph={graph.get('status')} float_ops={graph.get('float_compute_operator_count')}"
+                  )
+                  for error in (report.get("errors") or [])[:12]:
+                      print(f"::error title={label} gate::{esc(error)}")
+              except Exception as exc:
+                  print(f"::warning title={label}::could not summarize report: {esc(exc)}")
+          PY
+
       - name: Upload candidate, reports and crop manifests
         if: always()
         uses: actions/upload-artifact@v4
