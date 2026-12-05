@@ -190,18 +190,25 @@ def crop_geometry(
     image_height: int,
     box_xyxy_normalized: list[float],
     context_scale: float,
+    minimum_crop_px: int = 64,
 ) -> tuple[int, int, int]:
-    # Keep these operations identical to make_square_hand_crop(), including
-    # normalized-coordinate round trips and integer crop origin selection.
+    """Mirror Android HandRoiCrop.createCrop geometry exactly."""
+    if image_width <= 0 or image_height <= 0 or minimum_crop_px < 1:
+        raise ValueError("Image dimensions and minimum crop size must be positive.")
+    if not 1.0 <= context_scale <= 3.0:
+        raise ValueError("context_scale must be in [1.0,3.0].")
     x_min, y_min, x_max, y_max = box_xyxy_normalized
     left_px, right_px = x_min * image_width, x_max * image_width
     top_px, bottom_px = y_min * image_height, y_max * image_height
     box_width, box_height = right_px - left_px, bottom_px - top_px
-    side = max(16, int(round(max(box_width, box_height) * context_scale)))
-    center_x = (left_px + right_px) / 2.0
-    center_y = (top_px + bottom_px) / 2.0
-    crop_left = int(round(center_x - side / 2.0))
-    crop_top = int(round(center_y - side / 2.0))
+    if min(box_width, box_height) < 8.0:
+        raise ValueError("Hand box is too small to form a reliable ROI.")
+    requested = math.ceil(max(box_width, box_height) * context_scale)
+    side = min(max(requested, minimum_crop_px), min(image_width, image_height))
+    center_x = (left_px + right_px) * 0.5
+    center_y = (top_px + bottom_px) * 0.5
+    crop_left = min(max(int(center_x - side * 0.5), 0), image_width - side)
+    crop_top = min(max(int(center_y - side * 0.5), 0), image_height - side)
     return crop_left, crop_top, side
 
 
