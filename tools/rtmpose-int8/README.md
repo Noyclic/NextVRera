@@ -139,6 +139,25 @@ See [EXPORT_ENVIRONMENT.md](EXPORT_ENVIRONMENT.md) for the pinned versions and
 execution details. A production export still requires genuine runtime crops,
 a separate held-out set, parity acceptance and physical QNN HTP/DSP validation.
 
+## Real-crop candidate workflow (manual)
+
+**RTMPose-M Hand INT8 real-crop candidate (manual)** replaces the synthetic smoke
+crops with licensed Open Images V7 `Human hand` ROI crops: calibration from the
+`train` split and held-out parity crops from the `validation` split (the split
+names the quantizer's source-ID leakage check requires). It fetches the box and
+metadata CSVs, downloads only the selected images with the official
+`downloader.py` (pinned commit and SHA-256), builds the crops with
+`prepare_openimages_hand_rois.py`, then runs the real FP32 export and static PTQ
+**without** `--smoke-test`. Crop counts and the sampling seed are workflow inputs.
+
+The result is gated on FP32-vs-INT8 parity only. It is not ground-truth landmark
+accuracy (Open Images has hand boxes, not 21 keypoints) and it does not show that
+the model runs on the Hexagon DSP; both still need a labelled set and the on-device
+DSP probe. Crops are kept only as a 3-day workflow artifact; the 14-day result
+artifact holds the models, reports and crop manifests (source/licence/attribution),
+not the images. The observed checkpoint SHA-256 is recorded in the run summary so
+it can be pinned later.
+
 ## PT2E exporter prototype
 
 A first executable exporter now exists at

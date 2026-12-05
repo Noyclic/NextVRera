@@ -7,6 +7,13 @@
 
 ## 2026-12-05
 
+### RTMPose INT8 / real-crop candidate workflow
+- Add a manual GitHub Actions workflow that prepares licensed Open Images V7 `Human hand` crops (calibration from `train`, held-out from `validation`), then runs the real FP32 export and static INT8 PTQ without `--smoke-test`.
+- Pin the official Open Images `downloader.py` to an immutable commit and SHA-256; keep calibration and held-out source images disjoint and record source/licence/attribution manifests.
+- The result is gated on FP32-vs-INT8 parity only. It is not ground-truth landmark accuracy and not a Hexagon DSP verification; the observed checkpoint SHA-256 is recorded for later pinning.
+
+## 2026-12-05
+
 ### RTMPose INT8 output decoding safeguards
 - Hardened RTMPose LiteRT output dequantization: validate INT8/UINT8 dtype, integer zero-points and dtype range, finite positive scales, and per-axis dimension/axis compatibility before broadcasting. Added per-tensor and per-axis SimCC regression cases plus malformed-metadata rejection tests. This is metadata-path hardening, not a claim that INT8 parity has passed.
 
