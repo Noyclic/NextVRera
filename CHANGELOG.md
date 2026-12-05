@@ -1,6 +1,6 @@
 ## Unreleased
 
-- Hardened COCO-WholeBody hand import: preserve only exact integer visibility classes, reject fractional/bool labels and non-integer image dimensions, and add crop-transform, provenance, unsafe-path and candidate-selection regression tests.
+- Hardened COCO-WholeBody hand import: preserve only exact integer visibility classes, reject fractional/bool labels and non-integer image dimensions, and add crop-transform, provenance, unsafe-path, edge-padding and deterministic candidate-sampling regression tests.
 
 ## Unreleased
 
