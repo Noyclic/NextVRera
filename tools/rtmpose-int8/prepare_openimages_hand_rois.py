@@ -12,6 +12,7 @@ import csv
 import gzip
 import hashlib
 import json
+import math
 import random
 import sys
 from pathlib import Path
@@ -258,6 +259,49 @@ def make_square_hand_crop(
     canvas.paste(piece, (source_left - crop_left, source_top - crop_top))
     return canvas.resize((output_size, output_size), Image.Resampling.BILINEAR)
 
+
+
+
+def make_runtime_square_hand_crop(
+    image: Image.Image,
+    box_xyxy_normalized: list[float],
+    context_scale: float = 1.6,
+    minimum_crop_px: int = 64,
+    output_size: int = IMAGE_SIZE,
+) -> tuple[Image.Image, tuple[int, int, int]]:
+    """Build the same bounded square ROI used by Android HandRoiCrop.
+
+    Unlike the dataset-authoring crop above, runtime crops never extend beyond
+    the camera frame: their side is capped by min(width, height), and their
+    origin is truncated toward zero then clamped to the valid image rectangle.
+    """
+    if not 1.0 <= context_scale <= 3.0:
+        raise ValueError("context_scale must be in [1.0,3.0].")
+    if minimum_crop_px < 1 or output_size < 1:
+        raise ValueError("minimum_crop_px and output_size must be positive.")
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    width, height = image.size
+    x_min, y_min, x_max, y_max = box_xyxy_normalized
+    if not all(0.0 <= value <= 1.0 for value in (x_min, y_min, x_max, y_max)):
+        raise ValueError("Hand box coordinates must be normalized to [0,1].")
+    if x_max <= x_min or y_max <= y_min:
+        raise ValueError("Hand box has zero or negative area.")
+
+    left, right = x_min * width, x_max * width
+    top, bottom = y_min * height, y_max * height
+    box_width, box_height = right - left, bottom - top
+    if min(box_width, box_height) < 8.0:
+        raise ValueError("Hand box is too small to form a reliable ROI.")
+
+    requested = math.ceil(max(box_width, box_height) * context_scale)
+    side = min(max(requested, minimum_crop_px), min(width, height))
+    center_x, center_y = (left + right) * 0.5, (top + bottom) * 0.5
+    # Kotlin Float.toInt() truncates toward zero (not round-to-nearest).
+    crop_left = min(max(int(center_x - side * 0.5), 0), width - side)
+    crop_top = min(max(int(center_y - side * 0.5), 0), height - side)
+    crop = image.crop((crop_left, crop_top, crop_left + side, crop_top + side))
+    resized = crop.resize((output_size, output_size), Image.Resampling.BILINEAR)
+    return resized, (crop_left, crop_top, side)
 
 def find_image(images_dir: Path, split: str, image_id: str) -> Path | None:
     for path in (
