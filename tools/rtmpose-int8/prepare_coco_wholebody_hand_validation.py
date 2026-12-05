@@ -110,8 +110,13 @@ def build_candidates(document: dict, hand_side: str = "both") -> tuple[list[dict
                 x, y, width, height = [
                     finite_number(value, f"{side} bbox value") for value in box
                 ]
-                image_width = int(image["width"])
-                image_height = int(image["height"])
+                raw_width, raw_height = image["width"], image["height"]
+                if (
+                    isinstance(raw_width, bool) or not isinstance(raw_width, int)
+                    or isinstance(raw_height, bool) or not isinstance(raw_height, int)
+                ):
+                    raise ValueError("image dimensions must be JSON integers")
+                image_width, image_height = raw_width, raw_height
             except (KeyError, TypeError, ValueError):
                 skipped[f"{side}_bad_image_or_box_metadata"] += 1
                 continue
@@ -215,8 +220,17 @@ def transform_keypoints(
     for index in range(21):
         x = finite_number(raw[index * 3], f"keypoint {index} x")
         y = finite_number(raw[index * 3 + 1], f"keypoint {index} y")
-        visibility = finite_number(raw[index * 3 + 2], f"keypoint {index} visibility")
-        if visibility <= 0:
+        raw_visibility = raw[index * 3 + 2]
+        if (
+            isinstance(raw_visibility, bool)
+            or not isinstance(raw_visibility, int)
+            or raw_visibility not in (0, 1, 2)
+        ):
+            raise ValueError(
+                f"keypoint {index} visibility must be the COCO integer 0, 1, or 2."
+            )
+        visibility = raw_visibility
+        if visibility == 0:
             transformed.append([0.0, 0.0, 0])
             continue
 
@@ -226,10 +240,9 @@ def transform_keypoints(
         if not (0.0 <= crop_x < IMAGE_SIZE and 0.0 <= crop_y < IMAGE_SIZE):
             transformed.append([0.0, 0.0, 0])
             continue
-        # COCO-WholeBody permits float confidences; v>0 means labelled.
-        # Convert to the evaluator's COCO visibility convention.
-        label_visibility = 2 if visibility >= 1.5 else 1
-        transformed.append([crop_x, crop_y, label_visibility])
+        # Preserve the upstream COCO visibility class exactly. Do not turn
+        # arbitrary positive confidences into labels with invented semantics.
+        transformed.append([crop_x, crop_y, visibility])
         visible_count += 1
 
     if visible_count < min_visible:
