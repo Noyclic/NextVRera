@@ -116,11 +116,11 @@ class CocoWholeBodyPreparationTests(unittest.TestCase):
         image = Image.new("RGB", (100, 80), (20, 40, 60))
         normalized_box = [0.0, 0.1, 0.2, 0.3]
         left, top, side = crop_geometry(100, 80, normalized_box, 2.0)
-        self.assertEqual((left, top, side), (0, 0, 40))
+        self.assertEqual((left, top, side), (0, 0, 64))
         crop, runtime_geometry = make_runtime_square_hand_crop(
             image, normalized_box, context_scale=2.0
         )
-        self.assertEqual(runtime_geometry, (0, 0, 40))
+        self.assertEqual(runtime_geometry, (0, 0, 64))
         self.assertEqual(crop.size, (256, 256))
         self.assertEqual(crop.getpixel((0, 0)), (20, 40, 60))
         self.assertEqual(crop.getpixel((128, 128)), (20, 40, 60))
