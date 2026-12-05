@@ -318,3 +318,16 @@ tracking quality.
 
 
 **Strict label typing:** COCO visibility values must be JSON integers `0`, `1`, or `2`; integral-looking floats such as `1.0` are rejected. Boolean coordinates are rejected rather than silently converted to numeric values.
+
+
+## COCO-WholeBody label and crop integrity
+
+The hand-crop importer preserves upstream COCO visibility classes exactly:
+JSON integer `0` is unlabelled, `1` is labelled-but-occluded, and `2` is
+visible. It rejects booleans, fractional values, and integral-looking floats
+instead of converting arbitrary positive values into labels. Image dimensions
+must also be JSON integers; malformed metadata is counted as a rejected
+candidate rather than silently truncated. The crop-coordinate transform uses
+the same square ROI origin and PIL half-pixel resize mapping as the crop writer.
+Regression coverage lives in
+[`test_prepare_coco_wholebody_hand_validation.py`](test_prepare_coco_wholebody_hand_validation.py).
