@@ -168,26 +168,29 @@ centred black padding), because that is the detector's input. Calibration uses O
 
 ### Verified-negative false-positive evaluation
 
-The positive-only held-out frames are now accompanied by a separate optional
-no-hand set from the Open Images validation image-level labels. Only explicit
+Every Palm INT8 candidate run now requires a separate no-hand set from the Open Images
+validation image-level labels. A positive-only run cannot produce a candidate-pass status. Only explicit
 `Confidence=0` rows from the human verification sources
 `verification` / `crowdsource-verification` are considered negatives. The
 tool does **not** treat a missing label or a machine-generated label as evidence
-of absence. Candidates are excluded if they have a confidence=1 hand label,
+of absence. At least 32 verified-negative frames are required, and every frame file is
+checked against its manifest SHA-256 before inference. Candidates are excluded if they have a confidence=1 hand label,
 conflicting zero/one evidence, any Human hand bounding box, overlap with the
 positive hand-ROI manifest, an unsupported licence, non-validation metadata,
 non-zero rotation, or missing attribution.
 
 The negative images use the same whole-frame 256x256 RGB letterbox transform as
-the positive Palm validation frames. Their source IDs and per-image provenance
+the positive Palm validation frames. The positive decision threshold defaults to 0.95,
+matching the app threshold; it remains configurable for diagnostics. Their source IDs and per-image provenance
 are kept in a dedicated negative manifest. The INT8 evaluator reports FP32 and
 INT8 false-positive frame rates at 0.95, plus a threshold sweep, separately from
 the positive parity metrics. This is diagnostic reporting only until the project
 sets and validates a negative-FPR acceptance threshold. Image-level class
 absence is not pixel-level annotation of every possible hand-like object.
 
-The negative report includes a two-sided 95% Wilson interval for the per-frame
-false-positive rate. This interval makes the uncertainty visible for a small sample;
+Frame sampling is bound to the manifest: unlisted PNGs are not admitted, missing files
+fail closed, and modified files fail SHA-256 verification. The negative report includes a
+two-sided 95% Wilson interval for the per-frame false-positive rate. This interval makes the uncertainty visible for a small sample;
 256 frames are a screening set, not a high-confidence detector certification. The
 negative threshold is an explicit manual workflow input (default 0.95). The positive
 parity threshold and negative false-positive threshold are intentionally independent.

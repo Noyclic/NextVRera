@@ -17,6 +17,12 @@
 - Added a separate Open Images validation negative-frame pipeline using explicit human-verified `Human hand` confidence=0 labels only; machine labels and missing labels are ignored, and conflicting labels, any hand box, positive-manifest overlap, unsupported licences, rotation and missing attribution are rejected. The Palm report now measures FP32/INT8 false-positive frames and threshold sweep separately from positive parity. No negative-FPR acceptance threshold is claimed.
 - Made Palm `score_logit_clip=16` the manual workflow default so the symmetric score-chain calibration fix and post-export output gate run by default; `0` remains an explicit diagnostic bypass. Negative false-positive threshold is now a workflow input and the report includes 95% Wilson uncertainty intervals.
 - Increased the default verified-negative validation target to 256 frames (minimum 128); the real Open Images smoke found 1,515 eligible validation images under the current human-label, box-exclusion, licence, rotation and attribution filters.
+- Fixed Bash array expansion in both verified-negative image-preparation calls so the argument array is expanded by Bash rather than passed literally.
+- Aligned the Palm positive decision threshold default with the app setting (0.95), and made false-alarm comparison use the configured threshold instead of a hard-coded 0.95.
+- Required at least 32 human-verified no-hand frames for any candidate evaluation; the diagnostic FPR remains reported-only until the project owner chooses a quality limit.
+- Validated positive and negative manifests against file inventory, safe paths, unique source IDs, frame counts, and per-frame SHA-256; evaluation sampling now uses only manifest-listed frames.
+- Set score-logit clip=16 as the quantizer CLI default as well as the workflow default; explicit clip=0 runs are rejected as diagnostic-only.
+- Removed a duplicated float-output gate test and added threshold and manifest-tampering/sampling regression cases.
 
 ## 2026-12-05
 

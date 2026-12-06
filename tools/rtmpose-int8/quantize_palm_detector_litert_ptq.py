@@ -143,7 +143,7 @@ def frame_metrics(fp32_boxes, fp32_scores, int8_boxes, int8_scores, top_k: int, 
         "fp32_top_prob": fp_top,
         "int8_top_prob": q_top,
         "fp32_detection": bool(selected),
-        "int8_false_alarm": bool(q_top >= 0.95 and fp_top < threshold),
+        "int8_false_alarm": bool(q_top >= threshold and fp_top < threshold),
         "anchors": anchors,
     }
 
@@ -310,30 +310,76 @@ def detector_gate_errors(aggregate: dict, thresholds: dict) -> list[str]:
 NEGATIVE_FRAMES_MANIFEST_NAME = "openimages_negative_palm_frames_manifest.json"
 
 
+def validate_frame_manifest_files(directory: Path, manifest: dict, expected_split: str, label: str) -> list[Path]:
+    """Fail closed on incomplete, path-unsafe, untracked, or modified frame artifacts."""
+    if not isinstance(manifest, dict):
+        raise ValueError(f"{label} manifest must be a JSON object.")
+    if manifest.get("split") != expected_split:
+        raise ValueError(f"{label} frames must use {expected_split!r}, got {manifest.get('split')!r}.")
+    if manifest.get("version") != 1 or not str(manifest.get("format", "")).startswith("NextVRera Open Images"):
+        raise ValueError(f"{label} manifest format/version is not supported.")
+    source_ids = manifest.get("source_image_ids")
+    if not isinstance(source_ids, list) or not source_ids:
+        raise ValueError(f"{label} manifest must contain a non-empty source_image_ids list.")
+    if any(not isinstance(value, str) or not value or Path(value).name != value
+           or "/" in value or "\\" in value for value in source_ids):
+        raise ValueError(f"{label} manifest contains an unsafe source image ID.")
+    if len(source_ids) != len(set(source_ids)):
+        raise ValueError(f"{label} manifest contains duplicate source image IDs.")
+    if isinstance(manifest.get("frame_count"), bool) or manifest.get("frame_count") != len(source_ids):
+        raise ValueError(f"{label} frame_count does not match source_image_ids.")
+    records = manifest.get("frames")
+    if not isinstance(records, list) or len(records) != len(source_ids):
+        raise ValueError(f"{label} frame records do not match source_image_ids.")
+    expected_ids = set(source_ids)
+    seen_ids, seen_files, paths = set(), set(), []
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError(f"{label} manifest contains a malformed frame record.")
+        image_id = record.get("source_image_id")
+        filename = record.get("file")
+        digest = record.get("sha256")
+        if image_id not in expected_ids or image_id in seen_ids:
+            raise ValueError(f"{label} manifest contains an unknown or duplicate frame source ID.")
+        if not isinstance(filename, str) or filename != f"{image_id}.png" or filename in seen_files:
+            raise ValueError(f"{label} manifest contains an unsafe or duplicate frame filename.")
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest.lower()):
+            raise ValueError(f"{label} manifest contains an invalid SHA-256 for {filename}.")
+        frame_path = directory / filename
+        if not frame_path.is_file():
+            raise FileNotFoundError(f"{label} frame is missing: {frame_path}")
+        if sha256_file(frame_path).lower() != digest.lower():
+            raise ValueError(f"{label} frame SHA-256 mismatch for {filename}.")
+        seen_ids.add(image_id)
+        seen_files.add(filename)
+        paths.append(frame_path)
+    if seen_ids != expected_ids:
+        raise ValueError(f"{label} manifest frame source IDs are incomplete.")
+    return sorted(paths)
+
+
 def read_negative_frames_manifest(directory: Path, expected_split: str, excluded_source_ids: set[str]) -> dict:
     path = directory / NEGATIVE_FRAMES_MANIFEST_NAME
     if not path.is_file():
         raise FileNotFoundError(f"Missing {NEGATIVE_FRAMES_MANIFEST_NAME} in {directory}.")
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    if manifest.get("split") != expected_split:
-        raise ValueError(f"Negative frames must use {expected_split!r}, got {manifest.get('split')!r}.")
-    evidence = manifest.get("negative_evidence") or {}
+    evidence = manifest.get("negative_evidence") if isinstance(manifest, dict) else None
+    if not isinstance(evidence, dict):
+        raise ValueError("Negative frames lack explicit human-verified confidence=0 evidence for Human hand.")
+    accepted = evidence.get("accepted_sources")
     if (
         evidence.get("label_name") != "Human hand"
         or evidence.get("confidence") != 0
-        or not set(evidence.get("accepted_sources") or []).issubset({"verification", "crowdsource-verification"})
-        or not evidence.get("accepted_sources")
+        or not isinstance(accepted, list)
+        or not accepted
+        or not set(accepted).issubset({"verification", "crowdsource-verification"})
     ):
         raise ValueError("Negative frames lack explicit human-verified confidence=0 evidence for Human hand.")
-    source_ids = [str(value) for value in manifest.get("source_image_ids", [])]
-    if not source_ids or len(source_ids) != len(set(source_ids)):
-        raise ValueError("Negative manifest must contain a non-empty, unique source_image_ids list.")
-    overlap = set(source_ids) & excluded_source_ids
+    source_ids = manifest.get("source_image_ids", [])
+    overlap = set(source_ids) & excluded_source_ids if isinstance(source_ids, list) else set()
     if overlap:
         raise ValueError(f"Negative frames overlap calibration/positive validation images: {sorted(overlap)[:5]}")
-    frame_ids = {Path(item.get("file", "")).stem for item in manifest.get("frames", []) if item.get("file")}
-    if frame_ids != set(source_ids):
-        raise ValueError("Negative manifest frame files do not match its source_image_ids.")
+    validate_frame_manifest_files(directory, manifest, expected_split, "Negative")
     return manifest
 
 
@@ -681,13 +727,18 @@ def read_frames_manifest(directory: Path, expected_split: str) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"Missing {FRAMES_MANIFEST_NAME} in {directory}.")
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    if manifest.get("split") != expected_split:
-        raise ValueError(f"{directory} has split {manifest.get('split')!r}, expected {expected_split!r}.")
+    validate_frame_manifest_files(directory, manifest, expected_split, "Palm")
     return manifest
 
 
-def sample_frames(directory: Path, limit: int, seed: int) -> list[Path]:
-    paths = sorted(directory.glob("*.png"))
+def sample_frames(directory: Path, limit: int, seed: int, manifest: dict | None = None) -> list[Path]:
+    if limit < 1:
+        raise ValueError("Frame sample limit must be positive.")
+    paths = (
+        sorted(directory / record["file"] for record in manifest["frames"])
+        if manifest is not None
+        else sorted(directory.glob("*.png"))
+    )
     if not paths:
         raise FileNotFoundError(f"No PNG frames in {directory}.")
     rng = random.Random(seed)
@@ -709,19 +760,20 @@ def main() -> int:
     parser.add_argument("--validation-dir", type=Path, required=True)
     parser.add_argument("--calibration-limit", type=int, default=256)
     parser.add_argument("--validation-limit", type=int, default=128)
-    parser.add_argument("--negative-dir", type=Path, default=None,
-                        help="Optional directory of explicitly human-verified no-hand validation frames.")
+    parser.add_argument("--negative-dir", type=Path, required=True,
+                        help="Required directory of explicitly human-verified no-hand validation frames.")
     parser.add_argument("--negative-limit", type=int, default=256)
+    parser.add_argument("--min-negative-frames", type=int, default=32,
+                        help="Minimum verified-negative validation frames required for candidate evaluation.")
     parser.add_argument("--negative-threshold", type=float, default=0.95,
                         help="Decision threshold used only for the negative-frame false-positive report.")
     parser.add_argument("--seed", type=int, default=20261205)
     parser.add_argument("--num-threads", type=int, default=4)
     parser.add_argument("--top-k", type=int, default=8, help="FP32 anchors compared per frame.")
-    parser.add_argument("--detect-threshold", type=float, default=0.5)
+    parser.add_argument("--detect-threshold", type=float, default=0.95)
     parser.add_argument(
-        "--score-logit-clip", type=float, default=0.0,
-        help="If > 0, narrow the calibrated range of the score-logit output chain to "
-             "[-clip, clip] so the 8-bit step is fine near the decision threshold (0 = off).",
+        "--score-logit-clip", type=float, default=16.0,
+        help="Symmetric score-head logit interval. Zero is diagnostic-only and cannot pass the candidate gate.",
     )
     for key, default in DEFAULT_THRESHOLDS.items():
         parser.add_argument(f"--{key.replace('_', '-')}", type=type(default), default=default)
@@ -730,8 +782,12 @@ def main() -> int:
     args = parser.parse_args()
     if not math.isfinite(args.score_logit_clip) or args.score_logit_clip < 0.0:
         parser.error("--score-logit-clip must be finite and non-negative.")
-    if args.negative_limit < 1:
-        parser.error("--negative-limit must be positive.")
+    if not math.isfinite(args.detect_threshold) or not 0.0 <= args.detect_threshold <= 1.0:
+        parser.error("--detect-threshold must be finite and in [0,1].")
+    if args.negative_limit < 1 or args.min_negative_frames < 1:
+        parser.error("--negative-limit and --min-negative-frames must be positive.")
+    if args.negative_limit < args.min_negative_frames:
+        parser.error("--negative-limit must be at least --min-negative-frames.")
     if not math.isfinite(args.negative_threshold) or not 0.0 <= args.negative_threshold <= 1.0:
         parser.error("--negative-threshold must be finite and in [0,1].")
     thresholds = {key: getattr(args, key) for key in DEFAULT_THRESHOLDS}
@@ -744,8 +800,8 @@ def main() -> int:
         "detect_threshold": args.detect_threshold,
         "negative_detect_threshold": args.negative_threshold,
         "negative_validation": {
-            "status": "NOT_RUN",
-            "reason": "No --negative-dir supplied; positive-only validation cannot measure false positives.",
+            "status": "PENDING",
+            "reason": "Required verified-negative evaluation has not completed.",
         },
         "score_logit_clip": args.score_logit_clip,
         "score_logit_range_policy": (
@@ -757,13 +813,15 @@ def main() -> int:
         "thresholds_note": "Provisional defaults chosen by the tool author; adjust with the project owner.",
         "limitations": [
             "Parity versus the FP32 model only; not hand-detection accuracy against ground truth.",
-            "False-positive rate is not measured unless an explicit human-verified negative frame directory is supplied.",
+            "Verified-negative image-level evaluation is required; its FPR is reported with a 95% Wilson interval.",
             "Raw box units are approximate model-input pixels; exact decoding needs Qualcomm's anchors.",
             "No QNN DSP delegation or on-device run is claimed.",
         ],
         "errors": [],
     }
     errors: list[str] = report["errors"]
+    if args.score_logit_clip <= 0.0:
+        errors.append("Score-logit clipping is disabled; this diagnostic bypass cannot pass the Palm INT8 candidate gate.")
     try:
         import numpy as np
         from litert_quantizer import calibrator, quantizer, recipe
@@ -791,21 +849,27 @@ def main() -> int:
         overlap = set(cal_manifest["source_image_ids"]) & set(val_manifest["source_image_ids"])
         if overlap:
             raise RuntimeError(f"Calibration and validation share source images: {sorted(overlap)[:5]}")
-        calibration_paths = sample_frames(args.calibration_dir, args.calibration_limit, args.seed)
-        validation_paths = sample_frames(args.validation_dir, args.validation_limit, args.seed)
-        negative_paths = []
-        if args.negative_dir is not None:
-            excluded_ids = set(cal_manifest["source_image_ids"]) | set(val_manifest["source_image_ids"])
-            negative_manifest = read_negative_frames_manifest(args.negative_dir, "validation", excluded_ids)
-            negative_paths = sample_frames(args.negative_dir, args.negative_limit, args.seed + 1)
-            if len(negative_paths) < min(args.negative_limit, len(negative_manifest["source_image_ids"])):
-                raise RuntimeError("Negative-frame sample is smaller than the available manifest subset.")
-            report["negative_validation_manifest"] = {
-                "frame_count": negative_manifest["frame_count"],
-                "source_image_count": len(negative_manifest["source_image_ids"]),
-                "negative_evidence": negative_manifest["negative_evidence"],
-                "limitations": negative_manifest.get("limitations", []),
-            }
+        calibration_paths = sample_frames(args.calibration_dir, args.calibration_limit, args.seed, cal_manifest)
+        validation_paths = sample_frames(args.validation_dir, args.validation_limit, args.seed, val_manifest)
+        excluded_ids = set(cal_manifest["source_image_ids"]) | set(val_manifest["source_image_ids"])
+        negative_manifest = read_negative_frames_manifest(args.negative_dir, "validation", excluded_ids)
+        if len(negative_manifest["source_image_ids"]) < args.min_negative_frames:
+            raise RuntimeError(
+                f"Only {len(negative_manifest['source_image_ids'])} verified-negative frames are available; "
+                f"at least {args.min_negative_frames} are required."
+            )
+        negative_paths = sample_frames(args.negative_dir, args.negative_limit, args.seed + 1, negative_manifest)
+        if len(negative_paths) < args.min_negative_frames:
+            raise RuntimeError(
+                f"Only {len(negative_paths)} verified-negative frames were sampled; "
+                f"at least {args.min_negative_frames} are required."
+            )
+        report["negative_validation_manifest"] = {
+            "frame_count": negative_manifest["frame_count"],
+            "source_image_count": len(negative_manifest["source_image_ids"]),
+            "negative_evidence": negative_manifest["negative_evidence"],
+            "limitations": negative_manifest.get("limitations", []),
+        }
         report["calibration_frames"] = len(calibration_paths)
         report["validation_frames"] = len(validation_paths)
         report["negative_validation_frames"] = len(negative_paths)

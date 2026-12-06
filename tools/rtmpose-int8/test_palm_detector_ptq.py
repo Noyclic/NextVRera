@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -153,12 +154,14 @@ class ParityMetricTests(unittest.TestCase):
         self.assertFalse(f["fp32_detection"])
         self.assertEqual(f["anchors"], [])
 
-    def test_false_alarm_is_flagged(self):
+    def test_false_alarm_uses_the_configured_decision_threshold(self):
         fp_boxes, fp_scores = boxes_scores()
         q_scores = fp_scores.copy()
-        q_scores[7] = 8.0
-        f = palm.frame_metrics(fp_boxes, fp_scores, fp_boxes, q_scores, 8, 0.5)
-        self.assertTrue(f["int8_false_alarm"])
+        q_scores[7] = 4.0  # sigmoid(4) is above 0.95 but below 0.99
+        below = palm.frame_metrics(fp_boxes, fp_scores, fp_boxes, q_scores, 8, 0.95)
+        above = palm.frame_metrics(fp_boxes, fp_scores, fp_boxes, q_scores, 8, 0.99)
+        self.assertTrue(below["int8_false_alarm"])
+        self.assertFalse(above["int8_false_alarm"])
 
     def test_mismatched_anchor_counts_fail_closed(self):
         b, s = boxes_scores(10)
@@ -285,7 +288,11 @@ class NegativeMetricsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             path = root / palm.NEGATIVE_FRAMES_MANIFEST_NAME
+            payload = b"verified-negative-png"
+            (root / "n1.png").write_bytes(payload)
             base = {
+                "format": "NextVRera Open Images human-verified negative palm-detector frames",
+                "version": 1,
                 "split": "validation",
                 "source_image_ids": ["n1"],
                 "frame_count": 1,
@@ -293,7 +300,10 @@ class NegativeMetricsTests(unittest.TestCase):
                     "label_name": "Human hand", "confidence": 0,
                     "accepted_sources": ["verification"],
                 },
-                "frames": [{"file": "n1.png"}],
+                "frames": [{
+                    "source_image_id": "n1", "file": "n1.png",
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }],
             }
             path.write_text(json.dumps(base), encoding="utf-8")
             self.assertEqual(
@@ -313,9 +323,11 @@ class NegativeMetricsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / palm.NEGATIVE_FRAMES_MANIFEST_NAME).write_text(json.dumps({
-                "split": "validation", "source_image_ids": ["same"],
+                "format": "NextVRera Open Images human-verified negative palm-detector frames",
+                "version": 1,
+                "split": "validation", "source_image_ids": ["same"], "frame_count": 1,
                 "negative_evidence": {"label_name": "Human hand", "confidence": 0, "accepted_sources": ["verification"]},
-                "frames": [{"file": "same.png"}],
+                "frames": [{"source_image_id": "same", "file": "same.png", "sha256": "0" * 64}],
             }), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "overlap"):
                 palm.read_negative_frames_manifest(root, "validation", {"same"})
@@ -344,13 +356,40 @@ class CalibrationAndSamplingTests(unittest.TestCase):
             self.assertEqual(len(a), 5)
             self.assertEqual(len(palm.sample_frames(root, 99, 7)), 20)
 
-    def test_manifest_split_must_match(self):
+    def test_manifest_split_hash_and_frame_inventory_are_validated(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / palm.FRAMES_MANIFEST_NAME).write_text(json.dumps({"split": "validation", "source_image_ids": []}))
+            payload = b"fixture-png-payload"
+            (root / "valid-image.png").write_bytes(payload)
+            manifest = {
+                "format": "NextVRera Open Images palm-detector frames",
+                "version": 1,
+                "split": "validation",
+                "frame_count": 1,
+                "source_image_ids": ["valid-image"],
+                "frames": [{
+                    "source_image_id": "valid-image",
+                    "file": "valid-image.png",
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }],
+            }
+            manifest_path = root / palm.FRAMES_MANIFEST_NAME
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             with self.assertRaises(ValueError):
                 palm.read_frames_manifest(root, "train")
             self.assertEqual(palm.read_frames_manifest(root, "validation")["split"], "validation")
+            (root / "valid-image.png").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                palm.read_frames_manifest(root, "validation")
+
+    def test_manifest_sampling_never_admits_unlisted_png_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            listed, unlisted = root / "listed.png", root / "unlisted.png"
+            listed.write_bytes(b"listed")
+            unlisted.write_bytes(b"unlisted")
+            manifest = {"frames": [{"file": "listed.png"}]}
+            self.assertEqual(palm.sample_frames(root, 10, 7, manifest), [listed])
 
 
 class ScoreClipTests(unittest.TestCase):
@@ -456,11 +495,6 @@ class ScoreClipTests(unittest.TestCase):
         self.assertFalse(gate["passed"])
         self.assertTrue(any("finite positive" in error for error in gate["errors"]))
 
-    def test_score_output_quantization_gate_rejects_float_output(self):
-        detail = {"dtype": np.float32}
-        gate = palm.score_output_quantization_gate(detail, 16.0)
-        self.assertFalse(gate["passed"])
-        self.assertTrue(any("not INT8/UINT8" in error for error in gate["errors"]))
     def test_score_output_quantization_gate_rejects_float_output(self):
         detail = {"dtype": np.float32}
         gate = palm.score_output_quantization_gate(detail, 16.0)

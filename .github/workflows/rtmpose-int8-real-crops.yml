@@ -36,7 +36,7 @@ on:
         default: true
       palm_detect_threshold:
         description: "Palm parity detection probability threshold (the app's decision threshold is 0.95)"
-        default: "0.5"
+        default: "0.95"
       palm_score_clip:
         description: "Symmetric score-head logit range. 16 is the decision-preserving default and enables the output quantization gate; 0 is diagnostic-only."
         default: "16"
@@ -185,12 +185,12 @@ jobs:
             --image-metadata-csv data/openimages/validation-images-with-rotation.csv
             --positive-hand-manifest build/crops-heldout/openimages_hand_rois_manifest.json
             --max-samples "$NEG_MAX" --min-samples "$NEG_MIN" --seed "$SEED")
-          python "$T" "\${COMMON[@]}" --image-list-output build/oi-validation-negative-list.txt --image-list-only
+          python "$T" "${COMMON[@]}" --image-list-output build/oi-validation-negative-list.txt --image-list-only
           test -s build/oi-validation-negative-list.txt || { echo "::error::No eligible verified negative hand frames"; exit 1; }
           echo "verified negative images to download: $(wc -l < build/oi-validation-negative-list.txt)"
           python build/downloader.py build/oi-validation-negative-list.txt \
             --download_folder=data/openimages/images-validation-negative --num_processes=8
-          python "$T" "\${COMMON[@]}" --images-dir data/openimages/images-validation-negative \
+          python "$T" "${COMMON[@]}" --images-dir data/openimages/images-validation-negative \
             --output-dir build/frames-heldout-negative
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json
@@ -521,6 +521,7 @@ jobs:
       CAL_MAX: ${{ inputs.calibration_max }}
       HELD_MAX: ${{ inputs.heldout_max }}
       NEG_MAX: ${{ inputs.negative_heldout_max }}
+      NEG_MIN: ${{ inputs.negative_heldout_min }}
       NEG_THRESHOLD: ${{ inputs.negative_detect_threshold }}
       SEED: ${{ inputs.seed }}
     steps:
@@ -589,7 +590,8 @@ jobs:
             --calibration-dir build/frames-calibration \
             --validation-dir build/frames-heldout \
             --calibration-limit "$CAL_MAX" --validation-limit "$HELD_MAX" \
-            --negative-dir build/frames-heldout-negative --negative-limit "$NEG_MAX" --negative-threshold "$NEG_THRESHOLD" \
+            --negative-dir build/frames-heldout-negative --negative-limit "$NEG_MAX" --min-negative-frames "$NEG_MIN" \
+            --negative-threshold "$NEG_THRESHOLD" \
             --seed "$SEED" --num-threads 4 --detect-threshold "$PALM_THRESHOLD" \
             --score-logit-clip "$PALM_SCORE_CLIP" \
             --output build/HandDetector-int8-litert-ptq.tflite \
