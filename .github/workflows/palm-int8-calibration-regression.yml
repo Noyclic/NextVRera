@@ -5,6 +5,8 @@ on:
     paths:
       - "tools/rtmpose-int8/quantize_palm_detector_litert_ptq.py"
       - "tools/rtmpose-int8/test_palm_detector_ptq.py"
+      - "tools/rtmpose-int8/prepare_openimages_negative_palm_frames.py"
+      - "tools/rtmpose-int8/test_openimages_palm_negatives.py"
       - "tools/rtmpose-int8/requirements-quantizer.txt"
       - ".github/workflows/palm-int8-calibration-regression.yml"
   push:
@@ -48,10 +50,12 @@ jobs:
       - name: Run palm-detector preprocessing and PTQ regression tests
         run: |
           python -m unittest discover -s tools/rtmpose-int8 -p 'test_palm_detector_ptq.py' -v
+          python -m unittest discover -s tools/rtmpose-int8 -p 'test_openimages_palm_negatives.py' -v
 
       - name: Compile the palm-detector tools
         run: |
           python -m py_compile \
             tools/rtmpose-int8/prepare_openimages_palm_frames.py \
+            tools/rtmpose-int8/prepare_openimages_negative_palm_frames.py \
             tools/rtmpose-int8/quantize_palm_detector_litert_ptq.py \
             tools/rtmpose-int8/test_palm_detector_ptq.py

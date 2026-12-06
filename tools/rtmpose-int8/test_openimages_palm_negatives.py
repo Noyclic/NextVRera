@@ -1,0 +1,148 @@
+import csv
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+import prepare_openimages_negative_palm_frames as negative
+
+
+class NegativePalmFramePreparationTests(unittest.TestCase):
+    def write_csv(self, path: Path, fieldnames: list[str], rows: list[dict]) -> None:
+        with path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+
+    def set_up_dataset(self, root: Path):
+        class_csv = root / "classes.csv"
+        labels_csv = root / "labels.csv"
+        boxes_csv = root / "boxes.csv"
+        metadata_csv = root / "metadata.csv"
+        positive_manifest = root / "positive.json"
+        hand_mid = "/m/hand"
+        self.write_csv(class_csv, ["LabelName", "DisplayName"], [
+            {"LabelName": hand_mid, "DisplayName": "Human hand"},
+            {"LabelName": "/m/person", "DisplayName": "Person"},
+        ])
+        self.write_csv(labels_csv, ["ImageID", "Source", "LabelName", "Confidence"], [
+            {"ImageID": "neg-a", "Source": "verification", "LabelName": hand_mid, "Confidence": "0"},
+            {"ImageID": "neg-b", "Source": "crowdsource-verification", "LabelName": hand_mid, "Confidence": "0"},
+            {"ImageID": "neg-c", "Source": "machine", "LabelName": hand_mid, "Confidence": "0"},
+            {"ImageID": "has-box", "Source": "verification", "LabelName": hand_mid, "Confidence": "0"},
+            {"ImageID": "conflict", "Source": "verification", "LabelName": hand_mid, "Confidence": "0"},
+            {"ImageID": "conflict", "Source": "crowdsource-verification", "LabelName": hand_mid, "Confidence": "1"},
+            {"ImageID": "positive", "Source": "verification", "LabelName": hand_mid, "Confidence": "1"},
+            {"ImageID": "wrong-class", "Source": "verification", "LabelName": "/m/person", "Confidence": "0"},
+        ])
+        self.write_csv(boxes_csv, ["ImageID", "LabelName"], [
+            {"ImageID": "has-box", "LabelName": hand_mid},
+        ])
+        metadata_rows = []
+        for image_id in ("neg-a", "neg-b", "neg-c", "has-box", "conflict", "positive"):
+            metadata_rows.append({
+                "ImageID": image_id, "Subset": "validation",
+                "OriginalURL": f"https://images.example/{image_id}.jpg",
+                "OriginalLandingURL": f"https://example/{image_id}",
+                "License": "CC BY 2.0", "Author": "Test author", "Title": image_id, "Rotation": "0",
+            })
+        self.write_csv(metadata_csv, [
+            "ImageID", "Subset", "OriginalURL", "OriginalLandingURL",
+            "License", "Author", "Title", "Rotation",
+        ], metadata_rows)
+        positive_manifest.write_text(json.dumps({
+            "split": "validation",
+            "samples": [{"source_image_id": "positive"}],
+        }), encoding="utf-8")
+        return labels_csv, boxes_csv, class_csv, metadata_csv, positive_manifest
+
+    def test_only_explicit_verified_absence_without_boxes_is_eligible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = self.set_up_dataset(root)
+            _, eligible, summary = negative.collect_negative_candidates(*args)
+            ids = {item["source_image_id"] for item in eligible}
+            self.assertEqual(ids, {"neg-a", "neg-b"})
+            self.assertEqual(summary["rejected_counts"]["has_human_hand_box"], 1)
+            self.assertEqual(summary["rejected_counts"]["overlaps_positive_hand_manifest"], 0)
+            self.assertEqual(summary["rejected_counts"]["conflicting_positive_and_negative_evidence"], 1)
+
+    def test_positive_hand_manifest_overlap_is_excluded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = list(self.set_up_dataset(root))
+            positive = json.loads(args[4].read_text())
+            positive["samples"].append({"source_image_id": "neg-a"})
+            args[4].write_text(json.dumps(positive))
+            _, eligible, summary = negative.collect_negative_candidates(*args)
+            self.assertEqual({x["source_image_id"] for x in eligible}, {"neg-b"})
+            self.assertEqual(summary["rejected_counts"]["overlaps_positive_hand_manifest"], 1)
+
+    def test_license_rotation_and_attribution_are_enforced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = self.set_up_dataset(root)
+            metadata = list(csv.DictReader(args[3].open(encoding="utf-8")))
+            for row in metadata:
+                if row["ImageID"] == "neg-a":
+                    row["License"] = "CC BY-NC 4.0"
+                if row["ImageID"] == "neg-b":
+                    row["Rotation"] = "90"
+            self.write_csv(args[3], list(metadata[0].keys()), metadata)
+            _, eligible, summary = negative.collect_negative_candidates(*args)
+            self.assertEqual(eligible, [])
+            self.assertEqual(summary["rejected_counts"]["license_mismatch"], 1)
+            self.assertEqual(summary["rejected_counts"]["rotation_not_zero"], 1)
+
+    def test_non_human_negative_label_is_never_used(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = list(self.set_up_dataset(root))
+            with args[0].open("a", encoding="utf-8") as handle:
+                handle.write("machine-only, machine, /m/hand, 0\n")
+            _, eligible, _ = negative.collect_negative_candidates(*args)
+            self.assertNotIn("machine-only", {x["source_image_id"] for x in eligible})
+
+    def test_image_list_uses_validation_split_and_checks_minimum(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            candidates = [{"source_image_id": "a"}, {"source_image_id": "b"}]
+            out = root / "images.txt"
+            summary = negative.make_negative_image_list(candidates, out, min_samples=2)
+            self.assertEqual(out.read_text(), "validation/a\nvalidation/b\n")
+            self.assertEqual(summary["selected_count"], 2)
+            with self.assertRaises(RuntimeError):
+                negative.make_negative_image_list(candidates[:1], out, min_samples=2)
+
+    def test_frames_include_evidence_license_and_letterbox_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = self.set_up_dataset(root)
+            hand_mid, eligible, summary = negative.collect_negative_candidates(*args)
+            images = root / "images"
+            images.mkdir()
+            for item in eligible:
+                Image.new("RGB", (400, 200), (30, 60, 90)).save(images / f"{item['source_image_id']}.jpg")
+            result = negative.prepare_negative_frames(eligible, hand_mid, summary, images, root / "frames", 2)
+            self.assertEqual(result["frame_count"], 2)
+            self.assertEqual(result["negative_evidence"]["confidence"], 0)
+            self.assertEqual(set(result["source_image_ids"]), {"neg-a", "neg-b"})
+            self.assertTrue((root / "frames" / negative.NEGATIVE_MANIFEST_NAME).is_file())
+            with Image.open(root / "frames" / "neg-a.png") as image:
+                self.assertEqual(image.size, (256, 256))
+
+    def test_conflicting_labels_are_not_silently_resolved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = list(self.set_up_dataset(root))
+            with args[0].open("a", encoding="utf-8") as handle:
+                handle.write("neg-a, verification, /m/hand, 1\n")
+            _, eligible, summary = negative.collect_negative_candidates(*args)
+            self.assertNotIn("neg-a", {x["source_image_id"] for x in eligible})
+            self.assertGreaterEqual(summary["rejected_counts"]["conflicting_positive_and_negative_evidence"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -14,6 +14,7 @@
 - The candidate is never runtime eligible: provisional thresholds, positive-only held-out frames, and no QNN or on-device claim.
 - Fixed score-head calibration clipping: negative-only branches now receive an explicit symmetric `[-clip, +clip]` range instead of an invalid interval produced by intersecting observed bounds. Missing/malformed score-chain ranges fail closed.
 - Added a post-export score-output quantization gate for INT8/UINT8 dtype, full logit-range coverage, and 8-bit resolution, plus regression cases for the negative-only branch failure observed in CI. The candidate must be re-run; this fix does not imply parity, DSP, or runtime acceptance.
+- Added a separate Open Images validation negative-frame pipeline using explicit human-verified `Human hand` confidence=0 labels only; machine labels and missing labels are ignored, and conflicting labels, any hand box, positive-manifest overlap, unsupported licences, rotation and missing attribution are rejected. The Palm report now measures FP32/INT8 false-positive frames and threshold sweep separately from positive parity. No negative-FPR acceptance threshold is claimed.
 
 ## 2026-12-05
 

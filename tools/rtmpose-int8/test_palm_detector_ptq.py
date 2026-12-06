@@ -239,6 +239,71 @@ class ParityMetricTests(unittest.TestCase):
         self.assertIn("at least", errors[0])
 
 
+class NegativeMetricsTests(unittest.TestCase):
+    def test_negative_frame_metrics_detects_false_alarm_and_counts_anchors(self):
+        fp32 = np.array([[-10.0, -9.0]], dtype=np.float32)
+        int8 = np.array([[-10.0, 5.0, 4.0]], dtype=np.float32)
+        metrics = palm.negative_frame_metrics(fp32, int8, 0.95)
+        self.assertFalse(metrics["fp32_false_positive"])
+        self.assertTrue(metrics["int8_false_positive"])
+        self.assertTrue(metrics["int8_only_false_positive"])
+        self.assertEqual(metrics["int8_anchors_above_threshold"], 1)
+
+    def test_negative_metrics_aggregate_false_positive_rate_and_sweep(self):
+        frames = [
+            {"fp32_top_prob": 0.1, "int8_top_prob": 0.2, "int8_only_false_positive": False},
+            {"fp32_top_prob": 0.98, "int8_top_prob": 0.96, "int8_only_false_positive": False},
+            {"fp32_top_prob": 0.2, "int8_top_prob": 0.99, "int8_only_false_positive": True},
+            {"fp32_top_prob": 0.4, "int8_top_prob": 0.7, "int8_only_false_positive": False},
+        ]
+        result = palm.aggregate_negative_metrics(frames, 0.95)
+        self.assertEqual(result["frame_count"], 4)
+        self.assertEqual(result["fp32_false_positive_percent"], 25.0)
+        self.assertEqual(result["int8_false_positive_percent"], 50.0)
+        self.assertEqual(result["int8_only_false_positive_frames"], 1)
+        self.assertEqual(result["gate_policy"], "reported_only_no_acceptance_threshold_configured")
+        self.assertIn(0.7, [row["threshold"] for row in result["threshold_sweep"]])
+
+    def test_negative_manifest_requires_explicit_human_verified_absence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / palm.NEGATIVE_FRAMES_MANIFEST_NAME
+            base = {
+                "split": "validation",
+                "source_image_ids": ["n1"],
+                "frame_count": 1,
+                "negative_evidence": {
+                    "label_name": "Human hand", "confidence": 0,
+                    "accepted_sources": ["verification"],
+                },
+                "frames": [{"file": "n1.png"}],
+            }
+            path.write_text(json.dumps(base), encoding="utf-8")
+            self.assertEqual(
+                palm.read_negative_frames_manifest(root, "validation", {"train1"})["frame_count"], 1
+            )
+            for evidence in (
+                {"label_name": "Human hand", "confidence": 1, "accepted_sources": ["verification"]},
+                {"label_name": "Human hand", "confidence": 0, "accepted_sources": ["machine"]},
+            ):
+                bad = dict(base)
+                bad["negative_evidence"] = evidence
+                path.write_text(json.dumps(bad), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    palm.read_negative_frames_manifest(root, "validation", set())
+
+    def test_negative_manifest_must_not_overlap_positive_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / palm.NEGATIVE_FRAMES_MANIFEST_NAME).write_text(json.dumps({
+                "split": "validation", "source_image_ids": ["same"],
+                "negative_evidence": {"label_name": "Human hand", "confidence": 0, "accepted_sources": ["verification"]},
+                "frames": [{"file": "same.png"}],
+            }), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "overlap"):
+                palm.read_negative_frames_manifest(root, "validation", {"same"})
+
+
 class CalibrationAndSamplingTests(unittest.TestCase):
     def test_payload_uses_signature_input_name_and_validates_shape(self):
         details = [{"name": "serving_default_image:0"}]

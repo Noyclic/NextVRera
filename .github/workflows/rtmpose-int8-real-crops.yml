@@ -21,6 +21,12 @@ on:
       heldout_min:
         description: "Minimum held-out crops required"
         default: "32"
+      negative_heldout_max:
+        description: "Maximum explicit human-verified no-hand validation frames"
+        default: "128"
+      negative_heldout_min:
+        description: "Minimum verified no-hand frames required"
+        default: "32"
       seed:
         description: "Deterministic sampling seed"
         default: "20261205"
@@ -74,6 +80,8 @@ jobs:
       CAL_MIN: ${{ inputs.calibration_min }}
       HELD_MAX: ${{ inputs.heldout_max }}
       HELD_MIN: ${{ inputs.heldout_min }}
+      NEG_MAX: ${{ inputs.negative_heldout_max }}
+      NEG_MIN: ${{ inputs.negative_heldout_min }}
       SEED: ${{ inputs.seed }}
     steps:
       - name: Checkout
@@ -87,14 +95,14 @@ jobs:
       - name: Validate numeric inputs
         run: |
           set -euo pipefail
-          for name in CAL_MAX CAL_MIN HELD_MAX HELD_MIN SEED; do
+          for name in CAL_MAX CAL_MIN HELD_MAX HELD_MIN NEG_MAX NEG_MIN SEED; do
             value="${!name}"
             if ! [[ "$value" =~ ^[0-9]+$ ]] || [ "$value" -lt 1 ]; then
               echo "::error::Input $name must be a positive integer, got '$value'"
               exit 1
             fi
           done
-          if [ "$CAL_MIN" -gt "$CAL_MAX" ] || [ "$HELD_MIN" -gt "$HELD_MAX" ]; then
+          if [ "$CAL_MIN" -gt "$CAL_MAX" ] || [ "$HELD_MIN" -gt "$HELD_MAX" ] || [ "$NEG_MIN" -gt "$NEG_MAX" ]; then
             echo "::error::A minimum exceeds its maximum"
             exit 1
           fi
@@ -118,6 +126,7 @@ jobs:
           fetch "$BASE/v6/oidv6-train-annotations-bbox.csv" data/openimages/train-annotations-bbox.csv
           fetch "$BASE/2018_04/train/train-images-boxable-with-rotation.csv" data/openimages/train-images-with-rotation.csv
           fetch "$BASE/v5/validation-annotations-bbox.csv" data/openimages/validation-annotations-bbox.csv
+          fetch "$BASE/v5/validation-annotations-human-imagelabels.csv" data/openimages/validation-human-imagelabels.csv
           fetch "$BASE/2018_04/validation/validation-images-with-rotation.csv" data/openimages/validation-images-with-rotation.csv
 
       - name: Fetch the pinned official Open Images downloader
@@ -162,6 +171,35 @@ jobs:
           python "$T" "${COMMON[@]}" --images-dir data/openimages/images-validation \
             --output-dir build/crops-heldout
 
+      - name: Select explicit human-verified no-hand validation images
+        run: |
+          set -euo pipefail
+          T=tools/rtmpose-int8/prepare_openimages_negative_palm_frames.py
+          COMMON=(--labels-csv data/openimages/validation-human-imagelabels.csv
+            --boxes-csv data/openimages/validation-annotations-bbox.csv
+            --class-descriptions-csv data/openimages/class-descriptions-boxable.csv
+            --image-metadata-csv data/openimages/validation-images-with-rotation.csv
+            --positive-hand-manifest build/crops-heldout/openimages_hand_rois_manifest.json
+            --max-samples "$NEG_MAX" --min-samples "$NEG_MIN" --seed "$SEED")
+          python "$T" "\${COMMON[@]}" --image-list-output build/oi-validation-negative-list.txt --image-list-only
+          test -s build/oi-validation-negative-list.txt || { echo "::error::No eligible verified negative hand frames"; exit 1; }
+          echo "verified negative images to download: $(wc -l < build/oi-validation-negative-list.txt)"
+          python build/downloader.py build/oi-validation-negative-list.txt \
+            --download_folder=data/openimages/images-validation-negative --num_processes=8
+          python "$T" "\${COMMON[@]}" --images-dir data/openimages/images-validation-negative \
+            --output-dir build/frames-heldout-negative
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          manifest = json.loads(Path("build/frames-heldout-negative/openimages_negative_palm_frames_manifest.json").read_text())
+          print("## Human-verified no-hand validation frames")
+          print(f"- **Frames:** {manifest['frame_count']}")
+          print(f"- **Evidence:** {manifest['negative_evidence']}")
+          print(f"- **License filter:** {manifest['source_summary']['allowed_license']}")
+          print()
+          print("> These are explicit confidence=0 human-verified image labels; missing labels and machine labels are not treated as negatives.")
+          PY
+
       - name: Prepare letterboxed palm-detector frames from the same source photos
         run: |
           set -euo pipefail
@@ -204,6 +242,7 @@ jobs:
             build/crops-heldout
             build/frames-calibration
             build/frames-heldout
+            build/frames-heldout-negative
           if-no-files-found: error
           retention-days: 3
 
@@ -215,6 +254,7 @@ jobs:
     env:
       CAL_MAX: ${{ inputs.calibration_max }}
       HELD_MAX: ${{ inputs.heldout_max }}
+      NEG_MAX: ${{ inputs.negative_heldout_max }}
       SEED: ${{ inputs.seed }}
       RECIPE: ${{ inputs.recipe }}
       SWEEP: ${{ inputs.sweep }}
@@ -468,6 +508,7 @@ jobs:
       PALM_SCORE_CLIP: ${{ inputs.palm_score_clip }}
       CAL_MAX: ${{ inputs.calibration_max }}
       HELD_MAX: ${{ inputs.heldout_max }}
+      NEG_MAX: ${{ inputs.negative_heldout_max }}
       SEED: ${{ inputs.seed }}
     steps:
       - name: Checkout
@@ -513,7 +554,7 @@ jobs:
         run: |
           .venv-litert-quantizer/bin/python -m unittest discover -s tools/rtmpose-int8 -p 'test_palm_detector_ptq.py' -v
 
-      - name: Run static INT8 PTQ and the FP32 parity gate on the palm detector
+      - name: Run static INT8 PTQ, positive parity and verified-negative evaluation
         run: |
           if ! [[ "$PALM_THRESHOLD" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]]; then
             echo "::error::palm_detect_threshold must be a number in [0, 1], got '$PALM_THRESHOLD'"
@@ -529,6 +570,7 @@ jobs:
             --calibration-dir build/frames-calibration \
             --validation-dir build/frames-heldout \
             --calibration-limit "$CAL_MAX" --validation-limit "$HELD_MAX" \
+            --negative-dir build/frames-heldout-negative --negative-limit "$NEG_MAX" --negative-threshold 0.95 \
             --seed "$SEED" --num-threads 4 --detect-threshold "$PALM_THRESHOLD" \
             --score-logit-clip "$PALM_SCORE_CLIP" \
             --output build/HandDetector-int8-litert-ptq.tflite \
@@ -550,7 +592,15 @@ jobs:
           else:
               report = json.loads(path.read_text(encoding="utf-8"))
               parity = report.get("parity_vs_fp32") or {}
+              negative = report.get("negative_validation") or {}
               graph = report.get("operator_graph_audit") or {}
+              print(
+                  "::notice title=Palm detector negative-frame false-positive report::"
+                  f"status={negative.get('status')} frames={negative.get('frame_count')} "
+                  f"threshold={negative.get('threshold')} fp32_fp_pct={negative.get('fp32_false_positive_percent')} "
+                  f"int8_fp_pct={negative.get('int8_false_positive_percent')} "
+                  f"int8_only_frames={negative.get('int8_only_false_positive_frames')}"
+              )
               print(
                   "::notice title=Palm detector INT8::"
                   f"status={report.get('status')} thr={report.get('detect_threshold')} clip={report.get('score_logit_clip')} "
@@ -609,6 +659,7 @@ jobs:
             build/HandDetector-int8-litert-ptq.report.json
             build/frames-calibration/openimages_palm_frames_manifest.json
             build/frames-heldout/openimages_palm_frames_manifest.json
+            build/frames-heldout-negative/openimages_negative_palm_frames_manifest.json
             build/palm-quantizer-install.log
           if-no-files-found: warn
           retention-days: 14

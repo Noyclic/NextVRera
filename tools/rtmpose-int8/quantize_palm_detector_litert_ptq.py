@@ -306,6 +306,96 @@ def detector_gate_errors(aggregate: dict, thresholds: dict) -> list[str]:
     return errors
 
 
+
+NEGATIVE_FRAMES_MANIFEST_NAME = "openimages_negative_palm_frames_manifest.json"
+
+
+def read_negative_frames_manifest(directory: Path, expected_split: str, excluded_source_ids: set[str]) -> dict:
+    path = directory / NEGATIVE_FRAMES_MANIFEST_NAME
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing {NEGATIVE_FRAMES_MANIFEST_NAME} in {directory}.")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if manifest.get("split") != expected_split:
+        raise ValueError(f"Negative frames must use {expected_split!r}, got {manifest.get('split')!r}.")
+    evidence = manifest.get("negative_evidence") or {}
+    if (
+        evidence.get("label_name") != "Human hand"
+        or evidence.get("confidence") != 0
+        or not set(evidence.get("accepted_sources") or []).issubset({"verification", "crowdsource-verification"})
+        or not evidence.get("accepted_sources")
+    ):
+        raise ValueError("Negative frames lack explicit human-verified confidence=0 evidence for Human hand.")
+    source_ids = [str(value) for value in manifest.get("source_image_ids", [])]
+    if not source_ids or len(source_ids) != len(set(source_ids)):
+        raise ValueError("Negative manifest must contain a non-empty, unique source_image_ids list.")
+    overlap = set(source_ids) & excluded_source_ids
+    if overlap:
+        raise ValueError(f"Negative frames overlap calibration/positive validation images: {sorted(overlap)[:5]}")
+    frame_ids = {Path(item.get("file", "")).stem for item in manifest.get("frames", []) if item.get("file")}
+    if frame_ids != set(source_ids):
+        raise ValueError("Negative manifest frame files do not match its source_image_ids.")
+    return manifest
+
+
+def negative_frame_metrics(fp32_scores, int8_scores, threshold: float) -> dict:
+    """Frame-level false-alarm comparison on explicitly verified no-hand images."""
+    import numpy as np
+
+    if not math.isfinite(float(threshold)) or not 0.0 <= threshold <= 1.0:
+        raise ValueError("negative detection threshold must be finite and in [0,1].")
+    fp_prob = sigmoid_clipped(np.asarray(fp32_scores).reshape(-1))
+    int8_prob = sigmoid_clipped(np.asarray(int8_scores).reshape(-1))
+    if fp_prob.size == 0 or int8_prob.size == 0:
+        raise ValueError("Negative frame score tensors must not be empty.")
+    fp_max, int8_max = float(fp_prob.max()), float(int8_prob.max())
+    fp_count = int(np.count_nonzero(fp_prob >= threshold))
+    int8_count = int(np.count_nonzero(int8_prob >= threshold))
+    return {
+        "fp32_top_prob": fp_max,
+        "int8_top_prob": int8_max,
+        "fp32_false_positive": fp_max >= threshold,
+        "int8_false_positive": int8_max >= threshold,
+        "fp32_anchors_above_threshold": fp_count,
+        "int8_anchors_above_threshold": int8_count,
+        "int8_only_false_positive": int8_max >= threshold and fp_max < threshold,
+    }
+
+
+def aggregate_negative_metrics(frames: list[dict], threshold: float) -> dict:
+    """Report FPR on true image-level negative evidence; this is separate from positive parity."""
+    if not frames:
+        raise ValueError("Negative-frame evaluation set is empty.")
+    thresholds = sorted(set((*INT8_THRESHOLD_GRID, float(threshold))))
+    rows = []
+    for value in thresholds:
+        fp_count = sum(1 for frame in frames if frame["fp32_top_prob"] >= value)
+        int8_count = sum(1 for frame in frames if frame["int8_top_prob"] >= value)
+        rows.append({
+            "threshold": value,
+            "fp32_false_positive_frames": fp_count,
+            "int8_false_positive_frames": int8_count,
+            "fp32_false_positive_percent": 100.0 * fp_count / len(frames),
+            "int8_false_positive_percent": 100.0 * int8_count / len(frames),
+        })
+    selected = next(row for row in rows if row["threshold"] == float(threshold))
+    return {
+        "status": "EVALUATED",
+        "frame_count": len(frames),
+        "threshold": float(threshold),
+        "fp32_false_positive_frames": selected["fp32_false_positive_frames"],
+        "int8_false_positive_frames": selected["int8_false_positive_frames"],
+        "int8_only_false_positive_frames": sum(1 for frame in frames if frame["int8_only_false_positive"]),
+        "fp32_false_positive_percent": selected["fp32_false_positive_percent"],
+        "int8_false_positive_percent": selected["int8_false_positive_percent"],
+        "threshold_sweep": rows,
+        "gate_policy": "reported_only_no_acceptance_threshold_configured",
+        "note": (
+            "Image-level verified absence is used; results do not replace a labelled detector benchmark. "
+            "No negative-FPR acceptance threshold has been configured."
+        ),
+    }
+
+
 def ensure_serving_signature(source: Path, destination: Path) -> dict:
     """Make sure the model has a ``serving_default`` SignatureDef.
 
@@ -593,6 +683,11 @@ def main() -> int:
     parser.add_argument("--validation-dir", type=Path, required=True)
     parser.add_argument("--calibration-limit", type=int, default=256)
     parser.add_argument("--validation-limit", type=int, default=128)
+    parser.add_argument("--negative-dir", type=Path, default=None,
+                        help="Optional directory of explicitly human-verified no-hand validation frames.")
+    parser.add_argument("--negative-limit", type=int, default=128)
+    parser.add_argument("--negative-threshold", type=float, default=0.95,
+                        help="Decision threshold used only for the negative-frame false-positive report.")
     parser.add_argument("--seed", type=int, default=20261205)
     parser.add_argument("--num-threads", type=int, default=4)
     parser.add_argument("--top-k", type=int, default=8, help="FP32 anchors compared per frame.")
@@ -609,6 +704,10 @@ def main() -> int:
     args = parser.parse_args()
     if not math.isfinite(args.score_logit_clip) or args.score_logit_clip < 0.0:
         parser.error("--score-logit-clip must be finite and non-negative.")
+    if args.negative_limit < 1:
+        parser.error("--negative-limit must be positive.")
+    if not math.isfinite(args.negative_threshold) or not 0.0 <= args.negative_threshold <= 1.0:
+        parser.error("--negative-threshold must be finite and in [0,1].")
     thresholds = {key: getattr(args, key) for key in DEFAULT_THRESHOLDS}
 
     report: dict = {
@@ -617,6 +716,11 @@ def main() -> int:
         "recipe": "static_wi8_ai8",
         "runtime_eligible": False,
         "detect_threshold": args.detect_threshold,
+        "negative_detect_threshold": args.negative_threshold,
+        "negative_validation": {
+            "status": "NOT_RUN",
+            "reason": "No --negative-dir supplied; positive-only validation cannot measure false positives.",
+        },
         "score_logit_clip": args.score_logit_clip,
         "score_logit_range_policy": (
             "force_symmetric_minus_plus_clip_on_every_score_head_branch"
@@ -627,7 +731,7 @@ def main() -> int:
         "thresholds_note": "Provisional defaults chosen by the tool author; adjust with the project owner.",
         "limitations": [
             "Parity versus the FP32 model only; not hand-detection accuracy against ground truth.",
-            "Held-out frames all contain hands, so false positives are not measured.",
+            "False-positive rate is not measured unless an explicit human-verified negative frame directory is supplied.",
             "Raw box units are approximate model-input pixels; exact decoding needs Qualcomm's anchors.",
             "No QNN DSP delegation or on-device run is claimed.",
         ],
@@ -663,8 +767,22 @@ def main() -> int:
             raise RuntimeError(f"Calibration and validation share source images: {sorted(overlap)[:5]}")
         calibration_paths = sample_frames(args.calibration_dir, args.calibration_limit, args.seed)
         validation_paths = sample_frames(args.validation_dir, args.validation_limit, args.seed)
+        negative_paths = []
+        if args.negative_dir is not None:
+            excluded_ids = set(cal_manifest["source_image_ids"]) | set(val_manifest["source_image_ids"])
+            negative_manifest = read_negative_frames_manifest(args.negative_dir, "validation", excluded_ids)
+            negative_paths = sample_frames(args.negative_dir, args.negative_limit, args.seed + 1)
+            if len(negative_paths) < min(args.negative_limit, len(negative_manifest["source_image_ids"])):
+                raise RuntimeError("Negative-frame sample is smaller than the available manifest subset.")
+            report["negative_validation_manifest"] = {
+                "frame_count": negative_manifest["frame_count"],
+                "source_image_count": len(negative_manifest["source_image_ids"]),
+                "negative_evidence": negative_manifest["negative_evidence"],
+                "limitations": negative_manifest.get("limitations", []),
+            }
         report["calibration_frames"] = len(calibration_paths)
         report["validation_frames"] = len(validation_paths)
+        report["negative_validation_frames"] = len(negative_paths)
 
         fp32 = interpreter_class()(model_path=str(model_path), num_threads=args.num_threads)
         fp32.allocate_tensors()
@@ -757,6 +875,19 @@ def main() -> int:
         aggregate = aggregate_detector_parity(frames, args.detect_threshold)
         report["parity_vs_fp32"] = aggregate
         report["fp32_score_logit_stats"] = score_logit_stats(np.concatenate(fp32_logits))
+
+        if negative_paths:
+            negative_frames = []
+            for path in negative_paths:
+                frame = load_frame(path)
+                fp32.set_tensor(fp32_inputs[0]["index"], frame)
+                fp32.invoke()
+                fp_scores = fp32.get_tensor(fp32_scores_d["index"])[0]
+                int8.set_tensor(int8_inputs[0]["index"], quantize_input(frame, int8_inputs[0]))
+                int8.invoke()
+                int8_scores = dequantize_output(int8.get_tensor(int8_scores_d["index"]), int8_scores_d)[0]
+                negative_frames.append(negative_frame_metrics(fp_scores, int8_scores, args.negative_threshold))
+            report["negative_validation"] = aggregate_negative_metrics(negative_frames, args.negative_threshold)
         parity_errors = detector_gate_errors(aggregate, thresholds)
         report["parity_gate_passed"] = not parity_errors
         errors.extend(parity_errors)

@@ -166,6 +166,26 @@ runs static `static_wi8_ai8` PTQ on whole letterboxed 256x256 frames (RGB, bilin
 centred black padding), because that is the detector's input. Calibration uses Open Images
 `train`; held-out parity uses source-disjoint `validation` frames.
 
+### Verified-negative false-positive evaluation
+
+The positive-only held-out frames are now accompanied by a separate optional
+no-hand set from the Open Images validation image-level labels. Only explicit
+`Confidence=0` rows from the human verification sources
+`verification` / `crowdsource-verification` are considered negatives. The
+tool does **not** treat a missing label or a machine-generated label as evidence
+of absence. Candidates are excluded if they have a confidence=1 hand label,
+conflicting zero/one evidence, any Human hand bounding box, overlap with the
+positive hand-ROI manifest, an unsupported licence, non-validation metadata,
+non-zero rotation, or missing attribution.
+
+The negative images use the same whole-frame 256x256 RGB letterbox transform as
+the positive Palm validation frames. Their source IDs and per-image provenance
+are kept in a dedicated negative manifest. The INT8 evaluator reports FP32 and
+INT8 false-positive frame rates at 0.95, plus a threshold sweep, separately from
+the positive parity metrics. This is diagnostic reporting only until the project
+sets and validates a negative-FPR acceptance threshold. Image-level class
+absence is not pixel-level annotation of every possible hand-like object.
+
 ### Score-logit calibration invariant
 
 The final detector score is a logit consumed by sigmoid. The output is intentionally
