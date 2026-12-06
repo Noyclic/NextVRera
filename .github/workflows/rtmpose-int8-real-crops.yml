@@ -31,6 +31,9 @@ on:
       palm_detect_threshold:
         description: "Palm parity detection probability threshold (the app's decision threshold is 0.95)"
         default: "0.5"
+      palm_score_clip:
+        description: "Narrow the palm score-logit output range to +-N before quantizing (0 = off; 16 is decision-preserving)"
+        default: "0"
       run_palm:
         description: "Run the Qualcomm palm-detector INT8 PTQ job (full letterboxed frames)"
         type: boolean
@@ -462,6 +465,7 @@ jobs:
     timeout-minutes: 60
     env:
       PALM_THRESHOLD: ${{ inputs.palm_detect_threshold }}
+      PALM_SCORE_CLIP: ${{ inputs.palm_score_clip }}
       CAL_MAX: ${{ inputs.calibration_max }}
       HELD_MAX: ${{ inputs.heldout_max }}
       SEED: ${{ inputs.seed }}
@@ -515,6 +519,10 @@ jobs:
             echo "::error::palm_detect_threshold must be a number in [0, 1], got '$PALM_THRESHOLD'"
             exit 1
           fi
+          if ! [[ "$PALM_SCORE_CLIP" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::palm_score_clip must be a non-negative number, got '$PALM_SCORE_CLIP'"
+            exit 1
+          fi
           .venv-litert-quantizer/bin/python tools/rtmpose-int8/quantize_palm_detector_litert_ptq.py \
             --fp32-model build/HandDetector-fp32.tflite \
             --expected-sha256 "$PALM_DETECTOR_SHA256" \
@@ -522,6 +530,7 @@ jobs:
             --validation-dir build/frames-heldout \
             --calibration-limit "$CAL_MAX" --validation-limit "$HELD_MAX" \
             --seed "$SEED" --num-threads 4 --detect-threshold "$PALM_THRESHOLD" \
+            --score-logit-clip "$PALM_SCORE_CLIP" \
             --output build/HandDetector-int8-litert-ptq.tflite \
             --report build/HandDetector-int8-litert-ptq.report.json
 
@@ -544,7 +553,7 @@ jobs:
               graph = report.get("operator_graph_audit") or {}
               print(
                   "::notice title=Palm detector INT8::"
-                  f"status={report.get('status')} thr={report.get('detect_threshold')} "
+                  f"status={report.get('status')} thr={report.get('detect_threshold')} clip={report.get('score_logit_clip')} "
                   f"cal_frames={report.get('calibration_frames')} frames={parity.get('frame_count')} "
                   f"with_fp32_detection={parity.get('frames_with_fp32_detection')} "
                   f"frame_recall_pct={parity.get('frame_recall_percent')} "

@@ -299,6 +299,70 @@ def ensure_serving_signature(source: Path, destination: Path) -> dict:
     return {"added": True, "path": destination, "keys": ["serving_default"]}
 
 
+# Ops that only rearrange values, so their output shares the producer's quantization scale.
+SHAPE_ONLY_OPS = frozenset({
+    "CONCATENATION", "RESHAPE", "TRANSPOSE", "SQUEEZE", "EXPAND_DIMS",
+    "STRIDED_SLICE", "SLICE", "IDENTITY",
+})
+
+
+def score_chain_tensor_indices(ops: list[dict], output_index: int) -> list[int]:
+    """Tensors from the score output back to (and including) the first compute op's output.
+
+    Walks through shape-only ops, so every tensor that must share one scale with
+    the output is returned. Constant inputs (shape arguments) have no producer and
+    are skipped.
+    """
+    # After allocate_tensors() the default XNNPACK delegate appears as an extra DELEGATE node that
+    # claims the tensors of the real ops; it must not hide the real producers.
+    real_ops = [op for op in ops if op["op_name"] != "DELEGATE"]
+    producer = {int(out): op for op in real_ops for out in op["outputs"]}
+    chain: list[int] = []
+    seen: set[int] = set()
+    stack = [int(output_index)]
+    while stack:
+        tensor = stack.pop()
+        if tensor in seen:
+            continue
+        seen.add(tensor)
+        chain.append(tensor)
+        op = producer.get(tensor)
+        if op is not None and op["op_name"] in SHAPE_ONLY_OPS:
+            stack.extend(int(i) for i in op["inputs"] if int(i) in producer)
+    return sorted(chain)
+
+
+def clip_calibrated_ranges(calibration_result: dict, names_by_index: dict, chain: list[int], clip: float) -> list[dict]:
+    """Narrow the calibrated range of the chain tensors to [-clip, clip]; never widen it.
+
+    This is a PTQ range setting: values beyond the clip saturate in INT8. For palm
+    scores the clip is applied to logits, where a sigmoid is already saturated.
+    """
+    import numpy as np
+
+    if not clip > 0.0:
+        raise ValueError("clip must be positive.")
+    changes = []
+    for index in chain:
+        name = names_by_index.get(index)
+        entry = calibration_result.get(name) if name is not None else None
+        if entry is None:
+            changes.append({"tensor_index": index, "name": name, "status": "no calibration entry"})
+            continue
+        low = np.asarray(entry["min"], dtype=np.float64)
+        high = np.asarray(entry["max"], dtype=np.float64)
+        new_low = np.maximum(low, -clip)
+        new_high = np.minimum(high, clip)
+        entry["min"] = new_low.astype(np.asarray(entry["min"]).dtype)
+        entry["max"] = new_high.astype(np.asarray(entry["max"]).dtype)
+        changes.append({
+            "tensor_index": index, "name": name, "status": "clipped",
+            "before": [float(low.min()), float(high.max())],
+            "after": [float(new_low.min()), float(new_high.max())],
+        })
+    return changes
+
+
 def build_calibration_payload(signature_list: dict, input_details: list[dict], frames: list) -> tuple[dict, dict]:
     import numpy as np
 
@@ -380,6 +444,11 @@ def main() -> int:
     parser.add_argument("--num-threads", type=int, default=4)
     parser.add_argument("--top-k", type=int, default=8, help="FP32 anchors compared per frame.")
     parser.add_argument("--detect-threshold", type=float, default=0.5)
+    parser.add_argument(
+        "--score-logit-clip", type=float, default=0.0,
+        help="If > 0, narrow the calibrated range of the score-logit output chain to "
+             "[-clip, clip] so the 8-bit step is fine near the decision threshold (0 = off).",
+    )
     for key, default in DEFAULT_THRESHOLDS.items():
         parser.add_argument(f"--{key.replace('_', '-')}", type=type(default), default=default)
     parser.add_argument("--output", type=Path, required=True)
@@ -393,6 +462,7 @@ def main() -> int:
         "recipe": "static_wi8_ai8",
         "runtime_eligible": False,
         "detect_threshold": args.detect_threshold,
+        "score_logit_clip": args.score_logit_clip,
         "top_k": args.top_k,
         "thresholds": thresholds,
         "thresholds_note": "Provisional defaults chosen by the tool author; adjust with the project owner.",
@@ -467,6 +537,12 @@ def main() -> int:
         if not calibration_result:
             raise RuntimeError("LiteRT Quantizer returned an empty calibration result.")
         report["calibration_tensor_count"] = len(calibration_result)
+        if args.score_logit_clip > 0.0:
+            names_by_index = {int(d["index"]): d["name"] for d in fp32.get_tensor_details()}
+            chain = score_chain_tensor_indices(fp32._get_ops_details(), int(fp32_scores_d["index"]))
+            report["score_logit_clip_changes"] = clip_calibrated_ranges(
+                calibration_result, names_by_index, chain, args.score_logit_clip
+            )
         quantized = quantizer_instance.quantize(calibration_result=calibration_result)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         quantized.export_model(str(args.output))

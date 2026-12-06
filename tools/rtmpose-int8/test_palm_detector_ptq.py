@@ -241,6 +241,41 @@ class CalibrationAndSamplingTests(unittest.TestCase):
             self.assertEqual(palm.read_frames_manifest(root, "validation")["split"], "validation")
 
 
+class ScoreClipTests(unittest.TestCase):
+    OPS = [
+        {"op_name": "CONV_2D", "inputs": [0, 1, 2], "outputs": [10]},
+        {"op_name": "RESHAPE", "inputs": [10, 3], "outputs": [11]},
+        {"op_name": "CONV_2D", "inputs": [0, 4, 5], "outputs": [12]},
+        {"op_name": "RESHAPE", "inputs": [12, 6], "outputs": [13]},
+        {"op_name": "CONCATENATION", "inputs": [11, 13], "outputs": [14]},
+        {"op_name": "CONV_2D", "inputs": [0, 7, 8], "outputs": [20]},
+    ]
+
+    def test_chain_walks_through_shape_ops_to_the_compute_outputs(self):
+        self.assertEqual(palm.score_chain_tensor_indices(self.OPS, 14), [10, 11, 12, 13, 14])
+        # Constant shape inputs (3, 6) and weights are never included; unrelated chains are excluded.
+        self.assertEqual(palm.score_chain_tensor_indices(self.OPS, 20), [20])
+
+    def test_delegate_node_does_not_hide_the_real_producers(self):
+        ops = self.OPS + [{"op_name": "DELEGATE", "inputs": [0], "outputs": [10, 11, 12, 13, 14, 20]}]
+        self.assertEqual(palm.score_chain_tensor_indices(ops, 14), [10, 11, 12, 13, 14])
+
+    def test_clip_only_narrows_and_reports_changes(self):
+        cal = {
+            "a": {"min": np.array([-645.0]), "max": np.array([110.0])},
+            "b": {"min": np.array([-3.0]), "max": np.array([5.0])},
+        }
+        changes = palm.clip_calibrated_ranges(cal, {1: "a", 2: "b", 3: "missing"}, [1, 2, 3], 16.0)
+        self.assertEqual((float(cal["a"]["min"][0]), float(cal["a"]["max"][0])), (-16.0, 16.0))
+        self.assertEqual((float(cal["b"]["min"][0]), float(cal["b"]["max"][0])), (-3.0, 5.0))  # not widened
+        self.assertEqual([c["status"] for c in changes], ["clipped", "clipped", "no calibration entry"])
+        self.assertEqual(changes[0]["before"], [-645.0, 110.0])
+
+    def test_non_positive_clip_is_rejected(self):
+        with self.assertRaises(ValueError):
+            palm.clip_calibrated_ranges({}, {}, [], 0.0)
+
+
 @unittest.skipUnless(HAVE_LITERT_SCHEMA, "ai_edge_litert flatbuffers schema is not installed")
 class SignatureInjectionTests(unittest.TestCase):
     @staticmethod
