@@ -568,6 +568,25 @@ jobs:
               )
               for error in (report.get("errors") or [])[:8]:
                   print(f"::error title=Palm detector INT8 gate::{esc(error)}")
+              err = parity.get("logit_error") or {}
+              if err:
+                  print(
+                      "::notice title=Palm detector logit error::"
+                      f"anchors={err.get('anchor_count')} mean={err.get('error_mean')} std={err.get('error_std')} "
+                      f"p5={err.get('error_p5')} p50={err.get('error_p50')} p95={err.get('error_p95')} "
+                      f"below_m1={err.get('fraction_below_minus_1')} below_m2={err.get('fraction_below_minus_2')} "
+                      f"slope={err.get('fit_slope')} intercept={err.get('fit_intercept')} corr={err.get('correlation')} "
+                      f"fp32_logit_mean={err.get('fp32_logit_mean')} worst={[(round(w['fp32_logit'], 1), round(w['int8_logit'], 1)) for w in err.get('worst', [])]}"
+                  )
+              sweep = parity.get("int8_threshold_sweep") or []
+              if sweep:
+                  print(
+                      "::notice title=Palm detector INT8 threshold sweep::"
+                      + " | ".join(
+                          f"tau={row['int8_threshold']}: recall={row['frame_recall_percent']:.1f}% extra={row['int8_only_frames']}"
+                          for row in sweep if row.get("frame_recall_percent") is not None
+                      )
+                  )
               quant = (report.get("int8_output_quantization") or {}).get("box_scores") or {}
               logits = report.get("fp32_score_logit_stats") or {}
               print(

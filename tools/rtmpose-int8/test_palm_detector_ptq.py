@@ -202,6 +202,36 @@ class ParityMetricTests(unittest.TestCase):
         )
         self.assertEqual((info["representable_min"], info["representable_max"]), (-64.0, 63.5))
 
+    def test_logit_error_stats_measure_bias_and_slope(self):
+        anchors = [
+            {"anchor": i, "fp32_logit": float(f), "int8_logit": 0.5 * float(f) - 1.0}
+            for i, f in enumerate([4.0, 6.0, 8.0, 10.0])
+        ]
+        stats = palm.logit_error_stats(anchors)
+        self.assertAlmostEqual(stats["fit_slope"], 0.5)
+        self.assertAlmostEqual(stats["fit_intercept"], -1.0)
+        self.assertAlmostEqual(stats["correlation"], 1.0)
+        self.assertLess(stats["error_mean"], 0.0)
+        self.assertEqual(stats["fraction_below_minus_2"], 1.0)
+        self.assertEqual(stats["worst"][0]["anchor"], 3)
+        self.assertIsNone(palm.logit_error_stats([]))
+
+    def test_anchor_metrics_carry_both_logits(self):
+        f = self.frame(int8_logit=1.5)
+        self.assertEqual((f["anchors"][0]["fp32_logit"], f["anchors"][0]["int8_logit"]), (5.0, 1.5))
+
+    def test_threshold_sweep_uses_fp32_decisions_as_truth(self):
+        kept, lost = self.frame(), self.frame(int8_logit=1.0)   # INT8 prob about 0.73
+        fp_boxes, fp_scores = boxes_scores()
+        q_scores = fp_scores.copy()
+        q_scores[3] = 4.0                                        # INT8-only detection, prob about 0.98
+        extra = palm.frame_metrics(fp_boxes, fp_scores, fp_boxes, q_scores, 8, 0.95)
+        rows = {r["int8_threshold"]: r for r in palm.int8_threshold_sweep([kept, lost, extra], 0.95)}
+        self.assertEqual(rows[0.95]["frame_recall_percent"], 50.0)      # only `kept` stays above 0.95
+        self.assertEqual(rows[0.5]["frame_recall_percent"], 100.0)      # a lower INT8 threshold recovers `lost`
+        self.assertEqual(rows[0.95]["int8_only_frames"], 1)
+        self.assertEqual(rows[0.99]["int8_only_frames"], 0)
+
     def test_too_few_detection_frames_cannot_pass(self):
         agg = palm.aggregate_detector_parity([self.frame() for _ in range(3)])
         errors = palm.detector_gate_errors(agg, palm.DEFAULT_THRESHOLDS)

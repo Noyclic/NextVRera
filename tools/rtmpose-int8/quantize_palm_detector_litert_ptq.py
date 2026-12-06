@@ -126,6 +126,8 @@ def frame_metrics(fp32_boxes, fp32_scores, int8_boxes, int8_scores, top_k: int, 
         keypoints = delta[4:BOX_VALUES].reshape(7, 2)
         anchors.append({
             "anchor": index,
+            "fp32_logit": float(np.clip(np.asarray(fp32_scores).reshape(-1)[index], -SCORE_CLIP_LIMIT, SCORE_CLIP_LIMIT)),
+            "int8_logit": float(np.clip(np.asarray(int8_scores).reshape(-1)[index], -SCORE_CLIP_LIMIT, SCORE_CLIP_LIMIT)),
             "fp32_prob": float(fp_prob[index]),
             "int8_prob": float(q_prob[index]),
             "score_drift": float(abs(q_prob[index] - fp_prob[index])),
@@ -179,6 +181,61 @@ def score_logit_stats(logits) -> dict:
     }
 
 
+INT8_THRESHOLD_GRID = (0.5, 0.7, 0.8, 0.9, 0.95, 0.97, 0.99)
+
+
+def logit_error_stats(anchors: list[dict]) -> dict | None:
+    """INT8 minus FP32 logit on the anchors FP32 fires on: bias, spread and slope."""
+    import numpy as np
+
+    if not anchors:
+        return None
+    fp = np.array([a["fp32_logit"] for a in anchors], dtype=np.float64)
+    q = np.array([a["int8_logit"] for a in anchors], dtype=np.float64)
+    error = q - fp
+    quantiles = np.percentile(error, [5, 50, 95])
+    slope = intercept = correlation = None
+    if len(fp) >= 3 and float(np.std(fp)) > 1e-9:
+        slope, intercept = (float(v) for v in np.polyfit(fp, q, 1))
+        if float(np.std(q)) > 1e-9:
+            correlation = float(np.corrcoef(fp, q)[0, 1])
+    worst = sorted(anchors, key=lambda a: abs(a["int8_logit"] - a["fp32_logit"]), reverse=True)[:5]
+    return {
+        "anchor_count": len(anchors),
+        "error_mean": float(error.mean()), "error_std": float(error.std()),
+        "error_p5": float(quantiles[0]), "error_p50": float(quantiles[1]), "error_p95": float(quantiles[2]),
+        "error_min": float(error.min()), "error_max": float(error.max()),
+        "fraction_below_minus_1": float(np.mean(error < -1.0)),
+        "fraction_below_minus_2": float(np.mean(error < -2.0)),
+        "fit_slope": slope, "fit_intercept": intercept, "correlation": correlation,
+        "fp32_logit_mean": float(fp.mean()),
+        "worst": [
+            {"anchor": a["anchor"], "fp32_logit": a["fp32_logit"], "int8_logit": a["int8_logit"]} for a in worst
+        ],
+    }
+
+
+def int8_threshold_sweep(frames: list[dict], reference_threshold: float, grid=INT8_THRESHOLD_GRID) -> list[dict]:
+    """Treat FP32 at the reference threshold as the truth; vary the threshold applied to INT8.
+
+    ``int8_only_frames`` are not false positives here: every held-out frame contains a hand.
+    """
+    positives = [f for f in frames if f["fp32_top_prob"] >= reference_threshold]
+    rows = []
+    for tau in grid:
+        rows.append({
+            "int8_threshold": tau,
+            "frame_recall_percent": (
+                100.0 * sum(1 for f in positives if f["int8_top_prob"] >= tau) / len(positives)
+                if positives else None
+            ),
+            "int8_only_frames": sum(
+                1 for f in frames if f["int8_top_prob"] >= tau and f["fp32_top_prob"] < reference_threshold
+            ),
+        })
+    return rows
+
+
 def aggregate_detector_parity(frames: list[dict], threshold: float | None = None) -> dict:
     import numpy as np
 
@@ -192,6 +249,7 @@ def aggregate_detector_parity(frames: list[dict], threshold: float | None = None
     if threshold is not None:
         positives = [f for f in frames if f["fp32_top_prob"] >= threshold]
         frame_level = {
+            "int8_threshold_sweep": int8_threshold_sweep(frames, threshold),
             "frames_fp32_at_or_above_threshold": len(positives),
             # What the app actually needs: is a hand still found in the frame at its threshold?
             "frame_recall_percent": (
@@ -219,6 +277,7 @@ def aggregate_detector_parity(frames: list[dict], threshold: float | None = None
         "keypoint_drift_mean": stat("keypoint_drift", np.mean),
         "keypoint_drift_p95": stat("keypoint_drift", lambda v: np.percentile(v, 95)),
         "int8_false_alarm_frames": sum(1 for f in frames if f["int8_false_alarm"]),
+        "logit_error": logit_error_stats(anchors),
     }
 
 
