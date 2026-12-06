@@ -1,4 +1,4 @@
-name: RTMPose-M Hand INT8 real-crop candidate (manual)
+name: RTMPose-M Hand INT8 real-crop candidate (manual)  # also builds the palm-detector INT8 candidate
 
 # Manual only. Prepares licensed Open Images "Human hand" ROI crops
 # (calibration = train split, held-out = validation split, as required by the
@@ -24,6 +24,14 @@ on:
       seed:
         description: "Deterministic sampling seed"
         default: "20261205"
+      run_rtmpose:
+        description: "Run the RTMPose-M Hand export and PTQ job"
+        type: boolean
+        default: true
+      run_palm:
+        description: "Run the Qualcomm palm-detector INT8 PTQ job (full letterboxed frames)"
+        type: boolean
+        default: true
       sweep:
         description: "Also run the diagnostic sensitivity sweep (op types left in float; never runtime-eligible)"
         type: boolean
@@ -44,6 +52,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # Qualcomm MediaPipe-Hand-Detection float model, pinned like litert-dsp-probe's ModelStore.
+  PALM_DETECTOR_REVISION: 5699e8b7740034d58235fe95ae61a1606ea448e2
+  PALM_DETECTOR_SHA256: 7fed965f73757224de6c7f9251781b924f242e753b1246c708525b015c6dc371
   # Official Open Images downloader, pinned to an immutable commit and file hash.
   OPENIMAGES_DOWNLOADER_COMMIT: 077282972acd0ad8628f1526760ad239a38a8a97
   OPENIMAGES_DOWNLOADER_SHA256: 614947a4f8d8063292a5e5583c30b29e8b636de283949014b7a13ea5535cdb0b
@@ -145,6 +156,15 @@ jobs:
           python "$T" "${COMMON[@]}" --images-dir data/openimages/images-validation \
             --output-dir build/crops-heldout
 
+      - name: Prepare letterboxed palm-detector frames from the same source photos
+        run: |
+          set -euo pipefail
+          T=tools/rtmpose-int8/prepare_openimages_palm_frames.py
+          python "$T" --manifest build/crops-calibration/openimages_hand_rois_manifest.json \
+            --images-dir data/openimages/images-train --output-dir build/frames-calibration
+          python "$T" --manifest build/crops-heldout/openimages_hand_rois_manifest.json \
+            --images-dir data/openimages/images-validation --output-dir build/frames-heldout
+
       - name: Verify disjoint splits and summarize
         run: |
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
@@ -176,11 +196,14 @@ jobs:
           path: |
             build/crops-calibration
             build/crops-heldout
+            build/frames-calibration
+            build/frames-heldout
           if-no-files-found: error
           retention-days: 3
 
   export-and-quantize:
     needs: prepare-data
+    if: ${{ inputs.run_rtmpose }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -426,5 +449,117 @@ jobs:
             build/sweep/*.report.json
             build/sweep/*.log
             build-checkpoint.sha256
+          if-no-files-found: warn
+          retention-days: 14
+
+  palm-detector-int8:
+    needs: prepare-data
+    if: ${{ inputs.run_palm }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CAL_MAX: ${{ inputs.calibration_max }}
+      HELD_MAX: ${{ inputs.heldout_max }}
+      SEED: ${{ inputs.seed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run palm-detector tooling tests
+        run: |
+          python -m pip install "numpy==1.26.4" "Pillow>=10,<13"
+          python -m unittest discover -s tools/rtmpose-int8 -p 'test_palm_detector_ptq.py' -v
+
+      - name: Download the pinned Qualcomm palm-detector model
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          curl --fail --location --retry 4 --retry-all-errors --silent --show-error \
+            "https://huggingface.co/qualcomm/MediaPipe-Hand-Detection/resolve/${PALM_DETECTOR_REVISION}/HandDetector.tflite" \
+            --output build/HandDetector-fp32.tflite
+          echo "${PALM_DETECTOR_SHA256}  build/HandDetector-fp32.tflite" | sha256sum --check -
+          echo "model bytes: $(stat -c%s build/HandDetector-fp32.tflite)"
+
+      - name: Download prepared Open Images frames
+        uses: actions/download-artifact@v4
+        with:
+          name: rtmpose-openimages-crops
+          path: build
+
+      - name: Install isolated LiteRT Quantizer environment
+        timeout-minutes: 25
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+          PIP_DEFAULT_TIMEOUT: "45"
+        run: |
+          set -euo pipefail
+          python -m venv .venv-litert-quantizer
+          {
+            .venv-litert-quantizer/bin/python -m pip install --upgrade pip --retries 4 --timeout 45
+            .venv-litert-quantizer/bin/python -m pip install --prefer-binary --retries 4 --timeout 45 \
+              -r tools/rtmpose-int8/requirements-quantizer.txt
+            .venv-litert-quantizer/bin/python -m pip check
+          } 2>&1 | tee build/palm-quantizer-install.log
+
+      - name: Run static INT8 PTQ and the FP32 parity gate on the palm detector
+        run: |
+          .venv-litert-quantizer/bin/python tools/rtmpose-int8/quantize_palm_detector_litert_ptq.py \
+            --fp32-model build/HandDetector-fp32.tflite \
+            --expected-sha256 "$PALM_DETECTOR_SHA256" \
+            --calibration-dir build/frames-calibration \
+            --validation-dir build/frames-heldout \
+            --calibration-limit "$CAL_MAX" --validation-limit "$HELD_MAX" \
+            --seed "$SEED" --num-threads 4 \
+            --output build/HandDetector-int8-litert-ptq.tflite \
+            --report build/HandDetector-int8-litert-ptq.report.json
+
+      - name: Expose palm-detector metrics as annotations
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          def esc(text):
+              return str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")[:600]
+
+          path = Path("build/HandDetector-int8-litert-ptq.report.json")
+          if not path.is_file():
+              print("::warning title=Palm detector INT8::report missing")
+          else:
+              report = json.loads(path.read_text(encoding="utf-8"))
+              parity = report.get("parity_vs_fp32") or {}
+              graph = report.get("operator_graph_audit") or {}
+              print(
+                  "::notice title=Palm detector INT8::"
+                  f"status={report.get('status')} frames={parity.get('frame_count')} "
+                  f"with_fp32_detection={parity.get('frames_with_fp32_detection')} "
+                  f"retention_pct={parity.get('same_anchor_retention_percent')} "
+                  f"score_drift_mean={parity.get('score_drift_mean')} p95={parity.get('score_drift_p95')} "
+                  f"center_drift_mean={parity.get('center_drift_mean')} p95={parity.get('center_drift_p95')} "
+                  f"false_alarm_frames={parity.get('int8_false_alarm_frames')} "
+                  f"graph={graph.get('status')} float_ops={graph.get('float_compute_operator_count')} "
+                  f"size_bytes={report.get('model_size_bytes')}"
+              )
+              for error in (report.get("errors") or [])[:8]:
+                  print(f"::error title=Palm detector INT8 gate::{esc(error)}")
+          PY
+
+      - name: Upload palm-detector candidate and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: palm-detector-int8-real-frames-${{ github.sha }}
+          path: |
+            build/HandDetector-int8-litert-ptq.tflite
+            build/HandDetector-int8-litert-ptq.report.json
+            build/frames-calibration/openimages_palm_frames_manifest.json
+            build/frames-heldout/openimages_palm_frames_manifest.json
+            build/palm-quantizer-install.log
           if-no-files-found: warn
           retention-days: 14

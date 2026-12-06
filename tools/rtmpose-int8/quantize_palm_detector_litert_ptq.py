@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Static INT8 PTQ and an FP32-parity gate for the pinned Qualcomm MediaPipe palm detector.
+
+Post-training quantization only: the source model is never trained or modified.
+The detector takes whole letterboxed frames, so calibration and held-out data are
+256x256 frames from prepare_openimages_palm_frames.py (calibration = Open Images
+``train``, held-out = ``validation``; source images are disjoint).
+
+Parity is anchor-free. For the anchors the FP32 model fires on (probability at or
+above a threshold, best few per frame), the INT8 model must keep firing on the
+same anchors and its raw box/keypoint regression and score must stay close to
+FP32. The same anchor in both models decodes against the same anchor geometry, so
+raw regression drift equals decoded drift up to the decode scale. Raw box units
+are model-input-pixel-like, but the exact scale needs Qualcomm's anchors, so
+treat the unit as approximate.
+
+Thresholds below are provisional defaults chosen by the tool author. The result
+is never runtime eligible: it still needs the QNN DSP delegate and an on-device
+run, and positive-only held-out frames cannot measure false positives well.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.metadata
+import json
+import random
+import sys
+from pathlib import Path
+
+from export_rtmpose_hand_int8 import interpreter_class, sha256_file
+from validate_model import audit_operator_graph
+
+INPUT_SIZE = 256
+EXPECTED_INPUT = [1, INPUT_SIZE, INPUT_SIZE, 3]
+EXPECTED_ANCHORS = 2944
+BOX_VALUES = 18
+FRAMES_MANIFEST_NAME = "openimages_palm_frames_manifest.json"
+SCORE_CLIP_LIMIT = 100.0
+DEFAULT_THRESHOLDS = {
+    "min_detection_frames": 20,
+    "min_retention_percent": 95.0,
+    "max_score_drift_mean": 0.05,
+    "max_score_drift_p95": 0.20,
+    "max_center_drift_mean": 2.0,
+    "max_center_drift_p95": 6.0,
+}
+
+
+# ---------------------------------------------------------------- pure helpers
+def sigmoid_clipped(values):
+    """Confidence is clipped to [-100, 100] and passed through a sigmoid (as the app does)."""
+    import numpy as np
+
+    clipped = np.clip(np.asarray(values, dtype=np.float64), -SCORE_CLIP_LIMIT, SCORE_CLIP_LIMIT)
+    return 1.0 / (1.0 + np.exp(-clipped))
+
+
+def affine_params(detail: dict) -> tuple[float, int]:
+    params = detail.get("quantization_parameters") or {}
+    scales = list(params.get("scales", []))
+    zero_points = list(params.get("zero_points", []))
+    if len(scales) != 1 or len(zero_points) != 1 or not float(scales[0]) > 0.0:
+        raise RuntimeError(
+            f"Tensor {detail.get('name')!r} needs one positive per-tensor scale and zero point."
+        )
+    return float(scales[0]), int(zero_points[0])
+
+
+def quantize_input(value, detail: dict):
+    import numpy as np
+
+    dtype = np.dtype(detail["dtype"])
+    if dtype.kind == "f":
+        return value.astype(dtype)
+    if dtype not in (np.dtype("int8"), np.dtype("uint8")):
+        raise RuntimeError(f"Palm detector input dtype {dtype.name} is not INT8/UINT8.")
+    scale, zero_point = affine_params(detail)
+    info = np.iinfo(dtype)
+    return np.clip(np.rint(value / scale) + zero_point, info.min, info.max).astype(dtype)
+
+
+def dequantize_output(value, detail: dict):
+    import numpy as np
+
+    dtype = np.dtype(detail["dtype"])
+    if dtype.kind == "f":
+        return np.asarray(value, dtype=np.float32)
+    if dtype not in (np.dtype("int8"), np.dtype("uint8")):
+        raise RuntimeError(f"Palm detector output dtype {dtype.name} is not float or INT8/UINT8.")
+    scale, zero_point = affine_params(detail)
+    return (np.asarray(value, dtype=np.float32) - zero_point) * scale
+
+
+def classify_outputs(details: list[dict]) -> tuple[dict, dict]:
+    """Return (box_coords_detail, box_scores_detail) by last dimension (18 and 1)."""
+    boxes = [d for d in details if list(d["shape"])[-1:] == [BOX_VALUES]]
+    scores = [d for d in details if list(d["shape"])[-1:] == [1]]
+    if len(details) != 2 or len(boxes) != 1 or len(scores) != 1:
+        raise RuntimeError(
+            "Palm detector must expose exactly one [1,N,18] box tensor and one [1,N,1] score tensor; "
+            f"got shapes {[list(d['shape']) for d in details]}."
+        )
+    for detail in (boxes[0], scores[0]):
+        if list(detail["shape"])[:2] != [1, EXPECTED_ANCHORS]:
+            raise RuntimeError(
+                f"Palm detector anchor count must be {EXPECTED_ANCHORS}, got shape {list(detail['shape'])}."
+            )
+    return boxes[0], scores[0]
+
+
+def frame_metrics(fp32_boxes, fp32_scores, int8_boxes, int8_scores, top_k: int, threshold: float) -> dict:
+    """Per-frame comparison on the anchors FP32 fires on. Boxes are [N,18], scores [N] or [N,1]."""
+    import numpy as np
+
+    fp_prob = sigmoid_clipped(np.asarray(fp32_scores).reshape(-1))
+    q_prob = sigmoid_clipped(np.asarray(int8_scores).reshape(-1))
+    fp_boxes = np.asarray(fp32_boxes, dtype=np.float64).reshape(-1, BOX_VALUES)
+    q_boxes = np.asarray(int8_boxes, dtype=np.float64).reshape(-1, BOX_VALUES)
+    if not (fp_prob.shape == q_prob.shape and fp_boxes.shape == q_boxes.shape and len(fp_prob) == len(fp_boxes)):
+        raise ValueError("FP32 and INT8 outputs have different anchor counts.")
+    order = np.argsort(-fp_prob, kind="stable")[: max(1, top_k)]
+    selected = [int(i) for i in order if fp_prob[i] >= threshold]
+    anchors = []
+    for index in selected:
+        delta = q_boxes[index] - fp_boxes[index]
+        keypoints = delta[4:BOX_VALUES].reshape(7, 2)
+        anchors.append({
+            "anchor": index,
+            "fp32_prob": float(fp_prob[index]),
+            "int8_prob": float(q_prob[index]),
+            "score_drift": float(abs(q_prob[index] - fp_prob[index])),
+            "center_drift": float(np.hypot(delta[0], delta[1])),
+            "size_drift": float(max(abs(delta[2]), abs(delta[3]))),
+            "keypoint_drift": float(np.mean(np.hypot(keypoints[:, 0], keypoints[:, 1]))),
+            "retained": bool(q_prob[index] >= threshold),
+        })
+    fp_top, q_top = float(fp_prob.max()), float(q_prob.max())
+    return {
+        "fp32_top_prob": fp_top,
+        "int8_top_prob": q_top,
+        "fp32_detection": bool(selected),
+        "int8_false_alarm": bool(q_top >= 0.95 and fp_top < threshold),
+        "anchors": anchors,
+    }
+
+
+def aggregate_detector_parity(frames: list[dict]) -> dict:
+    import numpy as np
+
+    anchors = [item for frame in frames for item in frame["anchors"]]
+
+    def stat(key: str, fn):
+        values = [item[key] for item in anchors]
+        return float(fn(values)) if values else None
+
+    return {
+        "frame_count": len(frames),
+        "frames_with_fp32_detection": sum(1 for f in frames if f["fp32_detection"]),
+        "compared_anchor_count": len(anchors),
+        "same_anchor_retention_percent": (
+            100.0 * sum(1 for item in anchors if item["retained"]) / len(anchors) if anchors else None
+        ),
+        "score_drift_mean": stat("score_drift", np.mean),
+        "score_drift_p95": stat("score_drift", lambda v: np.percentile(v, 95)),
+        "center_drift_mean": stat("center_drift", np.mean),
+        "center_drift_p95": stat("center_drift", lambda v: np.percentile(v, 95)),
+        "size_drift_mean": stat("size_drift", np.mean),
+        "size_drift_p95": stat("size_drift", lambda v: np.percentile(v, 95)),
+        "keypoint_drift_mean": stat("keypoint_drift", np.mean),
+        "keypoint_drift_p95": stat("keypoint_drift", lambda v: np.percentile(v, 95)),
+        "int8_false_alarm_frames": sum(1 for f in frames if f["int8_false_alarm"]),
+    }
+
+
+def detector_gate_errors(aggregate: dict, thresholds: dict) -> list[str]:
+    errors: list[str] = []
+    if aggregate["frames_with_fp32_detection"] < thresholds["min_detection_frames"]:
+        return [
+            f"Only {aggregate['frames_with_fp32_detection']} held-out frame(s) have an FP32 detection; "
+            f"at least {thresholds['min_detection_frames']} are required for a meaningful gate."
+        ]
+    checks = (
+        ("same_anchor_retention_percent", ">=", thresholds["min_retention_percent"], "same-anchor retention (%)"),
+        ("score_drift_mean", "<=", thresholds["max_score_drift_mean"], "mean score drift"),
+        ("score_drift_p95", "<=", thresholds["max_score_drift_p95"], "P95 score drift"),
+        ("center_drift_mean", "<=", thresholds["max_center_drift_mean"], "mean box-center drift (raw units)"),
+        ("center_drift_p95", "<=", thresholds["max_center_drift_p95"], "P95 box-center drift (raw units)"),
+    )
+    for key, op, limit, label in checks:
+        value = aggregate.get(key)
+        if value is None:
+            errors.append(f"{label} could not be computed.")
+        elif (op == ">=" and value < limit) or (op == "<=" and value > limit):
+            errors.append(f"{label} {value:.4f} violates {op} {limit}.")
+    return errors
+
+
+def build_calibration_payload(signature_list: dict, input_details: list[dict], frames: list) -> tuple[dict, dict]:
+    import numpy as np
+
+    if len(input_details) != 1:
+        raise ValueError(f"Expected exactly one FP32 input tensor, found {len(input_details)}.")
+    signature_key = "serving_default"
+    if signature_list:
+        if signature_key not in signature_list:
+            if len(signature_list) != 1:
+                raise ValueError("FP32 model has several signatures but no 'serving_default'.")
+            signature_key = next(iter(signature_list))
+        signature_inputs = list(signature_list[signature_key].get("inputs", []))
+        if len(signature_inputs) != 1:
+            raise ValueError(f"Expected one signature input, found {signature_inputs}.")
+        input_name = str(signature_inputs[0])
+    else:
+        input_name = str(input_details[0]["name"])
+    samples = []
+    for index, frame in enumerate(frames):
+        value = np.asarray(frame, dtype=np.float32)
+        if list(value.shape) != EXPECTED_INPUT or not np.all(np.isfinite(value)):
+            raise ValueError(f"Calibration frame {index} must be finite with shape {EXPECTED_INPUT}.")
+        samples.append({input_name: value})
+    if not samples:
+        raise ValueError("Calibration dataset is empty.")
+    return {signature_key: samples}, {
+        "signature_key": signature_key, "input_name": input_name,
+        "sample_count": len(samples), "input_shape": EXPECTED_INPUT,
+    }
+
+
+# ------------------------------------------------------------------ data access
+def load_frame(path: Path):
+    import numpy as np
+    from PIL import Image
+
+    with Image.open(path) as image:
+        rgb = image.convert("RGB")
+        if rgb.size != (INPUT_SIZE, INPUT_SIZE):
+            raise ValueError(f"{path.name} is {rgb.size}, expected {INPUT_SIZE}x{INPUT_SIZE}.")
+        data = np.asarray(rgb, dtype=np.float32) / 255.0
+    return data.reshape(1, INPUT_SIZE, INPUT_SIZE, 3)
+
+
+def read_frames_manifest(directory: Path, expected_split: str) -> dict:
+    path = directory / FRAMES_MANIFEST_NAME
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing {FRAMES_MANIFEST_NAME} in {directory}.")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if manifest.get("split") != expected_split:
+        raise ValueError(f"{directory} has split {manifest.get('split')!r}, expected {expected_split!r}.")
+    return manifest
+
+
+def sample_frames(directory: Path, limit: int, seed: int) -> list[Path]:
+    paths = sorted(directory.glob("*.png"))
+    if not paths:
+        raise FileNotFoundError(f"No PNG frames in {directory}.")
+    rng = random.Random(seed)
+    chosen = paths if limit >= len(paths) else rng.sample(paths, limit)
+    return sorted(chosen)
+
+
+def write_report(path: Path, report: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+# ------------------------------------------------------------------------- main
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fp32-model", type=Path, required=True)
+    parser.add_argument("--expected-sha256", default="", help="Required SHA-256 of the FP32 model, if pinned.")
+    parser.add_argument("--calibration-dir", type=Path, required=True)
+    parser.add_argument("--validation-dir", type=Path, required=True)
+    parser.add_argument("--calibration-limit", type=int, default=256)
+    parser.add_argument("--validation-limit", type=int, default=128)
+    parser.add_argument("--seed", type=int, default=20261205)
+    parser.add_argument("--num-threads", type=int, default=4)
+    parser.add_argument("--top-k", type=int, default=8, help="FP32 anchors compared per frame.")
+    parser.add_argument("--detect-threshold", type=float, default=0.5)
+    for key, default in DEFAULT_THRESHOLDS.items():
+        parser.add_argument(f"--{key.replace('_', '-')}", type=type(default), default=default)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--report", type=Path, required=True)
+    args = parser.parse_args()
+    thresholds = {key: getattr(args, key) for key in DEFAULT_THRESHOLDS}
+
+    report: dict = {
+        "status": "FAILED",
+        "model": "Qualcomm MediaPipe-Hand-Detection HandDetector (FP32 I/O)",
+        "recipe": "static_wi8_ai8",
+        "runtime_eligible": False,
+        "thresholds": thresholds,
+        "thresholds_note": "Provisional defaults chosen by the tool author; adjust with the project owner.",
+        "limitations": [
+            "Parity versus the FP32 model only; not hand-detection accuracy against ground truth.",
+            "Held-out frames all contain hands, so false positives are not measured.",
+            "Raw box units are approximate model-input pixels; exact decoding needs Qualcomm's anchors.",
+            "No QNN DSP delegation or on-device run is claimed.",
+        ],
+        "errors": [],
+    }
+    errors: list[str] = report["errors"]
+    try:
+        import numpy as np
+        from litert_quantizer import calibrator, quantizer, recipe
+
+        report["package_versions"] = {
+            name: importlib.metadata.version(name)
+            for name in ("litert-quantizer", "ai-edge-litert", "numpy", "Pillow")
+        }
+        report["fp32_model_sha256"] = sha256_file(args.fp32_model)
+        report["fp32_model_size_bytes"] = args.fp32_model.stat().st_size
+        if args.expected_sha256 and report["fp32_model_sha256"] != args.expected_sha256.lower():
+            raise RuntimeError("FP32 model SHA-256 does not match the pinned value.")
+
+        cal_manifest = read_frames_manifest(args.calibration_dir, "train")
+        val_manifest = read_frames_manifest(args.validation_dir, "validation")
+        overlap = set(cal_manifest["source_image_ids"]) & set(val_manifest["source_image_ids"])
+        if overlap:
+            raise RuntimeError(f"Calibration and validation share source images: {sorted(overlap)[:5]}")
+        calibration_paths = sample_frames(args.calibration_dir, args.calibration_limit, args.seed)
+        validation_paths = sample_frames(args.validation_dir, args.validation_limit, args.seed)
+        report["calibration_frames"] = len(calibration_paths)
+        report["validation_frames"] = len(validation_paths)
+
+        fp32 = interpreter_class()(model_path=str(args.fp32_model), num_threads=args.num_threads)
+        fp32.allocate_tensors()
+        fp32_inputs = fp32.get_input_details()
+        fp32_boxes_d, fp32_scores_d = classify_outputs(fp32.get_output_details())
+        if (
+            len(fp32_inputs) != 1
+            or list(fp32_inputs[0]["shape"]) != EXPECTED_INPUT
+            or np.dtype(fp32_inputs[0]["dtype"]).name != "float32"
+        ):
+            raise RuntimeError(f"FP32 model input contract is not {EXPECTED_INPUT} float32.")
+        if any(np.dtype(d["dtype"]).name != "float32" for d in (fp32_boxes_d, fp32_scores_d)):
+            raise RuntimeError("FP32 model outputs must be float32.")
+
+        payload, mapping = build_calibration_payload(
+            fp32.get_signature_list() if callable(getattr(fp32, "get_signature_list", None)) else {},
+            fp32_inputs,
+            [load_frame(path) for path in calibration_paths],
+        )
+        report["calibration_mapping"] = mapping
+
+        quantizer_instance = quantizer.Quantizer(str(args.fp32_model))
+        quantizer_instance.load_quantization_recipe(recipe.static_wi8_ai8())
+        if not quantizer_instance.need_calibration:
+            raise RuntimeError("static_wi8_ai8 unexpectedly reports that calibration is not required.")
+        calibration_result = quantizer_instance.calibrate(
+            payload, num_threads=args.num_threads, mode=calibrator.CalibrationMode.CALIBRATION_PROFILER_BASED
+        )
+        if not calibration_result:
+            raise RuntimeError("LiteRT Quantizer returned an empty calibration result.")
+        report["calibration_tensor_count"] = len(calibration_result)
+        quantized = quantizer_instance.quantize(calibration_result=calibration_result)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        quantized.export_model(str(args.output))
+        if not args.output.is_file() or args.output.stat().st_size <= 0:
+            raise RuntimeError("LiteRT Quantizer did not create an output model.")
+        report["model_size_bytes"] = args.output.stat().st_size
+        report["model_sha256"] = sha256_file(args.output)
+
+        int8 = interpreter_class()(model_path=str(args.output), num_threads=args.num_threads)
+        int8.allocate_tensors()
+        int8_inputs = int8.get_input_details()
+        int8_boxes_d, int8_scores_d = classify_outputs(int8.get_output_details())
+        if len(int8_inputs) != 1 or list(int8_inputs[0]["shape"]) != EXPECTED_INPUT:
+            raise RuntimeError(f"INT8 model input contract is not {EXPECTED_INPUT}.")
+        for label, detail in (("input", int8_inputs[0]), ("boxes", int8_boxes_d), ("scores", int8_scores_d)):
+            if np.dtype(detail["dtype"]).name not in ("int8", "uint8"):
+                errors.append(f"INT8 {label} tensor dtype is {np.dtype(detail['dtype']).name}, not INT8/UINT8 (DSP needs quantized I/O).")
+        graph = audit_operator_graph(int8)
+        report["operator_graph_audit"] = {k: v for k, v in graph.items() if k != "operators"}
+        errors.extend(graph.get("errors", []))
+
+        frames = []
+        for path in validation_paths:
+            frame = load_frame(path)
+            fp32.set_tensor(fp32_inputs[0]["index"], frame)
+            fp32.invoke()
+            int8.set_tensor(int8_inputs[0]["index"], quantize_input(frame, int8_inputs[0]))
+            int8.invoke()
+            frames.append(frame_metrics(
+                fp32.get_tensor(fp32_boxes_d["index"])[0], fp32.get_tensor(fp32_scores_d["index"])[0],
+                dequantize_output(int8.get_tensor(int8_boxes_d["index"]), int8_boxes_d)[0],
+                dequantize_output(int8.get_tensor(int8_scores_d["index"]), int8_scores_d)[0],
+                args.top_k, args.detect_threshold,
+            ))
+        aggregate = aggregate_detector_parity(frames)
+        report["parity_vs_fp32"] = aggregate
+        parity_errors = detector_gate_errors(aggregate, thresholds)
+        report["parity_gate_passed"] = not parity_errors
+        errors.extend(parity_errors)
+        report["status"] = "REJECTED" if errors else "INT8_PARITY_PASS_PENDING_QNN_AND_DEVICE"
+    except Exception as exc:  # report every failure instead of a bare traceback
+        errors.append(f"{type(exc).__name__}: {exc}")
+        report["status"] = "FAILED" if report.get("status") == "FAILED" else report["status"]
+    write_report(args.report, report)
+    print(json.dumps({k: report.get(k) for k in ("status", "parity_vs_fp32", "errors")}, indent=2))
+    return 0 if report["status"] == "INT8_PARITY_PASS_PENDING_QNN_AND_DEVICE" else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

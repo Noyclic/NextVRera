@@ -158,6 +158,21 @@ artifact holds the models, reports and crop manifests (source/licence/attributio
 not the images. The observed checkpoint SHA-256 is recorded in the run summary so
 it can be pinned later.
 
+## Palm-detector INT8 candidate (Qualcomm MediaPipe-Hand-Detection)
+
+The Qualcomm palm detector pinned by `litert-dsp-probe` ships float32 I/O, which the
+QNN DSP backend rejects, so it needs its own INT8 build. `quantize_palm_detector_litert_ptq.py`
+runs the same static `static_wi8_ai8` PTQ as the RTMPose path, but on whole letterboxed
+256x256 frames (RGB, bilinear resize, centred black padding), because that is the detector's
+input. `prepare_openimages_palm_frames.py` rebuilds those frames from the source photos of
+the Open Images crop manifests (calibration = `train`, held-out = `validation`).
+
+The gate is anchor-free: on the anchors FP32 fires on, INT8 must keep firing on the same
+anchors and its raw box regression and score must stay close to FP32 (provisional default
+thresholds, adjustable on the CLI). The result is never runtime eligible: it still needs the
+QNN DSP delegate and an on-device run, and the held-out frames all contain hands, so false
+positives are not measured. Run it from the manual workflow (`run_palm`).
+
 ## PT2E exporter prototype
 
 A first executable exporter now exists at

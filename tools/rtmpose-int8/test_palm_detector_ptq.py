@@ -1,0 +1,216 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+import prepare_openimages_palm_frames as frames_tool
+import quantize_palm_detector_litert_ptq as palm
+
+
+def boxes_scores(n=palm.EXPECTED_ANCHORS):
+    return np.zeros((n, palm.BOX_VALUES), dtype=np.float32), np.full((n, 1), -10.0, dtype=np.float32)
+
+
+class LetterboxTests(unittest.TestCase):
+    def test_wide_image_is_centered_vertically_with_floor_content_size(self):
+        g = frames_tool.letterbox_geometry(400, 200)
+        self.assertEqual((g["content_width"], g["content_height"]), (256, 128))
+        self.assertEqual((g["pad_left"], g["pad_top"]), (0, 64))
+
+    def test_tall_image_and_odd_sizes(self):
+        g = frames_tool.letterbox_geometry(100, 301)
+        self.assertEqual(g["content_height"], 256)
+        self.assertEqual(g["content_width"], 85)  # floor(100 * 256/301)
+        self.assertEqual(g["pad_left"], (256 - 85) // 2)
+        self.assertEqual(g["pad_top"], 0)
+
+    def test_rejects_empty_dimensions(self):
+        with self.assertRaises(ValueError):
+            frames_tool.letterbox_geometry(0, 10)
+
+    def test_canvas_has_black_padding_and_image_in_the_middle(self):
+        image = Image.new("RGB", (400, 200), (200, 100, 50))
+        canvas, g = frames_tool.letterbox_image(image)
+        self.assertEqual(canvas.size, (256, 256))
+        self.assertEqual(canvas.getpixel((128, 10)), (0, 0, 0))
+        self.assertEqual(canvas.getpixel((128, 250)), (0, 0, 0))
+        self.assertEqual(canvas.getpixel((128, 128)), (200, 100, 50))
+
+
+class PrepareFramesTests(unittest.TestCase):
+    def make_source(self, root: Path, split="train", ids=("a1", "b2"), write_images=True):
+        images = root / "images"
+        images.mkdir()
+        if write_images:
+            for i, image_id in enumerate(ids):
+                Image.new("RGB", (300 + i, 200), (10 * i, 20, 30)).save(images / f"{image_id}.jpg")
+        manifest = root / "crops" / frames_tool.CROP_MANIFEST_NAME
+        manifest.parent.mkdir()
+        samples = [{"source_image_id": i} for i in ids] + [{"source_image_id": ids[0]}]  # duplicate id
+        manifest.write_text(json.dumps({"split": split, "samples": samples}), encoding="utf-8")
+        return manifest, images
+
+    def test_builds_one_frame_per_unique_source_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest, images = self.make_source(root)
+            result = frames_tool.prepare_frames(manifest, images, root / "out")
+            self.assertEqual(result["frame_count"], 2)
+            self.assertEqual(result["split"], "train")
+            for name in ("a1.png", "b2.png", frames_tool.FRAMES_MANIFEST_NAME):
+                self.assertTrue((root / "out" / name).is_file())
+            self.assertEqual(Image.open(root / "out" / "a1.png").size, (256, 256))
+
+    def test_missing_source_image_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest, images = self.make_source(root, write_images=False)
+            with self.assertRaises(FileNotFoundError):
+                frames_tool.prepare_frames(manifest, images, root / "out")
+
+    def test_unexpected_split_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest, images = self.make_source(root, split="bogus")
+            with self.assertRaises(ValueError):
+                frames_tool.prepare_frames(manifest, images, root / "out")
+
+
+class QuantizationMathTests(unittest.TestCase):
+    DETAIL = {"name": "t", "dtype": np.int8, "quantization_parameters": {"scales": [0.5], "zero_points": [-3]}}
+
+    def test_sigmoid_is_clipped_and_monotonic(self):
+        p = palm.sigmoid_clipped(np.array([-1000.0, -100.0, 0.0, 100.0, 1000.0]))
+        self.assertAlmostEqual(float(p[2]), 0.5)
+        self.assertEqual(float(p[0]), float(p[1]))   # clipped at -100
+        self.assertEqual(float(p[3]), float(p[4]))   # clipped at +100
+        self.assertTrue(np.all(np.isfinite(p)))
+        self.assertTrue(np.all(np.diff(p) >= 0.0))
+
+    def test_input_quantize_dequantize_round_trip(self):
+        x = np.array([[-1.0, 0.0, 1.0, 1000.0]], dtype=np.float32)
+        q = palm.quantize_input(x, self.DETAIL)
+        self.assertEqual(q.dtype, np.int8)
+        self.assertEqual(q.tolist(), [[-5, -3, -1, 127]])  # last value saturates
+        back = palm.dequantize_output(q, self.DETAIL)
+        np.testing.assert_allclose(back[0, :3], [-1.0, 0.0, 1.0])
+
+    def test_non_affine_or_wrong_dtype_is_rejected(self):
+        bad_scale = {**self.DETAIL, "quantization_parameters": {"scales": [0.5, 0.25], "zero_points": [0, 0]}}
+        with self.assertRaises(RuntimeError):
+            palm.quantize_input(np.zeros(1, np.float32), bad_scale)
+        with self.assertRaises(RuntimeError):
+            palm.dequantize_output(np.zeros(1, np.int16), {**self.DETAIL, "dtype": np.int16})
+
+    def test_outputs_are_classified_by_last_dimension(self):
+        a = {"name": "x", "shape": [1, palm.EXPECTED_ANCHORS, 1]}
+        b = {"name": "y", "shape": [1, palm.EXPECTED_ANCHORS, palm.BOX_VALUES]}
+        boxes, scores = palm.classify_outputs([a, b])
+        self.assertIs(boxes, b)
+        self.assertIs(scores, a)
+        with self.assertRaises(RuntimeError):
+            palm.classify_outputs([a, {"name": "z", "shape": [1, 100, 18]}])
+
+
+class ParityMetricTests(unittest.TestCase):
+    def frame(self, delta_center=0.0, score_delta=0.0, int8_logit=None, top_k=8):
+        fp_boxes, fp_scores = boxes_scores()
+        q_boxes, q_scores = fp_boxes.copy(), fp_scores.copy()
+        fp_scores[100] = 5.0   # strong detection at anchor 100
+        q_scores[100] = int8_logit if int8_logit is not None else 5.0 + score_delta
+        q_boxes[100, 0] += delta_center
+        return palm.frame_metrics(fp_boxes, fp_scores, q_boxes, q_scores, top_k, 0.5)
+
+    def test_identical_outputs_have_zero_drift_and_full_retention(self):
+        f = self.frame()
+        self.assertTrue(f["fp32_detection"])
+        self.assertEqual(len(f["anchors"]), 1)
+        a = f["anchors"][0]
+        self.assertEqual(a["anchor"], 100)
+        self.assertEqual((a["score_drift"], a["center_drift"], a["size_drift"]), (0.0, 0.0, 0.0))
+        self.assertTrue(a["retained"])
+
+    def test_center_drift_and_lost_detection_are_measured(self):
+        f = self.frame(delta_center=3.0, int8_logit=-5.0)
+        a = f["anchors"][0]
+        self.assertAlmostEqual(a["center_drift"], 3.0)
+        self.assertFalse(a["retained"])
+        self.assertGreater(a["score_drift"], 0.9)
+
+    def test_frame_without_fp32_detection_has_no_compared_anchors(self):
+        fp_boxes, fp_scores = boxes_scores()
+        f = palm.frame_metrics(fp_boxes, fp_scores, fp_boxes, fp_scores, 8, 0.5)
+        self.assertFalse(f["fp32_detection"])
+        self.assertEqual(f["anchors"], [])
+
+    def test_false_alarm_is_flagged(self):
+        fp_boxes, fp_scores = boxes_scores()
+        q_scores = fp_scores.copy()
+        q_scores[7] = 8.0
+        f = palm.frame_metrics(fp_boxes, fp_scores, fp_boxes, q_scores, 8, 0.5)
+        self.assertTrue(f["int8_false_alarm"])
+
+    def test_mismatched_anchor_counts_fail_closed(self):
+        b, s = boxes_scores(10)
+        b2, s2 = boxes_scores(11)
+        with self.assertRaises(ValueError):
+            palm.frame_metrics(b, s, b2, s2, 8, 0.5)
+
+    def test_aggregate_and_gate(self):
+        good = [self.frame() for _ in range(25)]
+        agg = palm.aggregate_detector_parity(good)
+        self.assertEqual(agg["frames_with_fp32_detection"], 25)
+        self.assertEqual(agg["same_anchor_retention_percent"], 100.0)
+        self.assertEqual(palm.detector_gate_errors(agg, palm.DEFAULT_THRESHOLDS), [])
+
+        drifting = palm.aggregate_detector_parity([self.frame(delta_center=10.0) for _ in range(25)])
+        errors = palm.detector_gate_errors(drifting, palm.DEFAULT_THRESHOLDS)
+        self.assertTrue(any("box-center" in e for e in errors))
+
+        lost = palm.aggregate_detector_parity([self.frame(int8_logit=-5.0) for _ in range(25)])
+        self.assertTrue(any("retention" in e for e in palm.detector_gate_errors(lost, palm.DEFAULT_THRESHOLDS)))
+
+    def test_too_few_detection_frames_cannot_pass(self):
+        agg = palm.aggregate_detector_parity([self.frame() for _ in range(3)])
+        errors = palm.detector_gate_errors(agg, palm.DEFAULT_THRESHOLDS)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("at least", errors[0])
+
+
+class CalibrationAndSamplingTests(unittest.TestCase):
+    def test_payload_uses_signature_input_name_and_validates_shape(self):
+        details = [{"name": "serving_default_image:0"}]
+        frames = [np.zeros(palm.EXPECTED_INPUT, np.float32)] * 3
+        payload, mapping = palm.build_calibration_payload({"serving_default": {"inputs": ["image"]}}, details, frames)
+        self.assertEqual(mapping["input_name"], "image")
+        self.assertEqual(len(payload["serving_default"]), 3)
+        with self.assertRaises(ValueError):
+            palm.build_calibration_payload({}, details, [np.zeros([1, 3, 256, 256], np.float32)])
+        with self.assertRaises(ValueError):
+            palm.build_calibration_payload({}, details, [])
+
+    def test_sampling_is_deterministic_and_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(20):
+                (root / f"f{i:02d}.png").write_bytes(b"x")
+            a = palm.sample_frames(root, 5, 7)
+            b = palm.sample_frames(root, 5, 7)
+            self.assertEqual(a, b)
+            self.assertEqual(len(a), 5)
+            self.assertEqual(len(palm.sample_frames(root, 99, 7)), 20)
+
+    def test_manifest_split_must_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / palm.FRAMES_MANIFEST_NAME).write_text(json.dumps({"split": "validation", "source_image_ids": []}))
+            with self.assertRaises(ValueError):
+                palm.read_frames_manifest(root, "train")
+            self.assertEqual(palm.read_frames_manifest(root, "validation")["split"], "validation")
+
+
+if __name__ == "__main__":
+    unittest.main()

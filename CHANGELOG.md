@@ -5,6 +5,13 @@
 - Switched COCO-WholeBody labelled validation crops to the runtime-equivalent geometry and aligned the default context scale with the Android estimator (1.6). Kept the original padded dataset crop helper intact for workflows that explicitly need it.
 - Updated edge regression coverage to assert the exact runtime crop geometry. This improves preprocessing comparability; it does not claim model accuracy or INT8 parity.
 
+## 2026-12-06
+
+### Palm detector INT8 candidate pipeline
+- Add `prepare_openimages_palm_frames.py` (whole-frame letterboxed palm-detector inputs from the licensed Open Images source photos) and `quantize_palm_detector_litert_ptq.py` (static W8A8 PTQ with an anchor-free FP32-parity gate for the pinned Qualcomm `HandDetector.tflite`), plus a `palm-detector-int8` job in the manual real-crop workflow.
+- The DSP probe on a Redmi Note 13 4G showed the pinned hand models are float32 I/O and are rejected before delegation, while a quantized MobileNet control passes on the DSP; this builds the INT8 detector that the DSP path needs.
+- The candidate is never runtime eligible: provisional thresholds, positive-only held-out frames, and no QNN or on-device claim.
+
 ## 2026-12-05
 
 ### RTMPose INT8 / real-crop candidate workflow
