@@ -148,7 +148,7 @@ class QuantizationMathTests(unittest.TestCase):
             "name": "boxes",
             "shape": [1, palm.EXPECTED_ANCHORS, palm.BOX_VALUES, 1],
         }
-        with self.assertRaisesRegex(RuntimeError, "complete"):
+        with self.assertRaisesRegex(RuntimeError, "exactly"):
             palm.classify_outputs([valid_scores, wrong_rank_boxes])
 
         wrong_rank_scores = {"name": "scores", "shape": [1, palm.EXPECTED_ANCHORS, 1, 1]}
@@ -156,7 +156,7 @@ class QuantizationMathTests(unittest.TestCase):
             "name": "boxes",
             "shape": [1, palm.EXPECTED_ANCHORS, palm.BOX_VALUES],
         }
-        with self.assertRaisesRegex(RuntimeError, "complete"):
+        with self.assertRaisesRegex(RuntimeError, "exactly"):
             palm.classify_outputs([valid_boxes, wrong_rank_scores])
 
 
