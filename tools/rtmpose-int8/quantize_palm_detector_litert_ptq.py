@@ -778,7 +778,7 @@ def read_negative_frames_manifest(directory: Path, expected_split: str, excluded
 
 
 def negative_frame_metrics(fp32_scores, int8_scores, threshold: float) -> dict:
-    """Frame-level false-alarm comparison on explicitly verified no-hand images."""
+    """Frame-level false-alarm comparison on individually human-reviewed no-hand images."""
     import numpy as np
 
     if not math.isfinite(float(threshold)) or not 0.0 <= threshold <= 1.0:
@@ -1155,10 +1155,10 @@ def main() -> int:
     parser.add_argument("--calibration-limit", type=int, default=256)
     parser.add_argument("--validation-limit", type=int, default=128)
     parser.add_argument("--negative-dir", type=Path, required=True,
-                        help="Required directory of explicitly human-verified no-hand validation frames.")
+                        help="Label-negative candidate frames directory; a completed hash-bound visual review JSON is also required.")
     parser.add_argument("--negative-limit", type=int, default=256)
     parser.add_argument("--min-negative-frames", type=int, default=32,
-                        help="Minimum verified-negative validation frames required for candidate evaluation.")
+                        help="Minimum human-reviewed no_hand_visible validation frames required for candidate evaluation.")
     parser.add_argument("--negative-threshold", type=float, default=0.95,
                         help="Decision threshold used only for the negative-frame false-positive report.")
     parser.add_argument("--seed", type=int, default=20261205)
@@ -1199,7 +1199,7 @@ def main() -> int:
         "negative_detect_threshold": args.negative_threshold,
         "negative_validation": {
             "status": "PENDING",
-            "reason": "Required verified-negative evaluation has not completed.",
+            "reason": "Completed human visual review and no-hand false-positive evaluation have not completed.",
         },
         "score_logit_clip": args.score_logit_clip,
         "score_logit_range_policy": (
@@ -1211,7 +1211,7 @@ def main() -> int:
         "thresholds_note": "Provisional defaults chosen by the tool author; adjust with the project owner.",
         "limitations": [
             "Parity versus the FP32 model only; not hand-detection accuracy against ground truth.",
-            "Verified-negative image-level evaluation is required; its FPR is reported with a 95% Wilson interval.",
+            "A completed per-frame human visual review is required before no-hand FPR is evaluated and reported with a 95% Wilson interval.",
             "Raw box units are approximate model-input pixels; exact decoding needs Qualcomm's anchors.",
             "No QNN DSP delegation or on-device run is claimed.",
         ],
