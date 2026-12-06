@@ -90,6 +90,26 @@ class PrepareFramesTests(unittest.TestCase):
 class QuantizationMathTests(unittest.TestCase):
     DETAIL = {"name": "t", "dtype": np.int8, "quantization_parameters": {"scales": [0.5], "zero_points": [-3]}}
 
+    def test_affine_zero_point_must_be_an_integer_inside_dtype_range(self):
+        for zero_point in (True, 1.5, 200):
+            with self.subTest(zero_point=zero_point):
+                detail = {
+                    **self.DETAIL,
+                    "quantization_parameters": {"scales": [0.5], "zero_points": [zero_point]},
+                }
+                with self.assertRaisesRegex(RuntimeError, "zero-point"):
+                    palm.affine_params(detail)
+
+    def test_affine_scale_rejects_boolean_and_non_finite_values(self):
+        for scale in (True, float("nan"), float("inf"), 0.0, -0.5):
+            with self.subTest(scale=scale):
+                detail = {
+                    **self.DETAIL,
+                    "quantization_parameters": {"scales": [scale], "zero_points": [-3]},
+                }
+                with self.assertRaises(RuntimeError):
+                    palm.affine_params(detail)
+
     def test_sigmoid_is_clipped_and_monotonic(self):
         p = palm.sigmoid_clipped(np.array([-1000.0, -100.0, 0.0, 100.0, 1000.0]))
         self.assertAlmostEqual(float(p[2]), 0.5)
@@ -170,6 +190,32 @@ class ParityMetricTests(unittest.TestCase):
         b2, s2 = boxes_scores(11)
         with self.assertRaises(ValueError):
             palm.frame_metrics(b, s, b2, s2, 8, 0.5)
+
+    def test_non_finite_scores_or_boxes_fail_closed(self):
+        fp_boxes, fp_scores = boxes_scores()
+        cases = []
+        bad = fp_boxes.copy()
+        bad[100, 0] = float("nan")
+        cases.append((bad, fp_scores, fp_boxes, fp_scores))
+        bad = fp_boxes.copy()
+        bad[100, 0] = float("inf")
+        cases.append((fp_boxes, fp_scores, bad, fp_scores))
+        bad = fp_scores.copy()
+        bad[100, 0] = float("nan")
+        cases.append((fp_boxes, bad, fp_boxes, fp_scores))
+        bad = fp_scores.copy()
+        bad[100, 0] = float("-inf")
+        cases.append((fp_boxes, fp_scores, fp_boxes, bad))
+        for index, values in enumerate(cases):
+            with self.subTest(case=index):
+                with self.assertRaisesRegex(ValueError, "non-finite"):
+                    palm.frame_metrics(*values, 8, 0.5)
+
+    def test_aggregate_and_gate_rejects_non_finite_metrics(self):
+        aggregate = palm.aggregate_detector_parity([self.frame() for _ in range(25)])
+        aggregate["keypoint_drift_mean"] = float("nan")
+        errors = palm.detector_gate_errors(aggregate, palm.DEFAULT_THRESHOLDS)
+        self.assertTrue(any("non-finite" in error for error in errors))
 
     def test_aggregate_and_gate(self):
         good = [self.frame() for _ in range(25)]
@@ -254,6 +300,33 @@ class ParityMetricTests(unittest.TestCase):
         errors = palm.detector_gate_errors(agg, palm.DEFAULT_THRESHOLDS)
         self.assertEqual(len(errors), 1)
         self.assertIn("at least", errors[0])
+
+
+class QualityThresholdValidationTests(unittest.TestCase):
+    def test_default_thresholds_are_valid(self):
+        palm.validate_quality_thresholds(dict(palm.DEFAULT_THRESHOLDS))
+
+    def test_invalid_thresholds_are_rejected(self):
+        invalid = (
+            ("min_detection_frames", 0),
+            ("min_detection_frames", True),
+            ("min_retention_percent", float("nan")),
+            ("min_retention_percent", 101.0),
+            ("max_score_drift_mean", float("inf")),
+            ("max_score_drift_p95", -0.01),
+            ("max_center_drift_mean", float("nan")),
+            ("max_center_drift_p95", -0.01),
+            ("max_size_drift_mean", float("inf")),
+            ("max_size_drift_p95", -1.0),
+            ("max_keypoint_drift_mean", float("nan")),
+            ("max_keypoint_drift_p95", -1.0),
+        )
+        for name, value in invalid:
+            thresholds = dict(palm.DEFAULT_THRESHOLDS)
+            thresholds[name] = value
+            with self.subTest(name=name, value=value):
+                with self.assertRaises(ValueError):
+                    palm.validate_quality_thresholds(thresholds)
 
 
 class NegativeMetricsTests(unittest.TestCase):

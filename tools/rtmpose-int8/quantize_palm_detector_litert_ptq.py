@@ -26,6 +26,7 @@ import argparse
 import importlib.metadata
 import json
 import math
+import numbers
 import random
 import sys
 from pathlib import Path
@@ -65,15 +66,37 @@ def sigmoid_clipped(values):
 
 
 def affine_params(detail: dict) -> tuple[float, int]:
+    import numpy as np
+
     params = detail.get("quantization_parameters") or {}
     scales = list(params.get("scales", []))
     zero_points = list(params.get("zero_points", []))
-    scale = float(scales[0]) if len(scales) == 1 else float("nan")
-    if len(scales) != 1 or len(zero_points) != 1 or not math.isfinite(scale) or scale <= 0.0:
+    if len(scales) != 1 or len(zero_points) != 1:
         raise RuntimeError(
             f"Tensor {detail.get('name')!r} needs one finite positive per-tensor scale and zero point."
         )
-    return scale, int(zero_points[0])
+    raw_scale, raw_zero_point = scales[0], zero_points[0]
+    if isinstance(raw_scale, bool):
+        raise RuntimeError(f"Tensor {detail.get('name')!r} scale must be a finite positive number.")
+    try:
+        scale = float(raw_scale)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError(f"Tensor {detail.get('name')!r} scale is not numeric.") from exc
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise RuntimeError(f"Tensor {detail.get('name')!r} needs a finite positive scale.")
+    if isinstance(raw_zero_point, bool) or not isinstance(raw_zero_point, numbers.Integral):
+        raise RuntimeError(f"Tensor {detail.get('name')!r} zero-point must be an integer.")
+    zero_point = int(raw_zero_point)
+    dtype = np.dtype(detail["dtype"])
+    if dtype not in (np.dtype("int8"), np.dtype("uint8")):
+        raise RuntimeError(f"Tensor {detail.get('name')!r} affine dtype must be INT8/UINT8, got {dtype.name}.")
+    limits = np.iinfo(dtype)
+    if not limits.min <= zero_point <= limits.max:
+        raise RuntimeError(
+            f"Tensor {detail.get('name')!r} zero-point {zero_point} is outside {dtype.name} range "
+            f"[{limits.min}, {limits.max}]."
+        )
+    return scale, zero_point
 
 
 def quantize_input(value, detail: dict):
@@ -122,10 +145,20 @@ def frame_metrics(fp32_boxes, fp32_scores, int8_boxes, int8_scores, top_k: int, 
     """Per-frame comparison on the anchors FP32 fires on. Boxes are [N,18], scores [N] or [N,1]."""
     import numpy as np
 
-    fp_prob = sigmoid_clipped(np.asarray(fp32_scores).reshape(-1))
-    q_prob = sigmoid_clipped(np.asarray(int8_scores).reshape(-1))
+    if isinstance(threshold, bool) or not math.isfinite(float(threshold)) or not 0.0 <= threshold <= 1.0:
+        raise ValueError("Detection threshold must be finite and in [0,1].")
+    if type(top_k) is not int or top_k < 1:
+        raise ValueError("top_k must be a positive integer.")
+    fp_logits = np.asarray(fp32_scores, dtype=np.float64).reshape(-1)
+    q_logits = np.asarray(int8_scores, dtype=np.float64).reshape(-1)
     fp_boxes = np.asarray(fp32_boxes, dtype=np.float64).reshape(-1, BOX_VALUES)
     q_boxes = np.asarray(int8_boxes, dtype=np.float64).reshape(-1, BOX_VALUES)
+    if not (fp_logits.size and q_logits.size and fp_boxes.size and q_boxes.size):
+        raise ValueError("FP32 and INT8 detector outputs must not be empty.")
+    if not all(np.all(np.isfinite(value)) for value in (fp_logits, q_logits, fp_boxes, q_boxes)):
+        raise ValueError("FP32 and INT8 detector outputs contain non-finite values.")
+    fp_prob = sigmoid_clipped(fp_logits)
+    q_prob = sigmoid_clipped(q_logits)
     if not (fp_prob.shape == q_prob.shape and fp_boxes.shape == q_boxes.shape and len(fp_prob) == len(fp_boxes)):
         raise ValueError("FP32 and INT8 outputs have different anchor counts.")
     order = np.argsort(-fp_prob, kind="stable")[: max(1, top_k)]
@@ -291,11 +324,58 @@ def aggregate_detector_parity(frames: list[dict], threshold: float | None = None
     }
 
 
+def validate_quality_thresholds(thresholds: dict) -> None:
+    """Reject malformed thresholds before they can weaken a numerical quality gate."""
+    if not isinstance(thresholds, dict):
+        raise ValueError("Palm quality thresholds must be a mapping.")
+    required = set(DEFAULT_THRESHOLDS)
+    missing = required - set(thresholds)
+    if missing:
+        raise ValueError(f"Palm quality thresholds are missing: {sorted(missing)}.")
+
+    minimum = thresholds["min_detection_frames"]
+    if type(minimum) is not int or minimum < 1:
+        raise ValueError("min_detection_frames must be a positive integer.")
+
+    bounded = {
+        "min_retention_percent": (0.0, 100.0),
+        "max_score_drift_mean": (0.0, 1.0),
+        "max_score_drift_p95": (0.0, 1.0),
+    }
+    for name, (lower, upper) in bounded.items():
+        value = thresholds[name]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, numbers.Real)
+            or not math.isfinite(float(value))
+            or not lower <= float(value) <= upper
+        ):
+            raise ValueError(f"{name} must be finite and in [{lower:g}, {upper:g}].")
+
+    for name in (
+        "max_center_drift_mean", "max_center_drift_p95",
+        "max_size_drift_mean", "max_size_drift_p95",
+        "max_keypoint_drift_mean", "max_keypoint_drift_p95",
+    ):
+        value = thresholds[name]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, numbers.Real)
+            or not math.isfinite(float(value))
+            or float(value) < 0.0
+        ):
+            raise ValueError(f"{name} must be finite and non-negative.")
+
+
 def detector_gate_errors(aggregate: dict, thresholds: dict) -> list[str]:
+    validate_quality_thresholds(thresholds)
     errors: list[str] = []
-    if aggregate["frames_with_fp32_detection"] < thresholds["min_detection_frames"]:
+    detected_frames = aggregate.get("frames_with_fp32_detection")
+    if type(detected_frames) is not int or detected_frames < 0:
+        return ["FP32 positive-frame count is missing or invalid."]
+    if detected_frames < thresholds["min_detection_frames"]:
         return [
-            f"Only {aggregate['frames_with_fp32_detection']} held-out frame(s) have an FP32 detection; "
+            f"Only {detected_frames} held-out frame(s) have an FP32 detection; "
             f"at least {thresholds['min_detection_frames']} are required for a meaningful gate."
         ]
     checks = (
@@ -313,6 +393,12 @@ def detector_gate_errors(aggregate: dict, thresholds: dict) -> list[str]:
         value = aggregate.get(key)
         if value is None:
             errors.append(f"{label} could not be computed.")
+        elif (
+            isinstance(value, bool)
+            or not isinstance(value, numbers.Real)
+            or not math.isfinite(float(value))
+        ):
+            errors.append(f"{label} is non-finite or invalid ({value!r}); rejecting the candidate.")
         elif (op == ">=" and value < limit) or (op == "<=" and value > limit):
             errors.append(f"{label} {value:.4f} violates {op} {limit}.")
     return errors
@@ -985,6 +1071,10 @@ def main() -> int:
     if not math.isfinite(args.negative_threshold) or not 0.0 <= args.negative_threshold <= 1.0:
         parser.error("--negative-threshold must be finite and in [0,1].")
     thresholds = {key: getattr(args, key) for key in DEFAULT_THRESHOLDS}
+    try:
+        validate_quality_thresholds(thresholds)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     report: dict = {
         "status": "FAILED",

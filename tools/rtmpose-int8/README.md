@@ -245,9 +245,16 @@ the PASS decision; they now have explicit mean/P95 regression budgets (2/6 raw o
 units, matching the provisional center-drift budget). These are engineering safeguards
 in approximate model-output units, not decoded-pixel accuracy thresholds or approved
 runtime limits. The seven points are Palm-detector outputs, not the RTMPose 21-landmark
-hand skeleton. The negative evaluation remains diagnostic-only: no FPR acceptance
-threshold has yet been approved. A passing PTQ/parity candidate is still **not runtime
-eligible**: strict QNN DSP delegation and physical-device validation are separate gates.
+hand skeleton.
+
+The positive gate also rejects non-finite FP32/INT8 score and box outputs, missing or
+non-finite aggregate measurements, and malformed/NaN/infinite/negative custom gate
+thresholds. Affine quantization metadata must use an integer zero-point within the
+tensor dtype range; values are not silently truncated to integers. These are fail-closed
+input-integrity checks, not a model-quality pass. The negative evaluation remains
+diagnostic-only: no FPR acceptance threshold has yet been approved. A passing PTQ/parity
+candidate is still **not runtime eligible**: strict QNN DSP delegation and physical-device
+validation are separate gates.
 
 ## PT2E exporter prototype
 
