@@ -182,7 +182,7 @@ jobs:
           python "$T" "${COMMON[@]}" --images-dir data/openimages/images-validation \
             --output-dir build/crops-heldout
 
-      - name: Select explicit human-verified no-hand validation images
+      - name: Select explicit human image-level confidence=0 Palm candidates
         if: ${{ inputs.run_palm }}
         run: |
           set -euo pipefail
@@ -614,7 +614,7 @@ jobs:
         run: |
           .venv-litert-quantizer/bin/python -m unittest discover -s tools/rtmpose-int8 -p 'test_palm_detector_ptq.py' -v
 
-      - name: Run static INT8 PTQ, positive parity and verified-negative evaluation
+      - name: Run static INT8 PTQ, positive parity and visually reviewed no-hand FPR evaluation
         run: |
           if ! [[ "$PALM_THRESHOLD" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]]; then
             echo "::error::palm_detect_threshold must be a number in [0, 1], got '$PALM_THRESHOLD'"
