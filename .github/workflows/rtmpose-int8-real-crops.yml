@@ -194,8 +194,8 @@ jobs:
             --positive-hand-manifest build/crops-heldout/openimages_hand_rois_manifest.json
             --max-samples "$NEG_MAX" --min-samples "$NEG_MIN" --seed "$SEED")
           python "$T" "${COMMON[@]}" --image-list-output build/oi-validation-negative-list.txt --image-list-only
-          test -s build/oi-validation-negative-list.txt || { echo "::error::No eligible verified negative hand frames"; exit 1; }
-          echo "verified negative images to download: $(wc -l < build/oi-validation-negative-list.txt)"
+          test -s build/oi-validation-negative-list.txt || { echo "::error::No eligible label-negative candidate frames"; exit 1; }
+          echo "label-negative candidate images to download: $(wc -l < build/oi-validation-negative-list.txt)"
           python build/downloader.py build/oi-validation-negative-list.txt \
             --download_folder=data/openimages/images-validation-negative --num_processes=8
           python "$T" "${COMMON[@]}" --images-dir data/openimages/images-validation-negative \
