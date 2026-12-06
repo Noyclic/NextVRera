@@ -238,9 +238,14 @@ This catches an asymmetric or excessively coarse output tensor before the FP32 p
 gate is considered. It does not weaken the existing parity thresholds or change the
 detector's runtime threshold.
 
-The candidate still must pass same-anchor retention, score/box parity, and review of
-the separately reported verified-negative false-positive rate before it can be considered
-a useful detector. The negative evaluation is currently diagnostic-only: no acceptance
+The positive parity gate checks same-anchor retention, score drift, box-center drift,
+box-size drift, and the seven detector-associated keypoint coordinates in the 18-value
+Palm output. Size and keypoint drift previously appeared in reports but were not part of
+the PASS decision; they now have explicit mean/P95 regression budgets (2/6 raw output
+units, matching the provisional center-drift budget). These are engineering safeguards
+in approximate model-output units, not decoded-pixel accuracy thresholds or approved
+runtime limits. The seven points are Palm-detector outputs, not the RTMPose 21-landmark
+hand skeleton. The negative evaluation remains diagnostic-only: no FPR acceptance
 threshold has yet been approved. A passing PTQ/parity candidate is still **not runtime
 eligible**: strict QNN DSP delegation and physical-device validation are separate gates.
 

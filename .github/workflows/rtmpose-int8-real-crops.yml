@@ -635,6 +635,8 @@ jobs:
                   f"retention_pct={parity.get('same_anchor_retention_percent')} "
                   f"score_drift_mean={parity.get('score_drift_mean')} p95={parity.get('score_drift_p95')} "
                   f"center_drift_mean={parity.get('center_drift_mean')} p95={parity.get('center_drift_p95')} "
+                  f"size_drift_mean={parity.get('size_drift_mean')} p95={parity.get('size_drift_p95')} "
+                  f"detector_keypoint_drift_mean={parity.get('keypoint_drift_mean')} p95={parity.get('keypoint_drift_p95')} "
                   f"false_alarm_frames={parity.get('int8_false_alarm_frames')} "
                   f"graph={graph.get('status')} float_ops={graph.get('float_compute_operator_count')} "
                   f"size_bytes={report.get('model_size_bytes')}"

@@ -46,6 +46,12 @@ DEFAULT_THRESHOLDS = {
     "max_score_drift_p95": 0.20,
     "max_center_drift_mean": 2.0,
     "max_center_drift_p95": 6.0,
+    # Same provisional raw-output-unit budget as center drift. These are
+    # regression safeguards, not pixel-accuracy claims or approved runtime limits.
+    "max_size_drift_mean": 2.0,
+    "max_size_drift_p95": 6.0,
+    "max_keypoint_drift_mean": 2.0,
+    "max_keypoint_drift_p95": 6.0,
 }
 
 
@@ -298,6 +304,10 @@ def detector_gate_errors(aggregate: dict, thresholds: dict) -> list[str]:
         ("score_drift_p95", "<=", thresholds["max_score_drift_p95"], "P95 score drift"),
         ("center_drift_mean", "<=", thresholds["max_center_drift_mean"], "mean box-center drift (raw units)"),
         ("center_drift_p95", "<=", thresholds["max_center_drift_p95"], "P95 box-center drift (raw units)"),
+        ("size_drift_mean", "<=", thresholds["max_size_drift_mean"], "mean box-size drift (raw units)"),
+        ("size_drift_p95", "<=", thresholds["max_size_drift_p95"], "P95 box-size drift (raw units)"),
+        ("keypoint_drift_mean", "<=", thresholds["max_keypoint_drift_mean"], "mean detector-keypoint drift (raw units)"),
+        ("keypoint_drift_p95", "<=", thresholds["max_keypoint_drift_p95"], "P95 detector-keypoint drift (raw units)"),
     )
     for key, op, limit, label in checks:
         value = aggregate.get(key)

@@ -124,12 +124,14 @@ class QuantizationMathTests(unittest.TestCase):
 
 
 class ParityMetricTests(unittest.TestCase):
-    def frame(self, delta_center=0.0, score_delta=0.0, int8_logit=None, top_k=8):
+    def frame(self, delta_center=0.0, score_delta=0.0, int8_logit=None, top_k=8, delta_size=0.0, delta_keypoint=0.0):
         fp_boxes, fp_scores = boxes_scores()
         q_boxes, q_scores = fp_boxes.copy(), fp_scores.copy()
         fp_scores[100] = 5.0   # strong detection at anchor 100
         q_scores[100] = int8_logit if int8_logit is not None else 5.0 + score_delta
         q_boxes[100, 0] += delta_center
+        q_boxes[100, 2] += delta_size
+        q_boxes[100, 4:18:2] += delta_keypoint
         return palm.frame_metrics(fp_boxes, fp_scores, q_boxes, q_scores, top_k, 0.5)
 
     def test_identical_outputs_have_zero_drift_and_full_retention(self):
@@ -179,6 +181,18 @@ class ParityMetricTests(unittest.TestCase):
         drifting = palm.aggregate_detector_parity([self.frame(delta_center=10.0) for _ in range(25)])
         errors = palm.detector_gate_errors(drifting, palm.DEFAULT_THRESHOLDS)
         self.assertTrue(any("box-center" in e for e in errors))
+
+        size_drifting = palm.aggregate_detector_parity(
+            [self.frame(delta_size=3.0) for _ in range(25)]
+        )
+        size_errors = palm.detector_gate_errors(size_drifting, palm.DEFAULT_THRESHOLDS)
+        self.assertTrue(any("box-size drift" in e for e in size_errors))
+
+        keypoint_drifting = palm.aggregate_detector_parity(
+            [self.frame(delta_keypoint=3.0) for _ in range(25)]
+        )
+        keypoint_errors = palm.detector_gate_errors(keypoint_drifting, palm.DEFAULT_THRESHOLDS)
+        self.assertTrue(any("detector-keypoint drift" in e for e in keypoint_errors))
 
         lost = palm.aggregate_detector_parity([self.frame(int8_logit=-5.0) for _ in range(25)])
         self.assertTrue(any("retention" in e for e in palm.detector_gate_errors(lost, palm.DEFAULT_THRESHOLDS)))

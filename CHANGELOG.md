@@ -21,6 +21,7 @@
 - Fixed Bash array expansion in both verified-negative image-preparation calls so the argument array is expanded by Bash rather than passed literally.
 - Aligned the Palm positive decision threshold default with the app setting (0.95), and made false-alarm comparison use the configured threshold instead of a hard-coded 0.95.
 - Required at least 32 human-verified no-hand frames for any candidate evaluation; the diagnostic FPR remains reported-only until the project owner chooses a quality limit.
+- Closed a Palm parity-gate gap: box-size and all seven detector-keypoint drift metrics were already calculated, but previously did not affect PASS/REJECT. Added provisional mean/P95 limits for both and regression tests that prove material geometry drift now rejects a candidate.
 - Validated positive and negative manifests against file inventory, safe paths, unique source IDs, frame counts, and per-frame SHA-256; evaluation sampling now uses only manifest-listed frames.
 - Hardened negative-manifest acceptance to require frame-by-frame confidence=0, allowed verification sources, consistent Human hand class/split, matching license and zero-rotation metadata, and valid attribution URLs; the aggregate source list must equal the observed per-frame source union.
 - Hardened shared frame-manifest validation with strict JSON types, symlink/path-escape rejection, exact PNG inventory matching, and regression tests for untracked files and incomplete/forged per-frame provenance.
