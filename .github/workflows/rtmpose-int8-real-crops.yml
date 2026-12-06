@@ -564,7 +564,9 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: palm-negative-candidate-openimages-frames
-          path: build
+          # The uploaded artifact contains the directory contents as its root.
+          # Extract straight into the path expected by the PTQ tool.
+          path: build/frames-heldout-negative
 
       - name: Require completed per-frame human visual review
         run: |
