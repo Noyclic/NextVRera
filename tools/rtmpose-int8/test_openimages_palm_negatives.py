@@ -158,6 +158,25 @@ class NegativePalmFramePreparationTests(unittest.TestCase):
             self.assertTrue(all(frame["license_canonical"] == "cc by 2.0" for frame in result["frames"]))
             self.assertEqual(set(result["source_image_ids"]), {"neg-a", "neg-b"})
             self.assertTrue((root / "frames" / negative.NEGATIVE_MANIFEST_NAME).is_file())
+            manifest = json.loads((root / "frames" / negative.NEGATIVE_MANIFEST_NAME).read_text(encoding="utf-8"))
+            self.assertIn("pixel-level guarantee", manifest["limitations"][0])
+            self.assertEqual(manifest["visual_review"]["status"], "pending")
+            template_path = root / "frames" / negative.NEGATIVE_REVIEW_TEMPLATE_NAME
+            self.assertTrue(template_path.is_file())
+            template = json.loads(template_path.read_text(encoding="utf-8"))
+            self.assertEqual(template["status"], "pending")
+            self.assertEqual(template["method"], "human_visual_inspection")
+            self.assertEqual(len(template["candidate_manifest_sha256"]), 64)
+            self.assertEqual(
+                {item["source_image_id"] for item in template["frame_decisions"]},
+                {"neg-a", "neg-b"},
+            )
+            self.assertTrue(all(item["decision"] == "pending" for item in template["frame_decisions"]))
+            self.assertEqual(len(result["contact_sheets"]), 1)
+            contact_sheet = root / "frames" / result["contact_sheets"][0]
+            self.assertTrue(contact_sheet.is_file())
+            with Image.open(contact_sheet) as sheet:
+                self.assertEqual(sheet.size, (4 * 304, 4 * 292))
             with Image.open(root / "frames" / "neg-a.png") as image:
                 self.assertEqual(image.size, (256, 256))
 

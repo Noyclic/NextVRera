@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Build a licensed Open Images validation set with explicit human-verified no-hand labels.
+"""Prepare licensed Open Images label-negative candidates for manual visual review.
 
-Only explicit confidence=0 labels from human verification sources are accepted.
-Absence of an annotation is never treated as a negative. Images with any Human
-hand box, a conflicting confidence=1 label, a positive hand ROI, disallowed
-licence, non-validation metadata, non-zero rotation, or missing attribution are
-excluded. The output is full-frame RGB 256x256 letterboxed input for the Qualcomm
-palm detector; it is not redistributed by this script.
+Only explicit image-level confidence=0 labels from human verification sources are
+accepted as candidates. This is NOT a pixel-level guarantee that no hand is visible.
+Every frame requires a completed, hash-bound human visual review before Palm FPR
+evaluation. Images with hand boxes, conflicting labels, positive ROI overlap,
+disallowed licence, non-validation metadata, non-zero rotation, or missing
+attribution are excluded. Source images are not redistributed by this script.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import prepare_openimages_hand_rois as roi_tool
 import prepare_openimages_palm_frames as frame_tool
 
 NEGATIVE_MANIFEST_NAME = "openimages_negative_palm_frames_manifest.json"
+NEGATIVE_REVIEW_TEMPLATE_NAME = "openimages_negative_palm_frames_review.template.json"
 HUMAN_VERIFICATION_SOURCES = frozenset({"verification", "crowdsource-verification"})
 
 
@@ -250,6 +251,65 @@ def make_negative_image_list(candidates: list[dict], output: Path, min_samples: 
     return {"selected_count": len(candidates), "image_list": str(output.resolve())}
 
 
+def write_review_contact_sheets(frames: list[dict], output_dir: Path) -> list[str]:
+    """Create paged contact sheets so every candidate can be visually inspected."""
+    from PIL import ImageDraw
+
+    columns, rows = 4, 4
+    page_size = columns * rows
+    tile_width, tile_height = 304, 292
+    sheet_names: list[str] = []
+    for page_index in range(0, len(frames), page_size):
+        page = frames[page_index:page_index + page_size]
+        sheet = Image.new("RGB", (columns * tile_width, rows * tile_height), (245, 245, 245))
+        draw = ImageDraw.Draw(sheet)
+        for local_index, frame in enumerate(page):
+            source = output_dir / frame["file"]
+            with Image.open(source) as image:
+                thumbnail = image.convert("RGB")
+                thumbnail.thumbnail((256, 256), Image.Resampling.LANCZOS)
+                x = (local_index % columns) * tile_width + 24
+                y = (local_index // columns) * tile_height + 8
+                sheet.paste(thumbnail, (x, y))
+                draw.rectangle((x - 1, y - 1, x + 256, y + 256), outline=(50, 50, 50), width=1)
+                draw.text((x, y + 262), f'{frame["source_image_id"]} | {frame["file"]}'[:46], fill=(0, 0, 0))
+        page_number = page_index // page_size + 1
+        name = f"openimages_negative_palm_review_{page_number:03d}.jpg"
+        sheet.save(output_dir / name, format="JPEG", quality=92, optimize=True)
+        sheet_names.append(name)
+    return sheet_names
+
+
+def write_visual_review_template(output_dir: Path, manifest_path: Path, frames: list[dict]) -> dict:
+    """Bind the human review template to the exact candidate manifest and image hashes."""
+    template = {
+        "format": "NextVRera Palm negative-candidate visual review",
+        "version": 1,
+        "status": "pending",
+        "reviewer": "",
+        "reviewed_at_utc": "",
+        "method": "human_visual_inspection",
+        "candidate_manifest_sha256": roi_tool.sha256_file(manifest_path),
+        "frame_decisions": [
+            {
+                "source_image_id": frame["source_image_id"],
+                "file": frame["file"],
+                "sha256": frame["sha256"],
+                "decision": "pending",
+            }
+            for frame in frames
+        ],
+    }
+    template_path = output_dir / NEGATIVE_REVIEW_TEMPLATE_NAME
+    template_path.write_text(json.dumps(template, indent=2) + "\\n", encoding="utf-8")
+    return {
+        "status": "pending",
+        "template": template_path.name,
+        "candidate_manifest_sha256": template["candidate_manifest_sha256"],
+        "frame_count": len(frames),
+    }
+
+
 def prepare_negative_frames(
     candidates: list[dict],
     hand_mid: str,
@@ -283,15 +343,16 @@ def prepare_negative_frames(
         })
     if missing:
         raise FileNotFoundError(
-            f"{len(missing)} verified negative source image(s) missing from {images_dir}: {missing[:5]}"
+            f"{len(missing)} label-negative candidate source image(s) missing from {images_dir}: {missing[:5]}"
         )
     if len(frames) < min_samples:
         raise RuntimeError(
-            f"Only {len(frames)} negative Palm frames were decoded; at least {min_samples} are required."
+            f"Only {len(frames)} label-negative Palm candidate frames were decoded; "
+            f"at least {min_samples} are required."
         )
 
     manifest = {
-        "format": "NextVRera Open Images human-verified negative palm-detector frames",
+        "format": "NextVRera Open Images label-negative candidate palm-detector frames",
         "version": 1,
         "split": "validation",
         "input_size": frame_tool.INPUT_SIZE,
@@ -303,21 +364,36 @@ def prepare_negative_frames(
             "label_mid": hand_mid,
             "confidence": 0,
             "accepted_sources": sorted({source for frame in frames for source in frame["negative_sources"]}),
-            "annotation_semantics": "explicit human-verified negative label; missing annotation is not negative evidence",
+            "annotation_semantics": (
+                "explicit human-verified image-level confidence=0 label; "
+                "not a pixel-level guarantee that no hand is visible"
+            ),
         },
         "source_summary": summary,
         "frames": frames,
+        "visual_review": {
+            "status": "pending",
+            "required": True,
+            "method": "human_visual_inspection",
+            "template": NEGATIVE_REVIEW_TEMPLATE_NAME,
+            "contact_sheets": [],
+        },
         "limitations": [
-            "Image-level class absence is not a pixel-level annotation of every possible hand-like object.",
-            "Only explicit human verification confidence=0 labels were used; machine labels and missing labels were ignored.",
+            "Open Images confidence=0 is an image-level class label, not a pixel-level guarantee; a frame may still contain a visible hand.",
+            "Every candidate must be visually reviewed; only a completed review decision of no_hand_visible may enter Palm false-positive evaluation.",
+            "Only explicit human verification confidence=0 labels were used to select candidates; machine labels and missing labels were ignored.",
             "Per-image source URLs, authors and licenses are retained in this manifest.",
             "Images are derived from Open Images and must not be redistributed.",
         ],
     }
-    (output_dir / NEGATIVE_MANIFEST_NAME).write_text(
-        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    manifest_path = output_dir / NEGATIVE_MANIFEST_NAME
+    sheet_names = write_review_contact_sheets(frames, output_dir)
+    manifest["visual_review"]["contact_sheets"] = sheet_names
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2) + "\\n", encoding="utf-8"
     )
-    return manifest
+    review_template = write_visual_review_template(output_dir, manifest_path, frames)
+    return {**manifest, "review_template": review_template, "contact_sheets": sheet_names}
 
 
 def main() -> int:
@@ -351,12 +427,12 @@ def main() -> int:
         candidates = roi_tool.select_candidates(eligible, args.max_samples, args.seed)
         if args.image_list_only:
             result = make_negative_image_list(candidates, args.image_list_output, args.min_samples)
-            result.update({"status": "IMAGE_LIST_READY", "summary": summary})
+            result.update({"status": "IMAGE_LIST_READY_LABEL_NEGATIVE_CANDIDATES", "summary": summary})
         else:
             result = prepare_negative_frames(
                 candidates, hand_mid, summary, args.images_dir, args.output_dir, args.min_samples
             )
-            result["status"] = "PASS"
+            result["status"] = "CANDIDATES_READY_PENDING_VISUAL_REVIEW"
         print(json.dumps(result, indent=2))
         return 0
     except Exception as exc:
