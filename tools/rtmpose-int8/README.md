@@ -204,10 +204,10 @@ This catches an asymmetric or excessively coarse output tensor before the FP32 p
 gate is considered. It does not weaken the existing parity thresholds or change the
 detector's runtime threshold.
 
-The candidate still must pass same-anchor retention, score/box parity, and negative-frame
-false-alarm evaluation before it can be considered a useful detector. The current Open
-Images held-out set contains hand-positive frames only, so it cannot produce a real
-negative-frame false-positive rate. A passing PTQ/parity candidate is still **not runtime
+The candidate still must pass same-anchor retention, score/box parity, and review of
+the separately reported verified-negative false-positive rate before it can be considered
+a useful detector. The negative evaluation is currently diagnostic-only: no acceptance
+threshold has yet been approved. A passing PTQ/parity candidate is still **not runtime
 eligible**: strict QNN DSP delegation and physical-device validation are separate gates.
 
 ## PT2E exporter prototype

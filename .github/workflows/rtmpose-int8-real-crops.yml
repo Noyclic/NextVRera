@@ -172,6 +172,7 @@ jobs:
             --output-dir build/crops-heldout
 
       - name: Select explicit human-verified no-hand validation images
+        if: ${{ inputs.run_palm }}
         run: |
           set -euo pipefail
           T=tools/rtmpose-int8/prepare_openimages_negative_palm_frames.py
@@ -233,7 +234,7 @@ jobs:
           print("> " + str(cal.get("license_warning", "")))
           PY
 
-      - name: Upload prepared crops and manifests (short retention)
+      - name: Upload prepared crops and positive Palm frames (short retention)
         uses: actions/upload-artifact@v4
         with:
           name: rtmpose-openimages-crops
@@ -242,7 +243,15 @@ jobs:
             build/crops-heldout
             build/frames-calibration
             build/frames-heldout
-            build/frames-heldout-negative
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload verified-negative Palm frames (short retention)
+        if: ${{ inputs.run_palm }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: palm-verified-negative-openimages-frames
+          path: build/frames-heldout-negative
           if-no-files-found: error
           retention-days: 3
 
@@ -331,6 +340,12 @@ jobs:
             --fp32-output build/rtmpose-hand-fp32.tflite \
             --fp32-report build/rtmpose-hand-fp32.report.json \
             --output build/rtmpose-hand-pt2e-reference-not-run.tflite
+
+      - name: Download verified-negative Palm frames
+        uses: actions/download-artifact@v4
+        with:
+          name: palm-verified-negative-openimages-frames
+          path: build
 
       - name: Install isolated LiteRT Quantizer environment
         timeout-minutes: 25
