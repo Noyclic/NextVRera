@@ -64,7 +64,7 @@ jobs:
             tools/rtmpose-int8/test_openimages_palm_negatives.py
 
   openimages-negative-data-smoke:
-    name: Verify real Open Images negative-frame preparation
+    name: Prepare and verify real Open Images label-negative candidates
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
@@ -128,7 +128,7 @@ jobs:
           )
           print(f"Positive source IDs reserved from negative split: {ids}")
           PY
-      - name: Select and download up to eight real human-verified negative frames
+      - name: Select and download up to eight label-negative candidate frames for review
         run: |
           set -euo pipefail
           T=tools/rtmpose-int8/prepare_openimages_negative_palm_frames.py
@@ -150,24 +150,24 @@ jobs:
             --positive-hand-manifest build/positive-hand-manifest.json \
             --max-samples 8 --min-samples 1 --seed 20261206 \
             --images-dir data/openimages/images-validation-negative \
-            --output-dir build/verified-negative-frames
+            --output-dir build/label-negative-candidates
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json
           from pathlib import Path
-          p = Path("build/verified-negative-frames/openimages_negative_palm_frames_manifest.json")
+          p = Path("build/label-negative-candidates/openimages_negative_palm_frames_manifest.json")
           m = json.loads(p.read_text())
           assert m["frame_count"] >= 1
           assert all(x["negative_confidence"] == 0 for x in m["frames"])
           assert all(x["negative_sources"] for x in m["frames"])
-          print("## Real Open Images verified-negative smoke")
+          print("## Real Open Images label-negative candidate smoke (visual review pending)")
           print(f"- **Frames built:** {m['frame_count']}")
           print(f"- **Evidence:** {m['negative_evidence']}")
           print(f"- **Excluded/rejected:** {m['source_summary']['rejected_counts']}")
           PY
-      - name: Upload the small verified-negative dataset smoke artifact
+      - name: Upload the small label-negative candidate smoke artifact
         uses: actions/upload-artifact@v4
         with:
-          name: openimages-verified-negative-frame-smoke
-          path: build/verified-negative-frames
+          name: openimages-label-negative-candidate-smoke
+          path: build/label-negative-candidates
           if-no-files-found: error
           retention-days: 3

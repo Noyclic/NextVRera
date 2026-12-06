@@ -176,7 +176,7 @@ interpreter outputs must retain the exact tensor shapes `[1,2944,18]` for box/au
 coordinates and `[1,2944,1]` for scores; tensors with extra dimensions or altered rank are
 rejected rather than flattened into a misleading comparison.
 
-### Verified-negative false-positive evaluation
+### Human-reviewed no-hand false-positive evaluation
 
 Every Palm INT8 false-positive evaluation now requires a separate set of
 **visually reviewed no-hand frames**. Open Images `Confidence=0` rows from the
