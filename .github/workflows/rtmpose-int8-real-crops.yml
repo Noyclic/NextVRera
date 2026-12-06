@@ -23,10 +23,10 @@ on:
         default: "32"
       negative_heldout_max:
         description: "Maximum explicit human-verified no-hand validation frames"
-        default: "128"
+        default: "256"
       negative_heldout_min:
         description: "Minimum verified no-hand frames required"
-        default: "32"
+        default: "128"
       seed:
         description: "Deterministic sampling seed"
         default: "20261205"

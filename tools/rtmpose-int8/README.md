@@ -188,7 +188,7 @@ absence is not pixel-level annotation of every possible hand-like object.
 
 The negative report includes a two-sided 95% Wilson interval for the per-frame
 false-positive rate. This interval makes the uncertainty visible for a small sample;
-128 frames are a screening set, not a high-confidence detector certification. The
+256 frames are a screening set, not a high-confidence detector certification. The
 negative threshold is an explicit manual workflow input (default 0.95). The positive
 parity threshold and negative false-positive threshold are intentionally independent.
 

@@ -711,7 +711,7 @@ def main() -> int:
     parser.add_argument("--validation-limit", type=int, default=128)
     parser.add_argument("--negative-dir", type=Path, default=None,
                         help="Optional directory of explicitly human-verified no-hand validation frames.")
-    parser.add_argument("--negative-limit", type=int, default=128)
+    parser.add_argument("--negative-limit", type=int, default=256)
     parser.add_argument("--negative-threshold", type=float, default=0.95,
                         help="Decision threshold used only for the negative-frame false-positive report.")
     parser.add_argument("--seed", type=int, default=20261205)

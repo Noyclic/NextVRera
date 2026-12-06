@@ -16,6 +16,7 @@
 - Added a post-export score-output quantization gate for INT8/UINT8 dtype, full logit-range coverage, and 8-bit resolution, plus regression cases for the negative-only branch failure observed in CI. The candidate must be re-run; this fix does not imply parity, DSP, or runtime acceptance.
 - Added a separate Open Images validation negative-frame pipeline using explicit human-verified `Human hand` confidence=0 labels only; machine labels and missing labels are ignored, and conflicting labels, any hand box, positive-manifest overlap, unsupported licences, rotation and missing attribution are rejected. The Palm report now measures FP32/INT8 false-positive frames and threshold sweep separately from positive parity. No negative-FPR acceptance threshold is claimed.
 - Made Palm `score_logit_clip=16` the manual workflow default so the symmetric score-chain calibration fix and post-export output gate run by default; `0` remains an explicit diagnostic bypass. Negative false-positive threshold is now a workflow input and the report includes 95% Wilson uncertainty intervals.
+- Increased the default verified-negative validation target to 256 frames (minimum 128); the real Open Images smoke found 1,515 eligible validation images under the current human-label, box-exclusion, licence, rotation and attribution filters.
 
 ## 2026-12-05
 
