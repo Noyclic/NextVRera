@@ -301,7 +301,7 @@ def write_visual_review_template(output_dir: Path, manifest_path: Path, frames: 
         ],
     }
     template_path = output_dir / NEGATIVE_REVIEW_TEMPLATE_NAME
-    template_path.write_text(json.dumps(template, indent=2) + "\\n", encoding="utf-8")
+    template_path.write_text(json.dumps(template, indent=2) + "\n", encoding="utf-8")
     return {
         "status": "pending",
         "template": template_path.name,
@@ -390,7 +390,7 @@ def prepare_negative_frames(
     sheet_names = write_review_contact_sheets(frames, output_dir)
     manifest["visual_review"]["contact_sheets"] = sheet_names
     manifest_path.write_text(
-        json.dumps(manifest, indent=2) + "\\n", encoding="utf-8"
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
     review_template = write_visual_review_template(output_dir, manifest_path, frames)
     return {**manifest, "review_template": review_template, "contact_sheets": sheet_names}

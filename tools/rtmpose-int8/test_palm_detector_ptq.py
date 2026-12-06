@@ -22,6 +22,34 @@ def boxes_scores(n=palm.EXPECTED_ANCHORS):
     return np.zeros((n, palm.BOX_VALUES), dtype=np.float32), np.full((n, 1), -10.0, dtype=np.float32)
 
 
+def write_review_for_manifest(root: Path, manifest: dict, decisions: dict[str, str] | None = None) -> Path:
+    manifest_path = root / palm.NEGATIVE_FRAMES_MANIFEST_NAME
+    review_path = root / palm.NEGATIVE_REVIEW_MANIFEST_NAME
+    default_decisions = decisions or {
+        frame["source_image_id"]: "no_hand_visible" for frame in manifest["frames"]
+    }
+    review = {
+        "format": "NextVRera Palm negative-candidate visual review",
+        "version": 1,
+        "status": "complete",
+        "reviewer": "Unit Test Reviewer",
+        "reviewed_at_utc": "2026-12-06T12:00:00Z",
+        "method": "human_visual_inspection",
+        "candidate_manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+        "frame_decisions": [
+            {
+                "source_image_id": frame["source_image_id"],
+                "file": frame["file"],
+                "sha256": frame["sha256"],
+                "decision": default_decisions[frame["source_image_id"]],
+            }
+            for frame in manifest["frames"]
+        ],
+    }
+    review_path.write_text(json.dumps(review), encoding="utf-8")
+    return review_path
+
+
 class LetterboxTests(unittest.TestCase):
     def test_wide_image_is_centered_vertically_with_floor_content_size(self):
         g = frames_tool.letterbox_geometry(400, 200)
@@ -346,6 +374,80 @@ class QualityThresholdValidationTests(unittest.TestCase):
                     palm.validate_quality_thresholds(thresholds)
 
 
+class NegativeVisualReviewTests(unittest.TestCase):
+    def make_review_case(self, root: Path):
+        frames = [
+            {"source_image_id": "candidate-a", "file": "candidate-a.png", "sha256": "a" * 64},
+            {"source_image_id": "candidate-b", "file": "candidate-b.png", "sha256": "b" * 64},
+            {"source_image_id": "candidate-c", "file": "candidate-c.png", "sha256": "c" * 64},
+        ]
+        manifest_path = root / palm.NEGATIVE_FRAMES_MANIFEST_NAME
+        manifest_path.write_text(json.dumps({"frames": frames}), encoding="utf-8")
+        review_path = root / palm.NEGATIVE_REVIEW_MANIFEST_NAME
+        review = {
+            "format": "NextVRera Palm negative-candidate visual review",
+            "version": 1,
+            "status": "complete",
+            "reviewer": "Visual reviewer",
+            "reviewed_at_utc": "2026-12-06T18:00:00Z",
+            "method": "human_visual_inspection",
+            "candidate_manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+            "frame_decisions": [
+                {**frame, "decision": decision}
+                for frame, decision in zip(frames, ("no_hand_visible", "hand_visible", "uncertain"))
+            ],
+        }
+        review_path.write_text(json.dumps(review), encoding="utf-8")
+        return frames, review_path, review
+
+    def test_only_no_hand_visible_frames_are_approved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            frames, _, _ = self.make_review_case(root)
+            result = palm.read_negative_visual_review(root, frames)
+            self.assertEqual(result["approved_source_image_ids"], ["candidate-a"])
+            self.assertEqual(result["summary"]["candidate_frame_count"], 3)
+            self.assertEqual(result["summary"]["confirmed_no_hand_visible_count"], 1)
+            self.assertEqual(result["summary"]["hand_visible_count"], 1)
+            self.assertEqual(result["summary"]["uncertain_count"], 1)
+
+    def test_visual_review_rejects_pending_incomplete_invalid_and_stale_reviews(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            frames, review_path, original = self.make_review_case(root)
+            mutations = (
+                ("pending template", lambda item: item.update(status="pending")),
+                ("missing reviewer", lambda item: item.update(reviewer=" ")),
+                ("missing timestamp", lambda item: item.update(reviewed_at_utc="")),
+                ("timestamp without timezone", lambda item: item.update(reviewed_at_utc="2026-12-06T18:00:00")),
+                ("non-UTC timezone", lambda item: item.update(reviewed_at_utc="2026-12-06T18:00:00+02:00")),
+                ("wrong method", lambda item: item.update(method="model_prediction")),
+                ("wrong format", lambda item: item.update(format="other")),
+                ("duplicate frame ID", lambda item: item["frame_decisions"].append(dict(item["frame_decisions"][0]))),
+                ("unknown frame ID", lambda item: item["frame_decisions"][0].update(source_image_id="unknown")),
+                ("invalid decision", lambda item: item["frame_decisions"][0].update(decision="probably_clear")),
+                ("wrong image hash", lambda item: item["frame_decisions"][0].update(sha256="0" * 64)),
+                ("wrong manifest digest", lambda item: item.update(candidate_manifest_sha256="0" * 64)),
+                ("missing decision", lambda item: item["frame_decisions"].pop()),
+            )
+            for name, mutate in mutations:
+                with self.subTest(case=name):
+                    candidate = json.loads(json.dumps(original))
+                    mutate(candidate)
+                    review_path.write_text(json.dumps(candidate), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        palm.read_negative_visual_review(root, frames)
+
+    def test_visual_review_digest_changes_when_candidate_manifest_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            frames, _, _ = self.make_review_case(root)
+            manifest_path = root / palm.NEGATIVE_FRAMES_MANIFEST_NAME
+            manifest_path.write_text(manifest_path.read_text() + " ", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "manifest SHA-256"):
+                palm.read_negative_visual_review(root, frames)
+
+
 class NegativeMetricsTests(unittest.TestCase):
     def test_negative_frame_metrics_detects_false_alarm_and_counts_anchors(self):
         fp32 = np.array([[-10.0, -9.0]], dtype=np.float32)
@@ -408,7 +510,7 @@ class NegativeMetricsTests(unittest.TestCase):
                     "confidence": 0,
                     "accepted_sources": ["verification"],
                     "annotation_semantics": (
-                        "explicit human-verified negative label; missing annotation is not negative evidence"
+                        "explicit human-verified image-level confidence=0 label; not a pixel-level guarantee that no hand is visible"
                     ),
                 },
                 "source_summary": {
@@ -450,9 +552,11 @@ class NegativeMetricsTests(unittest.TestCase):
                 }],
             }
             path.write_text(json.dumps(base), encoding="utf-8")
-            self.assertEqual(
-                palm.read_negative_frames_manifest(root, "validation", {"train1"})["frame_count"], 1
-            )
+            write_review_for_manifest(root, base)
+            filtered = palm.read_negative_frames_manifest(root, "validation", {"train1"})
+            self.assertEqual(filtered["frame_count"], 1)
+            self.assertEqual(filtered["visual_review"]["confirmed_no_hand_visible_count"], 1)
+            self.assertEqual(filtered["visual_review"]["reviewer"], "Unit Test Reviewer")
             (root / "n1.png").write_bytes(b"tampered-negative-frame")
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                 palm.read_negative_frames_manifest(root, "validation", {"train1"})
@@ -464,6 +568,7 @@ class NegativeMetricsTests(unittest.TestCase):
                 bad = dict(base)
                 bad["negative_evidence"] = evidence
                 path.write_text(json.dumps(bad), encoding="utf-8")
+                write_review_for_manifest(root, bad)
                 with self.assertRaises(ValueError):
                     palm.read_negative_frames_manifest(root, "validation", set())
 
@@ -487,7 +592,7 @@ class NegativeMetricsTests(unittest.TestCase):
                     "confidence": 0,
                     "accepted_sources": ["verification"],
                     "annotation_semantics": (
-                        "explicit human-verified negative label; missing annotation is not negative evidence"
+                        "explicit human-verified image-level confidence=0 label; not a pixel-level guarantee that no hand is visible"
                     ),
                 },
                 "source_summary": {
@@ -558,6 +663,7 @@ class NegativeMetricsTests(unittest.TestCase):
                     candidate = json.loads(json.dumps(base))
                     mutate(candidate["frames"][0])
                     path.write_text(json.dumps(candidate), encoding="utf-8")
+                    write_review_for_manifest(root, candidate)
                     with self.assertRaises(ValueError):
                         palm.read_negative_frames_manifest(root, "validation", set())
 
@@ -566,24 +672,28 @@ class NegativeMetricsTests(unittest.TestCase):
                 "verification", "crowdsource-verification"
             ]
             path.write_text(json.dumps(candidate), encoding="utf-8")
+            write_review_for_manifest(root, candidate)
             with self.assertRaisesRegex(ValueError, "exactly match"):
                 palm.read_negative_frames_manifest(root, "validation", set())
 
             candidate = json.loads(json.dumps(base))
             candidate["negative_evidence"]["accepted_sources"] = ["verification", "verification"]
             path.write_text(json.dumps(candidate), encoding="utf-8")
+            write_review_for_manifest(root, candidate)
             with self.assertRaisesRegex(ValueError, "duplicated"):
                 palm.read_negative_frames_manifest(root, "validation", set())
 
             candidate = json.loads(json.dumps(base))
             candidate["source_summary"]["label_mid"] = "/m/person"
             path.write_text(json.dumps(candidate), encoding="utf-8")
+            write_review_for_manifest(root, candidate)
             with self.assertRaisesRegex(ValueError, "source_summary"):
                 palm.read_negative_frames_manifest(root, "validation", set())
 
             candidate = json.loads(json.dumps(base))
             candidate["source_summary"]["input_sha256"]["human_image_labels_csv"] = "not-a-hash"
             path.write_text(json.dumps(candidate), encoding="utf-8")
+            write_review_for_manifest(root, candidate)
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 palm.read_negative_frames_manifest(root, "validation", set())
 

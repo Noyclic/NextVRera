@@ -29,6 +29,7 @@ import math
 import numbers
 import random
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from export_rtmpose_hand_int8 import interpreter_class, sha256_file
@@ -404,6 +405,7 @@ def detector_gate_errors(aggregate: dict, thresholds: dict) -> list[str]:
 
 
 NEGATIVE_FRAMES_MANIFEST_NAME = "openimages_negative_palm_frames_manifest.json"
+NEGATIVE_REVIEW_MANIFEST_NAME = "openimages_negative_palm_frames_review.json"
 
 
 def validate_frame_manifest_files(directory: Path, manifest: dict, expected_split: str, label: str) -> list[Path]:
@@ -510,6 +512,100 @@ def _validate_human_verification_sources(value, field: str, frame_id: str = "man
     return set(value)
 
 
+def read_negative_visual_review(directory: Path, candidate_frames: list[dict]) -> dict:
+    """Require a complete human review bound to the exact candidate manifest and image bytes."""
+    manifest_path = directory / NEGATIVE_FRAMES_MANIFEST_NAME
+    review_path = directory / NEGATIVE_REVIEW_MANIFEST_NAME
+    if review_path.is_symlink() or not review_path.is_file():
+        raise FileNotFoundError(
+            f"Missing completed human visual review {NEGATIVE_REVIEW_MANIFEST_NAME} in {directory}."
+        )
+    review = json.loads(review_path.read_text(encoding="utf-8"))
+    if not isinstance(review, dict):
+        raise ValueError("Negative visual review must be a JSON object.")
+    if (
+        review.get("format") != "NextVRera Palm negative-candidate visual review"
+        or type(review.get("version")) is not int
+        or review.get("version") != 1
+        or review.get("status") != "complete"
+        or review.get("method") != "human_visual_inspection"
+    ):
+        raise ValueError("Negative visual review must be a supported, completed human_visual_inspection record.")
+    reviewer = review.get("reviewer")
+    if not isinstance(reviewer, str) or not reviewer.strip():
+        raise ValueError("Negative visual review must identify a non-empty human reviewer.")
+    reviewed_at = review.get("reviewed_at_utc")
+    if not isinstance(reviewed_at, str) or not reviewed_at.strip():
+        raise ValueError("Negative visual review must include reviewed_at_utc.")
+    try:
+        reviewed_datetime = datetime.fromisoformat(reviewed_at.strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("Negative visual review reviewed_at_utc must be a valid ISO-8601 UTC timestamp.") from exc
+    if reviewed_datetime.tzinfo is None or reviewed_datetime.utcoffset() != timezone.utc.utcoffset(reviewed_datetime):
+        raise ValueError("Negative visual review reviewed_at_utc must explicitly use UTC.")
+    candidate_digest = review.get("candidate_manifest_sha256")
+    if (
+        not isinstance(candidate_digest, str)
+        or len(candidate_digest) != 64
+        or any(character not in "0123456789abcdef" for character in candidate_digest.lower())
+    ):
+        raise ValueError("Negative visual review must carry the candidate manifest SHA-256.")
+    actual_manifest_digest = sha256_file(manifest_path).lower()
+    if candidate_digest.lower() != actual_manifest_digest:
+        raise ValueError("Negative visual review does not match this candidate manifest SHA-256.")
+
+    expected = {
+        frame["source_image_id"]: (frame["file"], frame["sha256"].lower())
+        for frame in candidate_frames
+    }
+    records = review.get("frame_decisions")
+    if not isinstance(records, list) or len(records) != len(expected):
+        raise ValueError("Negative visual review must contain exactly one decision for every candidate frame.")
+    decisions: dict[str, str] = {}
+    allowed_decisions = {"no_hand_visible", "hand_visible", "uncertain"}
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("Negative visual review contains a malformed frame decision.")
+        image_id = record.get("source_image_id")
+        if not isinstance(image_id, str) or image_id not in expected or image_id in decisions:
+            raise ValueError("Negative visual review contains an unknown or duplicate source image ID.")
+        expected_file, expected_digest = expected[image_id]
+        if record.get("file") != expected_file or record.get("sha256") != expected_digest:
+            raise ValueError(
+                f"Negative visual review for {image_id!r} is not bound to the exact candidate image file/hash."
+            )
+        decision = record.get("decision")
+        if decision not in allowed_decisions:
+            raise ValueError(
+                f"Negative visual review for {image_id!r} must be no_hand_visible, hand_visible, or uncertain."
+            )
+        decisions[image_id] = decision
+    if set(decisions) != set(expected):
+        raise ValueError("Negative visual review is missing candidate source image decisions.")
+
+    approved_ids = sorted(image_id for image_id, decision in decisions.items() if decision == "no_hand_visible")
+    visible_count = sum(decision == "hand_visible" for decision in decisions.values())
+    uncertain_count = sum(decision == "uncertain" for decision in decisions.values())
+    if not approved_ids:
+        raise ValueError("Negative visual review did not confirm any frame as no_hand_visible.")
+    return {
+        "decisions": decisions,
+        "approved_source_image_ids": approved_ids,
+        "summary": {
+            "status": "complete",
+            "method": "human_visual_inspection",
+            "reviewer": reviewer.strip(),
+            "reviewed_at_utc": reviewed_at.strip(),
+            "review_sha256": sha256_file(review_path),
+            "candidate_manifest_sha256": actual_manifest_digest,
+            "candidate_frame_count": len(expected),
+            "confirmed_no_hand_visible_count": len(approved_ids),
+            "hand_visible_count": visible_count,
+            "uncertain_count": uncertain_count,
+        },
+    }
+
+
 def read_negative_frames_manifest(directory: Path, expected_split: str, excluded_source_ids: set[str]) -> dict:
     """Validate both the negative-frame bytes and every frame's human-label provenance."""
     path = directory / NEGATIVE_FRAMES_MANIFEST_NAME
@@ -547,7 +643,7 @@ def read_negative_frames_manifest(directory: Path, expected_split: str, excluded
         or not isinstance(label_mid, str)
         or not label_mid.strip()
         or evidence.get("annotation_semantics")
-        != "explicit human-verified negative label; missing annotation is not negative evidence"
+        != "explicit human-verified image-level confidence=0 label; not a pixel-level guarantee that no hand is visible"
     ):
         raise ValueError("Negative frames lack explicit human-verified confidence=0 evidence for Human hand.")
 
@@ -658,6 +754,26 @@ def read_negative_frames_manifest(directory: Path, expected_split: str, excluded
         raise ValueError(
             "Negative frames aggregate accepted_sources must exactly match sources observed on individual frames."
         )
+
+    # Image-level class absence can miss visible hands. Only explicitly reviewed
+    # no_hand_visible frames are allowed into the negative FPR evaluator.
+    review = read_negative_visual_review(directory, manifest["frames"])
+    approved_ids = set(review["approved_source_image_ids"])
+    candidate_frames = list(manifest["frames"])
+    approved_frames = [frame for frame in candidate_frames if frame["source_image_id"] in approved_ids]
+    manifest["candidate_frame_count"] = len(candidate_frames)
+    manifest["candidate_source_image_ids"] = list(manifest["source_image_ids"])
+    manifest["visual_review"] = review["summary"]
+    manifest["frames"] = approved_frames
+    manifest["source_image_ids"] = [frame["source_image_id"] for frame in approved_frames]
+    manifest["frame_count"] = len(approved_frames)
+    manifest["negative_evidence"] = dict(manifest["negative_evidence"])
+    manifest["negative_evidence"]["accepted_sources"] = sorted({
+        source for frame in approved_frames for source in frame["negative_sources"]
+    })
+    manifest["limitations"] = list(manifest.get("limitations", [])) + [
+        "Only frames individually marked no_hand_visible by the completed hash-bound human visual review were evaluated."
+    ]
     return manifest
 
 
@@ -1137,18 +1253,21 @@ def main() -> int:
         negative_manifest = read_negative_frames_manifest(args.negative_dir, "validation", excluded_ids)
         if len(negative_manifest["source_image_ids"]) < args.min_negative_frames:
             raise RuntimeError(
-                f"Only {len(negative_manifest['source_image_ids'])} verified-negative frames are available; "
+                f"Only {len(negative_manifest['source_image_ids'])} visually reviewed no-hand frames are available "
+                f"from {negative_manifest.get('candidate_frame_count', 0)} candidates; "
                 f"at least {args.min_negative_frames} are required."
             )
         negative_paths = sample_frames(args.negative_dir, args.negative_limit, args.seed + 1, negative_manifest)
         if len(negative_paths) < args.min_negative_frames:
             raise RuntimeError(
-                f"Only {len(negative_paths)} verified-negative frames were sampled; "
+                f"Only {len(negative_paths)} visually reviewed no-hand frames were sampled; "
                 f"at least {args.min_negative_frames} are required."
             )
         report["negative_validation_manifest"] = {
             "frame_count": negative_manifest["frame_count"],
             "source_image_count": len(negative_manifest["source_image_ids"]),
+            "candidate_frame_count": negative_manifest.get("candidate_frame_count"),
+            "visual_review": negative_manifest.get("visual_review"),
             "negative_evidence": negative_manifest["negative_evidence"],
             "limitations": negative_manifest.get("limitations", []),
         }
