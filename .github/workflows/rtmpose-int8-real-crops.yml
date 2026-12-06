@@ -562,6 +562,7 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
+          import base64
           import hashlib
           import json
           from pathlib import Path
@@ -657,9 +658,46 @@ jobs:
               if sheet_path.is_symlink() or not sheet_path.is_file():
                   raise SystemExit(f"Palm candidate contact sheet is missing: {sheet_name}")
 
+          review_page_name = manifest.get("visual_review", {}).get("review_page")
+          if not isinstance(review_page_name, str) or Path(review_page_name).name != review_page_name:
+              raise SystemExit("Palm candidate artifact has no safe offline review page path.")
+          review_page_path = root / review_page_name
+          if review_page_path.is_symlink() or not review_page_path.is_file():
+              raise SystemExit("Palm candidate artifact is missing its offline review page.")
+          page_text = review_page_path.read_text(encoding="utf-8")
+          marker = '<script id="review-data" type="application/json">'
+          if marker not in page_text or "</script>" not in page_text.split(marker, 1)[1]:
+              raise SystemExit("Palm candidate offline review page has no embedded review payload.")
+          page_payload_json = page_text.split(marker, 1)[1].split("</script>", 1)[0]
+          page_payload = json.loads(page_payload_json)
+          if page_payload.get("template") != review:
+              raise SystemExit("Palm candidate offline review page is bound to a different review template.")
+          embedded_frames = page_payload.get("frames")
+          if not isinstance(embedded_frames, list) or len(embedded_frames) != len(expected_decisions):
+              raise SystemExit("Palm candidate offline review page has an incomplete embedded frame list.")
+          embedded_ids = set()
+          for embedded in embedded_frames:
+              image_id = embedded.get("source_image_id")
+              if not isinstance(image_id, str) or image_id not in expected_decisions or image_id in embedded_ids:
+                  raise SystemExit("Palm candidate offline review page has unknown/duplicate frame IDs.")
+              if (
+                  embedded.get("file") != expected_decisions[image_id][0]
+                  or embedded.get("sha256") != expected_decisions[image_id][1]
+              ):
+                  raise SystemExit(f"Palm candidate offline review page metadata mismatch for {image_id}.")
+              try:
+                  embedded_bytes = base64.b64decode(embedded.get("image_base64", ""), validate=True)
+              except (ValueError, TypeError) as error:
+                  raise SystemExit(f"Palm candidate offline review page contains invalid image data: {image_id}.") from error
+              if hashlib.sha256(embedded_bytes).hexdigest() != expected_decisions[image_id][1]:
+                  raise SystemExit(f"Palm candidate offline review page image hash mismatch for {image_id}.")
+              embedded_ids.add(image_id)
+          if embedded_ids != set(expected_decisions):
+              raise SystemExit("Palm candidate offline review page is missing embedded candidate images.")
+
           print(
               f"Palm candidate artifact layout PASS: {len(frames)} PNG(s), "
-              f"{len(sheets)} contact sheet(s), manifest SHA-256 {expected_manifest_digest}"
+              f"{len(sheets)} contact sheet(s), offline review page and manifest SHA-256 {expected_manifest_digest}"
           )
           PY
 

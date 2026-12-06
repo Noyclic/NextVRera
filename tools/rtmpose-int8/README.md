@@ -201,14 +201,17 @@ upstream digital signature and not a pixel-level no-hand guarantee.
    Keep the intended candidate maximum, minimum and seed. This prepares
    label-negative candidate PNGs, a pending review template, and paged contact
    sheets; it does **not** run Palm PTQ or report an FPR.
-2. Inspect every candidate image (not just the contact sheet if uncertain).
-   In the generated `openimages_negative_palm_frames_review.template.json`,
-   set `status` to `complete`, fill in the actual human reviewer and a UTC
-   ISO-8601 timestamp, and set each decision to exactly one of
+2. Open the generated `openimages_negative_palm_review.html` in a local browser.
+   It is a self-contained offline page: the PNG bytes are embedded, so it does
+   not need network access or the original image host. Inspect every image at
+   full size and choose exactly one decision per frame:
    `no_hand_visible`, `hand_visible`, or `uncertain`. Do not approve a
    visible hand, an ambiguous/occluded frame, or an image that cannot be
-   confidently checked. Save the completed file in the repository, for example
-   under `tools/rtmpose-int8/reviews/`.
+   confidently checked. Enter the actual reviewer identity, confirm that you
+   inspected every image, and export the completed
+   `openimages_negative_palm_frames_review.json`. Commit that JSON to the
+   repository, for example under `tools/rtmpose-int8/reviews/`. The page does
+   not make or suggest decisions; all labels are selected by the human reviewer.
 3. Rerun with `prepare_negative_candidates_only=false` and set
    `negative_visual_review_path` to that repository-relative file. Keep the
    candidate maximum, minimum, and seed identical to stage one. The review
@@ -222,12 +225,16 @@ and `uncertain` frames are explicitly excluded. The review must contain exactly
 one decision for every candidate, have a non-empty reviewer, a UTC timestamp,
 and the expected method/schema. At least the configured minimum number of
 approved no-hand frames must remain (the manual workflow default is 128).
-The review record is an auditable human attestation, not a cryptographic proof
-that a reviewer actually inspected the pixels.
+The review page requires a reviewer identity, an explicit “I inspected every
+image” confirmation, a decision for every frame, and at least one approved
+no-hand image before it enables JSON export. The page itself is only a local
+data-entry aid; the review record is still an auditable human attestation, not
+cryptographic proof that a reviewer actually inspected the pixels.
 
 Before the quantizer environment/model is downloaded, the manual workflow verifies
 the extracted artifact layout, exact PNG inventory, all image SHA-256 values,
-contact-sheet presence, and the pending template's manifest/frame hash bindings.
+contact-sheet presence, the offline review page's embedded image bytes, and the
+pending template's manifest/frame hash bindings.
 The evaluator then independently verifies the candidate manifest and all PNG
 hashes before applying the completed review. Sampling is limited to the approved,
 manifest-listed files;

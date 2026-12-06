@@ -1,3 +1,4 @@
+import base64
 import csv
 import hashlib
 import json
@@ -181,6 +182,28 @@ class NegativePalmFramePreparationTests(unittest.TestCase):
                 item["sha256"] == frame_hashes[item["source_image_id"]]
                 for item in template["frame_decisions"]
             ))
+            self.assertEqual(result["review_page"]["page"], negative.NEGATIVE_REVIEW_PAGE_NAME)
+            review_page_path = root / "frames" / negative.NEGATIVE_REVIEW_PAGE_NAME
+            self.assertTrue(review_page_path.is_file())
+            html = review_page_path.read_text(encoding="utf-8")
+            self.assertNotIn("src=\"http", html)
+            self.assertIn("No hand visible", html)
+            self.assertIn("Hand visible", html)
+            self.assertIn("Uncertain", html)
+            payload_marker = '<script id="review-data" type="application/json">'
+            payload_json = html.split(payload_marker, 1)[1].split("</script>", 1)[0]
+            page_payload = json.loads(payload_json)
+            self.assertEqual(
+                page_payload["template"]["candidate_manifest_sha256"],
+                template["candidate_manifest_sha256"],
+            )
+            self.assertEqual(len(page_payload["frames"]), 2)
+            for item in page_payload["frames"]:
+                self.assertEqual(
+                    base64.b64decode(item["image_base64"]),
+                    (root / "frames" / item["file"]).read_bytes(),
+                )
+            self.assertIn("Export completed review JSON", html)
             self.assertEqual(len(result["contact_sheets"]), 1)
             contact_sheet = root / "frames" / result["contact_sheets"][0]
             self.assertTrue(contact_sheet.is_file())

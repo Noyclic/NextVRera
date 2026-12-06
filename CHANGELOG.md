@@ -32,7 +32,8 @@
 - Set score-logit clip=16 as the quantizer CLI default as well as the workflow default; explicit clip=0 runs are rejected as diagnostic-only.
 - Removed a duplicated float-output gate test and added threshold and manifest-tampering/sampling regression cases.
 - Corrected the Palm negative-data assumption after visually inspecting the downloaded smoke artifact: one Open Images confidence=0 image contained a clearly visible thumbs-up. Such labels are now only candidate selection evidence; Palm FPR evaluation requires a completed hash-bound per-frame human review, and visible/uncertain frames are excluded. Candidate preparation now emits a pending template and contact sheets; unreviewed candidates cannot reach the evaluator.
-- Added a fail-fast manual-workflow check for the downloaded candidate artifact: exact manifest/frame inventory, per-image SHA-256, review-template binding, and contact-sheet presence are validated before downloading the model or installing the quantizer environment. Unsafe PNG symlinks, duplicate IDs and malformed frame digests are rejected.
+- Added a fail-fast manual-workflow check for the downloaded candidate artifact: exact manifest/frame inventory, per-image SHA-256, review-template binding, embedded offline-review-page image bytes, and contact-sheet presence are validated before downloading the model or installing the quantizer environment. Unsafe PNG symlinks, duplicate IDs and malformed frame digests are rejected.
+- Added a self-contained offline HTML visual-review page to candidate artifacts. It embeds the exact PNG bytes, presents per-frame no-hand/hand-visible/uncertain decisions, and exports the hash-bound review JSON only after the human reviewer confirms that every image was inspected.
 
 ## 2026-12-05
 

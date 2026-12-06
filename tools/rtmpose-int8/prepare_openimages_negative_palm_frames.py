@@ -11,6 +11,7 @@ attribution are excluded. Source images are not redistributed by this script.
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
 import json
 import sys
@@ -23,6 +24,7 @@ import prepare_openimages_palm_frames as frame_tool
 
 NEGATIVE_MANIFEST_NAME = "openimages_negative_palm_frames_manifest.json"
 NEGATIVE_REVIEW_TEMPLATE_NAME = "openimages_negative_palm_frames_review.template.json"
+NEGATIVE_REVIEW_PAGE_NAME = "openimages_negative_palm_review.html"
 HUMAN_VERIFICATION_SOURCES = frozenset({"verification", "crowdsource-verification"})
 
 
@@ -310,6 +312,203 @@ def write_visual_review_template(output_dir: Path, manifest_path: Path, frames: 
     }
 
 
+def write_visual_review_page(output_dir: Path, template_path: Path, frames: list[dict]) -> dict:
+    """Create a self-contained offline review page; decisions remain with the human reviewer."""
+    template = json.loads(template_path.read_text(encoding="utf-8"))
+    page_data = {
+        "template": template,
+        "frames": [
+            {
+                "source_image_id": frame["source_image_id"],
+                "file": frame["file"],
+                "sha256": frame["sha256"],
+                "image_base64": base64.b64encode(
+                    (output_dir / frame["file"]).read_bytes()
+                ).decode("ascii"),
+            }
+            for frame in frames
+        ],
+    }
+    payload = (
+        json.dumps(page_data, ensure_ascii=False)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+    page = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>NextVRera Palm negative-candidate review</title>
+<style>
+:root { color-scheme: light; font-family: system-ui, sans-serif; background: #f3f5f8; color: #172033; }
+body { margin: 0; padding: 18px; }
+main { max-width: 1100px; margin: 0 auto; }
+header, .review-controls, .card { background: white; border: 1px solid #d8deea; border-radius: 12px; }
+header { padding: 18px; margin-bottom: 16px; }
+h1 { margin: 0 0 8px; font-size: 1.35rem; }
+p { line-height: 1.5; }
+.note { color: #4a5870; margin: 6px 0; }
+.review-controls { padding: 16px; margin-bottom: 16px; display: grid; gap: 12px; }
+label { font-weight: 600; }
+input[type=text] { box-sizing: border-box; width: 100%; max-width: 480px; padding: 10px 12px; border: 1px solid #aeb9ca; border-radius: 8px; font: inherit; }
+.ack { display: flex; align-items: flex-start; gap: 10px; font-weight: 500; }
+.ack input { margin-top: 4px; }
+#summary { font-weight: 700; margin: 0; }
+#frames { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 14px; }
+.card { padding: 12px; min-width: 0; }
+.card img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; background: #101725; border-radius: 8px; }
+.frame-label { font-weight: 700; margin: 10px 0 4px; overflow-wrap: anywhere; }
+.frame-hash { color: #627089; font: 0.75rem ui-monospace, monospace; overflow-wrap: anywhere; }
+.decisions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; }
+.decisions button { min-height: 46px; border: 1px solid #b8c2d2; border-radius: 8px; background: #fff; color: #24314a; font: inherit; font-size: 0.86rem; padding: 7px; cursor: pointer; }
+.decisions button[aria-pressed=true] { border: 2px solid #1557b0; background: #e8f1ff; color: #103c79; font-weight: 700; }
+button:focus-visible, input:focus-visible { outline: 3px solid #79a9f5; outline-offset: 2px; }
+#export { min-height: 48px; padding: 10px 16px; border: 0; border-radius: 8px; background: #1557b0; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+#export:disabled { background: #8995a8; cursor: not-allowed; }
+.footer { color: #5e6a80; font-size: .88rem; overflow-wrap: anywhere; }
+@media (max-width: 480px) { body { padding: 10px; } header, .review-controls { padding: 13px; } .decisions { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>NextVRera — Palm negative-candidate visual review</h1>
+  <p class="note">This page is offline and makes no model predictions. Inspect every image yourself at full size. Choose <b>No hand visible</b> only when you can clearly confirm that no human hand is visible. Use <b>Uncertain</b> for ambiguous, cropped, occluded or doubtful images.</p>
+  <p class="footer">The exported decisions are bound to the candidate manifest and each PNG SHA-256. Do not edit the images after this page is generated.</p>
+</header>
+<section class="review-controls" aria-label="Review details">
+  <label for="reviewer">Human reviewer</label>
+  <input id="reviewer" type="text" autocomplete="name" placeholder="Enter your name or reviewer ID">
+  <label class="ack"><input id="confirm" type="checkbox"> I personally inspected every displayed image at full size and selected a decision for each one.</label>
+  <p id="summary" aria-live="polite">Loading review set…</p>
+  <button id="export" type="button" disabled>Export completed review JSON</button>
+  <p class="footer">Export is enabled only after all images have a decision, the reviewer is identified, and the review confirmation is checked. At least one image must be marked No hand visible.</p>
+</section>
+<section id="frames" aria-label="Candidate images"></section>
+<p class="footer" id="manifest-hash"></p>
+</main>
+<script id="review-data" type="application/json">__REVIEW_PAYLOAD__</script>
+<script>
+(function () {
+  "use strict";
+  var payload = JSON.parse(document.getElementById("review-data").textContent);
+  var decisions = new Map();
+  payload.template.frame_decisions.forEach(function (item) {
+    decisions.set(item.source_image_id, item.decision);
+  });
+  var frameRoot = document.getElementById("frames");
+  var summary = document.getElementById("summary");
+  var reviewer = document.getElementById("reviewer");
+  var confirmation = document.getElementById("confirm");
+  var exportButton = document.getElementById("export");
+
+  function updateSummary() {
+    var counts = { pending: 0, no_hand_visible: 0, hand_visible: 0, uncertain: 0 };
+    decisions.forEach(function (value) {
+      if (Object.prototype.hasOwnProperty.call(counts, value)) counts[value] += 1;
+    });
+    summary.textContent = "Reviewed " + (payload.frames.length - counts.pending) + "/" +
+      payload.frames.length + " · No hand visible: " + counts.no_hand_visible +
+      " · Hand visible: " + counts.hand_visible + " · Uncertain: " + counts.uncertain +
+      " · Pending: " + counts.pending;
+    exportButton.disabled = counts.pending !== 0 || !reviewer.value.trim() ||
+      !confirmation.checked || counts.no_hand_visible === 0;
+  }
+
+  var labels = [
+    { value: "no_hand_visible", label: "No hand visible" },
+    { value: "hand_visible", label: "Hand visible" },
+    { value: "uncertain", label: "Uncertain" }
+  ];
+
+  payload.frames.forEach(function (frame, index) {
+    var card = document.createElement("article");
+    card.className = "card";
+    var image = document.createElement("img");
+    image.loading = "lazy";
+    image.alt = "Candidate " + (index + 1) + ": " + frame.source_image_id;
+    image.src = "data:image/png;base64," + frame.image_base64;
+    card.appendChild(image);
+
+    var label = document.createElement("div");
+    label.className = "frame-label";
+    label.textContent = (index + 1) + "/" + payload.frames.length + " — " +
+      frame.source_image_id + " — " + frame.file;
+    card.appendChild(label);
+
+    var digest = document.createElement("div");
+    digest.className = "frame-hash";
+    digest.textContent = "SHA-256: " + frame.sha256;
+    card.appendChild(digest);
+
+    var controls = document.createElement("div");
+    controls.className = "decisions";
+    labels.forEach(function (choice) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = choice.label;
+      button.setAttribute("aria-pressed", String(decisions.get(frame.source_image_id) === choice.value));
+      button.addEventListener("click", function () {
+        decisions.set(frame.source_image_id, choice.value);
+        Array.prototype.forEach.call(controls.children, function (control) {
+          control.setAttribute("aria-pressed", String(control === button));
+        });
+        updateSummary();
+      });
+      controls.appendChild(button);
+    });
+    card.appendChild(controls);
+    frameRoot.appendChild(card);
+  });
+
+  reviewer.addEventListener("input", updateSummary);
+  confirmation.addEventListener("change", updateSummary);
+  document.getElementById("manifest-hash").textContent =
+    "Candidate manifest SHA-256: " + payload.template.candidate_manifest_sha256;
+
+  exportButton.addEventListener("click", function () {
+    updateSummary();
+    if (exportButton.disabled) return;
+    var review = Object.assign({}, payload.template, {
+      status: "complete",
+      reviewer: reviewer.value.trim(),
+      reviewed_at_utc: new Date().toISOString(),
+      frame_decisions: payload.template.frame_decisions.map(function (item) {
+        return Object.assign({}, item, { decision: decisions.get(item.source_image_id) });
+      })
+    });
+    var blob = new Blob([JSON.stringify(review, null, 2) + "\n"], { type: "application/json" });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement("a");
+    link.href = url;
+    link.download = "openimages_negative_palm_frames_review.json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+  });
+
+  updateSummary();
+}());
+</script>
+</body>
+</html>
+"""
+    page_path = output_dir / NEGATIVE_REVIEW_PAGE_NAME
+    page_path.write_text(page.replace("__REVIEW_PAYLOAD__", payload), encoding="utf-8")
+    return {
+        "page": page_path.name,
+        "frame_count": len(frames),
+        "embedded_image_bytes": sum((output_dir / frame["file"]).stat().st_size for frame in frames),
+        "candidate_manifest_sha256": template["candidate_manifest_sha256"],
+    }
+
+
 def prepare_negative_frames(
     candidates: list[dict],
     hand_mid: str,
@@ -376,6 +575,7 @@ def prepare_negative_frames(
             "required": True,
             "method": "human_visual_inspection",
             "template": NEGATIVE_REVIEW_TEMPLATE_NAME,
+            "review_page": NEGATIVE_REVIEW_PAGE_NAME,
             "contact_sheets": [],
         },
         "limitations": [
@@ -393,7 +593,15 @@ def prepare_negative_frames(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
     review_template = write_visual_review_template(output_dir, manifest_path, frames)
-    return {**manifest, "review_template": review_template, "contact_sheets": sheet_names}
+    review_page = write_visual_review_page(
+        output_dir, output_dir / NEGATIVE_REVIEW_TEMPLATE_NAME, frames
+    )
+    return {
+        **manifest,
+        "review_template": review_template,
+        "review_page": review_page,
+        "contact_sheets": sheet_names,
+    }
 
 
 def main() -> int:
