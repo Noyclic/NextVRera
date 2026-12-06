@@ -342,6 +342,8 @@ def main() -> int:
         "model": "Qualcomm MediaPipe-Hand-Detection HandDetector (FP32 I/O)",
         "recipe": "static_wi8_ai8",
         "runtime_eligible": False,
+        "detect_threshold": args.detect_threshold,
+        "top_k": args.top_k,
         "thresholds": thresholds,
         "thresholds_note": "Provisional defaults chosen by the tool author; adjust with the project owner.",
         "limitations": [

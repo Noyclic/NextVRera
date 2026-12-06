@@ -28,6 +28,9 @@ on:
         description: "Run the RTMPose-M Hand export and PTQ job"
         type: boolean
         default: true
+      palm_detect_threshold:
+        description: "Palm parity detection probability threshold (the app's decision threshold is 0.95)"
+        default: "0.5"
       run_palm:
         description: "Run the Qualcomm palm-detector INT8 PTQ job (full letterboxed frames)"
         type: boolean
@@ -458,6 +461,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
+      PALM_THRESHOLD: ${{ inputs.palm_detect_threshold }}
       CAL_MAX: ${{ inputs.calibration_max }}
       HELD_MAX: ${{ inputs.heldout_max }}
       SEED: ${{ inputs.seed }}
@@ -507,13 +511,17 @@ jobs:
 
       - name: Run static INT8 PTQ and the FP32 parity gate on the palm detector
         run: |
+          if ! [[ "$PALM_THRESHOLD" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]]; then
+            echo "::error::palm_detect_threshold must be a number in [0, 1], got '$PALM_THRESHOLD'"
+            exit 1
+          fi
           .venv-litert-quantizer/bin/python tools/rtmpose-int8/quantize_palm_detector_litert_ptq.py \
             --fp32-model build/HandDetector-fp32.tflite \
             --expected-sha256 "$PALM_DETECTOR_SHA256" \
             --calibration-dir build/frames-calibration \
             --validation-dir build/frames-heldout \
             --calibration-limit "$CAL_MAX" --validation-limit "$HELD_MAX" \
-            --seed "$SEED" --num-threads 4 \
+            --seed "$SEED" --num-threads 4 --detect-threshold "$PALM_THRESHOLD" \
             --output build/HandDetector-int8-litert-ptq.tflite \
             --report build/HandDetector-int8-litert-ptq.report.json
 
@@ -536,7 +544,8 @@ jobs:
               graph = report.get("operator_graph_audit") or {}
               print(
                   "::notice title=Palm detector INT8::"
-                  f"status={report.get('status')} frames={parity.get('frame_count')} "
+                  f"status={report.get('status')} thr={report.get('detect_threshold')} "
+                  f"cal_frames={report.get('calibration_frames')} frames={parity.get('frame_count')} "
                   f"with_fp32_detection={parity.get('frames_with_fp32_detection')} "
                   f"retention_pct={parity.get('same_anchor_retention_percent')} "
                   f"score_drift_mean={parity.get('score_drift_mean')} p95={parity.get('score_drift_p95')} "
