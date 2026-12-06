@@ -125,19 +125,17 @@ def dequantize_output(value, detail: dict):
 
 
 def classify_outputs(details: list[dict]) -> tuple[dict, dict]:
-    """Return (box_coords_detail, box_scores_detail) by last dimension (18 and 1)."""
-    boxes = [d for d in details if list(d["shape"])[-1:] == [BOX_VALUES]]
-    scores = [d for d in details if list(d["shape"])[-1:] == [1]]
+    """Return box/score tensors only when their complete Palm output shapes match."""
+    expected_boxes = [1, EXPECTED_ANCHORS, BOX_VALUES]
+    expected_scores = [1, EXPECTED_ANCHORS, 1]
+    shapes = [list(detail.get("shape", [])) for detail in details]
+    boxes = [detail for detail, shape in zip(details, shapes) if shape == expected_boxes]
+    scores = [detail for detail, shape in zip(details, shapes) if shape == expected_scores]
     if len(details) != 2 or len(boxes) != 1 or len(scores) != 1:
         raise RuntimeError(
-            "Palm detector must expose exactly one [1,N,18] box tensor and one [1,N,1] score tensor; "
-            f"got shapes {[list(d['shape']) for d in details]}."
+            "Palm detector must expose exactly [1,2944,18] box coordinates and "
+            f"[1,2944,1] scores; got shapes {shapes}."
         )
-    for detail in (boxes[0], scores[0]):
-        if list(detail["shape"])[:2] != [1, EXPECTED_ANCHORS]:
-            raise RuntimeError(
-                f"Palm detector anchor count must be {EXPECTED_ANCHORS}, got shape {list(detail['shape'])}."
-            )
     return boxes[0], scores[0]
 
 

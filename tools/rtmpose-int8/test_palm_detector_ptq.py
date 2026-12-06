@@ -142,6 +142,23 @@ class QuantizationMathTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             palm.classify_outputs([a, {"name": "z", "shape": [1, 100, 18]}])
 
+    def test_output_classifier_rejects_wrong_rank_and_extra_dimensions(self):
+        valid_scores = {"name": "scores", "shape": [1, palm.EXPECTED_ANCHORS, 1]}
+        wrong_rank_boxes = {
+            "name": "boxes",
+            "shape": [1, palm.EXPECTED_ANCHORS, palm.BOX_VALUES, 1],
+        }
+        with self.assertRaisesRegex(RuntimeError, "complete"):
+            palm.classify_outputs([valid_scores, wrong_rank_boxes])
+
+        wrong_rank_scores = {"name": "scores", "shape": [1, palm.EXPECTED_ANCHORS, 1, 1]}
+        valid_boxes = {
+            "name": "boxes",
+            "shape": [1, palm.EXPECTED_ANCHORS, palm.BOX_VALUES],
+        }
+        with self.assertRaisesRegex(RuntimeError, "complete"):
+            palm.classify_outputs([valid_boxes, wrong_rank_scores])
+
 
 class ParityMetricTests(unittest.TestCase):
     def frame(self, delta_center=0.0, score_delta=0.0, int8_logit=None, top_k=8, delta_size=0.0, delta_keypoint=0.0):

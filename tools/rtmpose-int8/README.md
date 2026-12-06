@@ -171,7 +171,10 @@ The Qualcomm palm detector pinned by `litert-dsp-probe` ships float32 I/O, which
 QNN DSP backend rejects, so it needs its own INT8 build. `quantize_palm_detector_litert_ptq.py`
 runs static `static_wi8_ai8` PTQ on whole letterboxed 256x256 frames (RGB, bilinear resize,
 centred black padding), because that is the detector's input. Calibration uses Open Images
-`train`; held-out parity uses source-disjoint `validation` frames.
+`train`; held-out parity uses source-disjoint `validation` frames. The FP32 and INT8
+interpreter outputs must retain the exact tensor shapes `[1,2944,18]` for box/auxiliary
+coordinates and `[1,2944,1]` for scores; tensors with extra dimensions or altered rank are
+rejected rather than flattened into a misleading comparison.
 
 ### Verified-negative false-positive evaluation
 
