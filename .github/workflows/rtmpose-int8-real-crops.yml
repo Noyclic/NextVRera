@@ -547,6 +547,9 @@ jobs:
                   f"status={report.get('status')} thr={report.get('detect_threshold')} "
                   f"cal_frames={report.get('calibration_frames')} frames={parity.get('frame_count')} "
                   f"with_fp32_detection={parity.get('frames_with_fp32_detection')} "
+                  f"frame_recall_pct={parity.get('frame_recall_percent')} "
+                  f"fp32_frames_at_thr={parity.get('frames_fp32_at_or_above_threshold')} "
+                  f"int8_only_frames={parity.get('frames_int8_only_above_threshold')} "
                   f"retention_pct={parity.get('same_anchor_retention_percent')} "
                   f"score_drift_mean={parity.get('score_drift_mean')} p95={parity.get('score_drift_p95')} "
                   f"center_drift_mean={parity.get('center_drift_mean')} p95={parity.get('center_drift_p95')} "
@@ -556,6 +559,16 @@ jobs:
               )
               for error in (report.get("errors") or [])[:8]:
                   print(f"::error title=Palm detector INT8 gate::{esc(error)}")
+              quant = (report.get("int8_output_quantization") or {}).get("box_scores") or {}
+              logits = report.get("fp32_score_logit_stats") or {}
+              print(
+                  "::notice title=Palm detector score output::"
+                  f"int8_scale={quant.get('scale')} zero_point={quant.get('zero_point')} "
+                  f"representable=[{quant.get('representable_min')}, {quant.get('representable_max')}] "
+                  f"fp32_logits min={logits.get('min')} max={logits.get('max')} "
+                  f"p1={logits.get('p1')} p50={logits.get('p50')} p99={logits.get('p99')} p99_9={logits.get('p99_9')} "
+                  f"abs_gt16={logits.get('fraction_abs_above_16')} below_m30={logits.get('fraction_below_minus_30')}"
+              )
           PY
 
       - name: Upload palm-detector candidate and report

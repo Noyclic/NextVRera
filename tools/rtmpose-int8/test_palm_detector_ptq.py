@@ -180,6 +180,28 @@ class ParityMetricTests(unittest.TestCase):
         lost = palm.aggregate_detector_parity([self.frame(int8_logit=-5.0) for _ in range(25)])
         self.assertTrue(any("retention" in e for e in palm.detector_gate_errors(lost, palm.DEFAULT_THRESHOLDS)))
 
+    def test_frame_level_recall_and_extra_detections(self):
+        kept = self.frame()                      # FP32 and INT8 both fire
+        lost = self.frame(int8_logit=-5.0)       # FP32 fires, INT8 does not
+        fp_boxes, fp_scores = boxes_scores()
+        q_scores = fp_scores.copy()
+        q_scores[9] = 8.0                        # INT8-only detection
+        extra = palm.frame_metrics(fp_boxes, fp_scores, fp_boxes, q_scores, 8, 0.5)
+        agg = palm.aggregate_detector_parity([kept, lost, extra], 0.5)
+        self.assertEqual(agg["frames_fp32_at_or_above_threshold"], 2)
+        self.assertEqual(agg["frame_recall_percent"], 50.0)
+        self.assertEqual(agg["frames_int8_only_above_threshold"], 1)
+        self.assertNotIn("frame_recall_percent", palm.aggregate_detector_parity([kept]))
+
+    def test_logit_stats_and_output_quantization_info(self):
+        stats = palm.score_logit_stats(np.array([-100.0, -20.0, 0.0, 20.0, 5.0]))
+        self.assertEqual((stats["min"], stats["max"]), (-100.0, 20.0))
+        self.assertAlmostEqual(stats["fraction_abs_above_16"], 3 / 5)
+        info = palm.output_quantization_info(
+            {"name": "s", "dtype": np.int8, "quantization_parameters": {"scales": [0.5], "zero_points": [0]}}
+        )
+        self.assertEqual((info["representable_min"], info["representable_max"]), (-64.0, 63.5))
+
     def test_too_few_detection_frames_cannot_pass(self):
         agg = palm.aggregate_detector_parity([self.frame() for _ in range(3)])
         errors = palm.detector_gate_errors(agg, palm.DEFAULT_THRESHOLDS)

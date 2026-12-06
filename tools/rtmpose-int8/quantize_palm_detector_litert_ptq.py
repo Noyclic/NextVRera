@@ -144,7 +144,42 @@ def frame_metrics(fp32_boxes, fp32_scores, int8_boxes, int8_scores, top_k: int, 
     }
 
 
-def aggregate_detector_parity(frames: list[dict]) -> dict:
+def output_quantization_info(detail: dict) -> dict:
+    """Affine parameters and the representable value range of a quantized output tensor."""
+    import numpy as np
+
+    dtype = np.dtype(detail["dtype"])
+    if dtype.kind == "f":
+        return {"dtype": dtype.name}
+    scale, zero_point = affine_params(detail)
+    info = np.iinfo(dtype)
+    return {
+        "dtype": dtype.name,
+        "scale": scale,
+        "zero_point": zero_point,
+        "representable_min": (info.min - zero_point) * scale,
+        "representable_max": (info.max - zero_point) * scale,
+    }
+
+
+def score_logit_stats(logits) -> dict:
+    """Distribution of the FP32 score logits seen on the held-out frames."""
+    import numpy as np
+
+    flat = np.asarray(logits, dtype=np.float64).reshape(-1)
+    quantiles = np.percentile(flat, [0.1, 1, 50, 99, 99.9])
+    return {
+        "count": int(flat.size),
+        "min": float(flat.min()),
+        "max": float(flat.max()),
+        "p0_1": float(quantiles[0]), "p1": float(quantiles[1]), "p50": float(quantiles[2]),
+        "p99": float(quantiles[3]), "p99_9": float(quantiles[4]),
+        "fraction_abs_above_16": float(np.mean(np.abs(flat) > 16.0)),
+        "fraction_below_minus_30": float(np.mean(flat < -30.0)),
+    }
+
+
+def aggregate_detector_parity(frames: list[dict], threshold: float | None = None) -> dict:
     import numpy as np
 
     anchors = [item for frame in frames for item in frame["anchors"]]
@@ -153,7 +188,22 @@ def aggregate_detector_parity(frames: list[dict]) -> dict:
         values = [item[key] for item in anchors]
         return float(fn(values)) if values else None
 
+    frame_level: dict = {}
+    if threshold is not None:
+        positives = [f for f in frames if f["fp32_top_prob"] >= threshold]
+        frame_level = {
+            "frames_fp32_at_or_above_threshold": len(positives),
+            # What the app actually needs: is a hand still found in the frame at its threshold?
+            "frame_recall_percent": (
+                100.0 * sum(1 for f in positives if f["int8_top_prob"] >= threshold) / len(positives)
+                if positives else None
+            ),
+            "frames_int8_only_above_threshold": sum(
+                1 for f in frames if f["int8_top_prob"] >= threshold and f["fp32_top_prob"] < threshold
+            ),
+        }
     return {
+        **frame_level,
         "frame_count": len(frames),
         "frames_with_fp32_detection": sum(1 for f in frames if f["fp32_detection"]),
         "compared_anchor_count": len(anchors),
@@ -438,11 +488,18 @@ def main() -> int:
         report["operator_graph_audit"] = {k: v for k, v in graph.items() if k != "operators"}
         errors.extend(graph.get("errors", []))
 
+        report["int8_output_quantization"] = {
+            "box_coords": output_quantization_info(int8_boxes_d),
+            "box_scores": output_quantization_info(int8_scores_d),
+            "input": output_quantization_info(int8_inputs[0]),
+        }
         frames = []
+        fp32_logits = []
         for path in validation_paths:
             frame = load_frame(path)
             fp32.set_tensor(fp32_inputs[0]["index"], frame)
             fp32.invoke()
+            fp32_logits.append(np.asarray(fp32.get_tensor(fp32_scores_d["index"])[0], dtype=np.float32).reshape(-1))
             int8.set_tensor(int8_inputs[0]["index"], quantize_input(frame, int8_inputs[0]))
             int8.invoke()
             frames.append(frame_metrics(
@@ -451,8 +508,9 @@ def main() -> int:
                 dequantize_output(int8.get_tensor(int8_scores_d["index"]), int8_scores_d)[0],
                 args.top_k, args.detect_threshold,
             ))
-        aggregate = aggregate_detector_parity(frames)
+        aggregate = aggregate_detector_parity(frames, args.detect_threshold)
         report["parity_vs_fp32"] = aggregate
+        report["fp32_score_logit_stats"] = score_logit_stats(np.concatenate(fp32_logits))
         parity_errors = detector_gate_errors(aggregate, thresholds)
         report["parity_gate_passed"] = not parity_errors
         errors.extend(parity_errors)
