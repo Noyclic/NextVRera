@@ -265,6 +265,9 @@ def main() -> int:
     )
     calibration_paths = [item["path"] for item in calibration_entries]
     validation_paths = [item["path"] for item in validation_entries]
+    import export_rtmpose_hand_int8 as _export_module
+    # 16-bit tensors are accepted only while measuring a diagnostic recipe.
+    _export_module.DIAGNOSTIC_ALLOW_INT16 = args.recipe in DIAGNOSTIC_RECIPES
     report = {
         "status": "FAILED",
         "runtime_eligible": False,

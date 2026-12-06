@@ -1,5 +1,9 @@
 import unittest
 
+import numpy as np
+
+import export_rtmpose_hand_int8 as export_module
+
 from quantize_rtmpose_hand_litert_ptq import (
     ALLOWED_RECIPES,
     DEFAULT_RECIPE,
@@ -31,6 +35,31 @@ class QuantizerRecipeStatusTests(unittest.TestCase):
     def test_smoke_never_becomes_runtime_pending(self):
         for name in ALLOWED_RECIPES:
             self.assertEqual(resolve_status(name, [], True), "SMOKE_ONLY_NOT_FOR_RUNTIME")
+
+
+class DiagnosticInt16GuardTests(unittest.TestCase):
+    DETAIL = {
+        "dtype": np.int16,
+        "quantization_parameters": {"scales": [0.5], "zero_points": [0]},
+    }
+
+    def tearDown(self):
+        export_module.DIAGNOSTIC_ALLOW_INT16 = False
+
+    def test_int16_is_rejected_by_default(self):
+        self.assertFalse(export_module.DIAGNOSTIC_ALLOW_INT16)
+        with self.assertRaises(RuntimeError):
+            export_module.dequantize_output(np.array([[2, -4]], dtype=np.int16), self.DETAIL)
+        record = export_module.tensor_record({**self.DETAIL, "name": "t", "shape": [1, 2]})
+        self.assertFalse(record["has_valid_affine_quantization"])
+
+    def test_int16_is_dequantized_only_when_the_diagnostic_flag_is_set(self):
+        export_module.DIAGNOSTIC_ALLOW_INT16 = True
+        out = export_module.dequantize_output(np.array([[2, -4]], dtype=np.int16), self.DETAIL)
+        self.assertEqual(out.tolist(), [[1.0, -2.0]])
+        quantized = export_module.quantize_input(np.array([1.0, -2.0], dtype=np.float32), {**self.DETAIL, "dtype": np.int16})
+        self.assertEqual(quantized.dtype, np.int16)
+        self.assertEqual(quantized.tolist(), [2, -4])
 
 
 if __name__ == "__main__":
