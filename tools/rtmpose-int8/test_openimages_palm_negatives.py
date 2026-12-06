@@ -134,6 +134,13 @@ class NegativePalmFramePreparationTests(unittest.TestCase):
             result = negative.prepare_negative_frames(eligible, hand_mid, summary, images, root / "frames", 2)
             self.assertEqual(result["frame_count"], 2)
             self.assertEqual(result["negative_evidence"]["confidence"], 0)
+            self.assertEqual(
+                result["negative_evidence"]["accepted_sources"],
+                ["crowdsource-verification", "verification"],
+            )
+            self.assertTrue(all(frame["negative_confidence"] == 0 for frame in result["frames"]))
+            self.assertTrue(all(frame["negative_sources"] for frame in result["frames"]))
+            self.assertTrue(all(frame["license_canonical"] == "cc by 2.0" for frame in result["frames"]))
             self.assertEqual(set(result["source_image_ids"]), {"neg-a", "neg-b"})
             self.assertTrue((root / "frames" / negative.NEGATIVE_MANIFEST_NAME).is_file())
             with Image.open(root / "frames" / "neg-a.png") as image:

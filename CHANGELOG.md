@@ -22,6 +22,9 @@
 - Aligned the Palm positive decision threshold default with the app setting (0.95), and made false-alarm comparison use the configured threshold instead of a hard-coded 0.95.
 - Required at least 32 human-verified no-hand frames for any candidate evaluation; the diagnostic FPR remains reported-only until the project owner chooses a quality limit.
 - Validated positive and negative manifests against file inventory, safe paths, unique source IDs, frame counts, and per-frame SHA-256; evaluation sampling now uses only manifest-listed frames.
+- Hardened negative-manifest acceptance to require frame-by-frame confidence=0, allowed verification sources, consistent Human hand class/split, matching license and zero-rotation metadata, and valid attribution URLs; the aggregate source list must equal the observed per-frame source union.
+- Hardened shared frame-manifest validation with strict JSON types, symlink/path-escape rejection, exact PNG inventory matching, and regression tests for untracked files and incomplete/forged per-frame provenance.
+- Updated the Palm regression workflow triggers so changes to the negative-frame generator and its tests also rerun the provenance suite.
 - Set score-logit clip=16 as the quantizer CLI default as well as the workflow default; explicit clip=0 runs are rejected as diagnostic-only.
 - Removed a duplicated float-output gate test and added threshold and manifest-tampering/sampling regression cases.
 

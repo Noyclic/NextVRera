@@ -189,7 +189,18 @@ non-zero rotation, or missing attribution.
 The negative images use the same whole-frame 256x256 RGB letterbox transform as
 the positive Palm validation frames. The positive decision threshold defaults to 0.95,
 matching the app threshold; it remains configurable for diagnostics. Their source IDs and per-image provenance
-are kept in a dedicated negative manifest. The INT8 evaluator reports FP32 and
+are kept in a dedicated negative manifest. The PTQ reader now validates the evidence
+on every frame independently: integer confidence must be exactly zero; source
+split, Human hand label/MID, and the per-frame verification-source list must agree
+with the aggregate manifest; the aggregate source list must equal the union of
+sources actually observed on the selected frames. Each record must also carry
+a valid zero-degree rotation, matching allowed-license metadata, author/title,
+and HTTP(S) source and landing-page attribution. The validator rejects missing,
+duplicate, unsupported, or aggregate-only evidence rather than trusting a
+manifest-wide allowlist. It also checks that the PNG inventory exactly matches
+the manifest and rejects symlinks, path escapes, stale extra PNGs, and changed
+hashes. These checks establish internal consistency of the supplied manifest;
+they do not cryptographically authenticate upstream Open Images CSVs. The INT8 evaluator reports FP32 and
 INT8 false-positive frame rates at 0.95, plus a threshold sweep, separately from
 the positive parity metrics. This is diagnostic reporting only until the project
 sets and validates a negative-FPR acceptance threshold. Image-level class

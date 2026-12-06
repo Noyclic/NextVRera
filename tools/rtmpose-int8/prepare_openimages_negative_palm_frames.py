@@ -280,7 +280,7 @@ def prepare_negative_frames(
             "label_name": "Human hand",
             "label_mid": hand_mid,
             "confidence": 0,
-            "accepted_sources": sorted(HUMAN_VERIFICATION_SOURCES),
+            "accepted_sources": sorted({source for frame in frames for source in frame["negative_sources"]}),
             "annotation_semantics": "explicit human-verified negative label; missing annotation is not negative evidence",
         },
         "source_summary": summary,

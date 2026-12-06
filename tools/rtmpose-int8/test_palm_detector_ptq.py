@@ -294,15 +294,41 @@ class NegativeMetricsTests(unittest.TestCase):
                 "format": "NextVRera Open Images human-verified negative palm-detector frames",
                 "version": 1,
                 "split": "validation",
+                "input_size": palm.INPUT_SIZE,
+                "preprocessing": "RGB letterbox 256x256",
                 "source_image_ids": ["n1"],
                 "frame_count": 1,
                 "negative_evidence": {
-                    "label_name": "Human hand", "confidence": 0,
+                    "label_name": "Human hand",
+                    "label_mid": "/m/hand",
+                    "confidence": 0,
                     "accepted_sources": ["verification"],
+                    "annotation_semantics": (
+                        "explicit human-verified negative label; missing annotation is not negative evidence"
+                    ),
+                },
+                "source_summary": {
+                    "split": "validation",
+                    "label_name": "Human hand",
+                    "label_mid": "/m/hand",
+                    "allowed_license": "CC BY 2.0",
                 },
                 "frames": [{
-                    "source_image_id": "n1", "file": "n1.png",
+                    "source_image_id": "n1",
+                    "file": "n1.png",
                     "sha256": hashlib.sha256(payload).hexdigest(),
+                    "source_split": "validation",
+                    "label_name": "Human hand",
+                    "label_mid": "/m/hand",
+                    "negative_confidence": 0,
+                    "negative_sources": ["verification"],
+                    "license": "CC BY 2.0",
+                    "license_canonical": "cc by 2.0",
+                    "author": "Test author",
+                    "title": "Test image",
+                    "original_url": "https://images.example/n1.jpg",
+                    "original_landing_url": "https://example.test/n1",
+                    "rotation": 0,
                 }],
             }
             path.write_text(json.dumps(base), encoding="utf-8")
@@ -312,6 +338,7 @@ class NegativeMetricsTests(unittest.TestCase):
             (root / "n1.png").write_bytes(b"tampered-negative-frame")
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                 palm.read_negative_frames_manifest(root, "validation", {"train1"})
+            (root / "n1.png").write_bytes(payload)
             for evidence in (
                 {"label_name": "Human hand", "confidence": 1, "accepted_sources": ["verification"]},
                 {"label_name": "Human hand", "confidence": 0, "accepted_sources": ["machine"]},
@@ -321,6 +348,98 @@ class NegativeMetricsTests(unittest.TestCase):
                 path.write_text(json.dumps(bad), encoding="utf-8")
                 with self.assertRaises(ValueError):
                     palm.read_negative_frames_manifest(root, "validation", set())
+
+    def test_negative_manifest_rejects_missing_or_invalid_per_frame_provenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = b"verified-negative-png"
+            (root / "n1.png").write_bytes(payload)
+            path = root / palm.NEGATIVE_FRAMES_MANIFEST_NAME
+            base = {
+                "format": "NextVRera Open Images human-verified negative palm-detector frames",
+                "version": 1,
+                "split": "validation",
+                "input_size": palm.INPUT_SIZE,
+                "preprocessing": "RGB letterbox 256x256",
+                "source_image_ids": ["n1"],
+                "frame_count": 1,
+                "negative_evidence": {
+                    "label_name": "Human hand",
+                    "label_mid": "/m/hand",
+                    "confidence": 0,
+                    "accepted_sources": ["verification"],
+                    "annotation_semantics": (
+                        "explicit human-verified negative label; missing annotation is not negative evidence"
+                    ),
+                },
+                "source_summary": {
+                    "split": "validation",
+                    "label_name": "Human hand",
+                    "label_mid": "/m/hand",
+                    "allowed_license": "CC BY 2.0",
+                },
+                "frames": [{
+                    "source_image_id": "n1",
+                    "file": "n1.png",
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                    "source_split": "validation",
+                    "label_name": "Human hand",
+                    "label_mid": "/m/hand",
+                    "negative_confidence": 0,
+                    "negative_sources": ["verification"],
+                    "license": "CC BY 2.0",
+                    "license_canonical": "cc by 2.0",
+                    "author": "Test author",
+                    "title": "Test image",
+                    "original_url": "https://images.example/n1.jpg",
+                    "original_landing_url": "https://example.test/n1",
+                    "rotation": 0,
+                }],
+            }
+            mutations = (
+                ("missing confidence", lambda frame: frame.pop("negative_confidence")),
+                ("positive confidence", lambda frame: frame.update(negative_confidence=1)),
+                ("boolean confidence", lambda frame: frame.update(negative_confidence=False)),
+                ("missing sources", lambda frame: frame.pop("negative_sources")),
+                ("empty sources", lambda frame: frame.update(negative_sources=[])),
+                ("machine source", lambda frame: frame.update(negative_sources=["machine"])),
+                ("unlisted source", lambda frame: frame.update(negative_sources=["crowdsource-verification"])),
+                ("wrong label", lambda frame: frame.update(label_name="Person")),
+                ("wrong label ID", lambda frame: frame.update(label_mid="/m/person")),
+                ("wrong split", lambda frame: frame.update(source_split="train")),
+                ("nonzero rotation", lambda frame: frame.update(rotation=90)),
+                ("boolean rotation", lambda frame: frame.update(rotation=False)),
+                ("missing author", lambda frame: frame.pop("author")),
+                ("bad attribution URL", lambda frame: frame.update(original_url="file:///tmp/image.jpg")),
+                ("wrong license", lambda frame: frame.update(license="CC BY-NC 4.0")),
+            )
+            for name, mutate in mutations:
+                with self.subTest(case=name):
+                    candidate = json.loads(json.dumps(base))
+                    mutate(candidate["frames"][0])
+                    path.write_text(json.dumps(candidate), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        palm.read_negative_frames_manifest(root, "validation", set())
+
+            candidate = json.loads(json.dumps(base))
+            candidate["negative_evidence"]["accepted_sources"] = [
+                "verification", "crowdsource-verification"
+            ]
+            path.write_text(json.dumps(candidate), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "exactly match"):
+                palm.read_negative_frames_manifest(root, "validation", set())
+
+            candidate = json.loads(json.dumps(base))
+            candidate["negative_evidence"]["accepted_sources"] = ["verification", "verification"]
+            path.write_text(json.dumps(candidate), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicated"):
+                palm.read_negative_frames_manifest(root, "validation", set())
+
+            candidate = json.loads(json.dumps(base))
+            candidate["source_summary"]["label_mid"] = "/m/person"
+            path.write_text(json.dumps(candidate), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "source_summary"):
+                palm.read_negative_frames_manifest(root, "validation", set())
 
     def test_negative_manifest_must_not_overlap_positive_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -381,6 +500,10 @@ class CalibrationAndSamplingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 palm.read_frames_manifest(root, "train")
             self.assertEqual(palm.read_frames_manifest(root, "validation")["split"], "validation")
+            (root / "untracked.png").write_bytes(b"not-in-manifest")
+            with self.assertRaisesRegex(ValueError, "untracked"):
+                palm.read_frames_manifest(root, "validation")
+            (root / "untracked.png").unlink()
             (root / "valid-image.png").write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                 palm.read_frames_manifest(root, "validation")

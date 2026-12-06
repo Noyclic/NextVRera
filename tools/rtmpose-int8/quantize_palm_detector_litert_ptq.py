@@ -313,75 +313,211 @@ NEGATIVE_FRAMES_MANIFEST_NAME = "openimages_negative_palm_frames_manifest.json"
 
 
 def validate_frame_manifest_files(directory: Path, manifest: dict, expected_split: str, label: str) -> list[Path]:
-    """Fail closed on incomplete, path-unsafe, untracked, or modified frame artifacts."""
+    """Fail closed on malformed, path-unsafe, untracked, or modified frame artifacts."""
     if not isinstance(manifest, dict):
         raise ValueError(f"{label} manifest must be a JSON object.")
+    manifest_format = manifest.get("format")
     if manifest.get("split") != expected_split:
         raise ValueError(f"{label} frames must use {expected_split!r}, got {manifest.get('split')!r}.")
-    if manifest.get("version") != 1 or not str(manifest.get("format", "")).startswith("NextVRera Open Images"):
+    if (
+        type(manifest.get("version")) is not int
+        or manifest.get("version") != 1
+        or not isinstance(manifest_format, str)
+        or not manifest_format.startswith("NextVRera Open Images")
+    ):
         raise ValueError(f"{label} manifest format/version is not supported.")
     source_ids = manifest.get("source_image_ids")
     if not isinstance(source_ids, list) or not source_ids:
         raise ValueError(f"{label} manifest must contain a non-empty source_image_ids list.")
-    if any(not isinstance(value, str) or not value or Path(value).name != value
-           or "/" in value or "\\" in value for value in source_ids):
+    if any(
+        not isinstance(value, str)
+        or not value
+        or value != value.strip()
+        or value in {".", ".."}
+        or Path(value).name != value
+        or "/" in value
+        or "\\" in value
+        for value in source_ids
+    ):
         raise ValueError(f"{label} manifest contains an unsafe source image ID.")
     if len(source_ids) != len(set(source_ids)):
         raise ValueError(f"{label} manifest contains duplicate source image IDs.")
-    if isinstance(manifest.get("frame_count"), bool) or manifest.get("frame_count") != len(source_ids):
+    if type(manifest.get("frame_count")) is not int or manifest.get("frame_count") != len(source_ids):
         raise ValueError(f"{label} frame_count does not match source_image_ids.")
     records = manifest.get("frames")
     if not isinstance(records, list) or len(records) != len(source_ids):
         raise ValueError(f"{label} frame records do not match source_image_ids.")
+
     expected_ids = set(source_ids)
     seen_ids, seen_files, paths = set(), set(), []
+    resolved_directory = directory.resolve()
     for record in records:
         if not isinstance(record, dict):
             raise ValueError(f"{label} manifest contains a malformed frame record.")
         image_id = record.get("source_image_id")
         filename = record.get("file")
         digest = record.get("sha256")
-        if image_id not in expected_ids or image_id in seen_ids:
+        if not isinstance(image_id, str) or image_id not in expected_ids or image_id in seen_ids:
             raise ValueError(f"{label} manifest contains an unknown or duplicate frame source ID.")
-        if not isinstance(filename, str) or filename != f"{image_id}.png" or filename in seen_files:
+        if (
+            not isinstance(filename, str)
+            or filename != f"{image_id}.png"
+            or Path(filename).name != filename
+            or "/" in filename
+            or "\\" in filename
+            or filename in seen_files
+        ):
             raise ValueError(f"{label} manifest contains an unsafe or duplicate frame filename.")
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest.lower()):
             raise ValueError(f"{label} manifest contains an invalid SHA-256 for {filename}.")
         frame_path = directory / filename
+        if frame_path.is_symlink():
+            raise ValueError(f"{label} frame must not be a symbolic link: {filename}.")
         if not frame_path.is_file():
             raise FileNotFoundError(f"{label} frame is missing: {frame_path}")
+        if frame_path.resolve().parent != resolved_directory:
+            raise ValueError(f"{label} frame escapes its manifest directory: {filename}.")
         if sha256_file(frame_path).lower() != digest.lower():
             raise ValueError(f"{label} frame SHA-256 mismatch for {filename}.")
         seen_ids.add(image_id)
         seen_files.add(filename)
         paths.append(frame_path)
+
     if seen_ids != expected_ids:
         raise ValueError(f"{label} manifest frame source IDs are incomplete.")
+    actual_pngs = {item.name for item in directory.iterdir() if item.suffix.casefold() == ".png"}
+    if actual_pngs != seen_files:
+        extra = sorted(actual_pngs - seen_files)
+        missing = sorted(seen_files - actual_pngs)
+        raise ValueError(
+            f"{label} frame inventory differs from the manifest "
+            f"(untracked={extra[:5]}, missing={missing[:5]})."
+        )
     return sorted(paths)
 
 
+def _require_manifest_text(value, field: str, frame_id: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Negative frame {frame_id!r} has missing/invalid {field} provenance.")
+    return value.strip()
+
+
+def _validate_human_verification_sources(value, field: str, frame_id: str = "manifest") -> set[str]:
+    allowed_sources = {"verification", "crowdsource-verification"}
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(not isinstance(item, str) or item not in allowed_sources for item in value)
+        or len(value) != len(set(value))
+    ):
+        raise ValueError(
+            f"Negative frame {frame_id!r} has missing, duplicated, or unsupported {field} evidence sources."
+        )
+    return set(value)
+
+
 def read_negative_frames_manifest(directory: Path, expected_split: str, excluded_source_ids: set[str]) -> dict:
+    """Validate both the negative-frame bytes and every frame's human-label provenance."""
     path = directory / NEGATIVE_FRAMES_MANIFEST_NAME
     if not path.is_file():
         raise FileNotFoundError(f"Missing {NEGATIVE_FRAMES_MANIFEST_NAME} in {directory}.")
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    evidence = manifest.get("negative_evidence") if isinstance(manifest, dict) else None
+    if not isinstance(manifest, dict):
+        raise ValueError("Negative frames manifest must be a JSON object.")
+    if manifest.get("input_size") != INPUT_SIZE:
+        raise ValueError(f"Negative frames must use {INPUT_SIZE}x{INPUT_SIZE} detector inputs.")
+    preprocessing = manifest.get("preprocessing")
+    if not isinstance(preprocessing, str) or not preprocessing.strip():
+        raise ValueError("Negative frames manifest lacks its preprocessing description.")
+
+    evidence = manifest.get("negative_evidence")
     if not isinstance(evidence, dict):
         raise ValueError("Negative frames lack explicit human-verified confidence=0 evidence for Human hand.")
-    accepted = evidence.get("accepted_sources")
+    label_mid = evidence.get("label_mid")
+    accepted_sources = _validate_human_verification_sources(
+        evidence.get("accepted_sources"), "aggregate"
+    )
     if (
         evidence.get("label_name") != "Human hand"
+        or type(evidence.get("confidence")) is not int
         or evidence.get("confidence") != 0
-        or not isinstance(accepted, list)
-        or not accepted
-        or not set(accepted).issubset({"verification", "crowdsource-verification"})
+        or not isinstance(label_mid, str)
+        or not label_mid.strip()
+        or evidence.get("annotation_semantics")
+        != "explicit human-verified negative label; missing annotation is not negative evidence"
     ):
         raise ValueError("Negative frames lack explicit human-verified confidence=0 evidence for Human hand.")
-    source_ids = manifest.get("source_image_ids", [])
-    overlap = set(source_ids) & excluded_source_ids if isinstance(source_ids, list) else set()
+
+    source_summary = manifest.get("source_summary")
+    if (
+        not isinstance(source_summary, dict)
+        or source_summary.get("split") != expected_split
+        or source_summary.get("label_name") != "Human hand"
+        or source_summary.get("label_mid") != label_mid
+    ):
+        raise ValueError("Negative frames source_summary does not match the verified label/split provenance.")
+    allowed_license = _require_manifest_text(
+        source_summary.get("allowed_license"), "source_summary.allowed_license", "manifest"
+    )
+    import prepare_openimages_hand_rois as roi_tool
+    from urllib.parse import urlparse
+
+    canonical_allowed_license = roi_tool.canonical_license(allowed_license)
+    if not canonical_allowed_license:
+        raise ValueError("Negative frames manifest has an empty canonical allowed license.")
+
+    # Validate file bytes and frame inventory before trusting any per-frame metadata.
+    validate_frame_manifest_files(directory, manifest, expected_split, "Negative")
+    observed_sources: set[str] = set()
+    for record in manifest["frames"]:
+        image_id = record["source_image_id"]
+        if record.get("source_split") != expected_split:
+            raise ValueError(f"Negative frame {image_id!r} has the wrong source split.")
+        if record.get("label_name") != "Human hand" or record.get("label_mid") != label_mid:
+            raise ValueError(f"Negative frame {image_id!r} has inconsistent Human hand label provenance.")
+        confidence = record.get("negative_confidence")
+        if type(confidence) is not int or confidence != 0:
+            raise ValueError(f"Negative frame {image_id!r} must carry explicit integer confidence=0 evidence.")
+        frame_sources = _validate_human_verification_sources(
+            record.get("negative_sources"), "per-frame", image_id
+        )
+        if not frame_sources.issubset(accepted_sources):
+            raise ValueError(f"Negative frame {image_id!r} uses a source absent from aggregate provenance.")
+        observed_sources.update(frame_sources)
+
+        license_name = _require_manifest_text(record.get("license"), "license", image_id)
+        license_canonical = _require_manifest_text(
+            record.get("license_canonical"), "license_canonical", image_id
+        )
+        if (
+            roi_tool.canonical_license(license_name) != canonical_allowed_license
+            or license_canonical != canonical_allowed_license
+        ):
+            raise ValueError(f"Negative frame {image_id!r} does not match the manifest's allowed license.")
+        _require_manifest_text(record.get("author"), "author", image_id)
+        _require_manifest_text(record.get("title"), "title", image_id)
+        for field in ("original_url", "original_landing_url"):
+            url = _require_manifest_text(record.get(field), field, image_id)
+            parsed = urlparse(url)
+            if parsed.scheme.casefold() not in {"http", "https"} or not parsed.netloc:
+                raise ValueError(f"Negative frame {image_id!r} has an invalid {field} attribution URL.")
+        rotation = record.get("rotation")
+        if (
+            isinstance(rotation, bool)
+            or not isinstance(rotation, (int, float))
+            or not math.isfinite(float(rotation))
+            or float(rotation) != 0.0
+        ):
+            raise ValueError(f"Negative frame {image_id!r} must have verified zero-degree source rotation.")
+
+    if observed_sources != accepted_sources:
+        raise ValueError(
+            "Negative frames aggregate accepted_sources must exactly match sources observed on individual frames."
+        )
+    source_ids = manifest["source_image_ids"]
+    overlap = set(source_ids) & excluded_source_ids
     if overlap:
         raise ValueError(f"Negative frames overlap calibration/positive validation images: {sorted(overlap)[:5]}")
-    validate_frame_manifest_files(directory, manifest, expected_split, "Negative")
     return manifest
 
 
