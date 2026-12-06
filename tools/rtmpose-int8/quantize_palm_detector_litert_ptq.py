@@ -60,11 +60,12 @@ def affine_params(detail: dict) -> tuple[float, int]:
     params = detail.get("quantization_parameters") or {}
     scales = list(params.get("scales", []))
     zero_points = list(params.get("zero_points", []))
-    if len(scales) != 1 or len(zero_points) != 1 or not float(scales[0]) > 0.0:
+    scale = float(scales[0]) if len(scales) == 1 else float("nan")
+    if len(scales) != 1 or len(zero_points) != 1 or not math.isfinite(scale) or scale <= 0.0:
         raise RuntimeError(
-            f"Tensor {detail.get('name')!r} needs one positive per-tensor scale and zero point."
+            f"Tensor {detail.get('name')!r} needs one finite positive per-tensor scale and zero point."
         )
-    return float(scales[0]), int(zero_points[0])
+    return scale, int(zero_points[0])
 
 
 def quantize_input(value, detail: dict):
@@ -495,7 +496,7 @@ def score_output_quantization_gate(detail: dict, clip: float) -> dict:
         )
     if representable_max < float(clip) - half_step:
         errors.append(
-            f"Score output representable maximum {representable_max:.6f} does not cover +{clip:g} "
+            f"Score output positive maximum {representable_max:.6f} does not cover +{clip:g} "
             f"within half an LSB ({half_step:.6f})."
         )
     if scale > maximum_step:

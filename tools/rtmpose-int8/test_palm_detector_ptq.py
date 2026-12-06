@@ -356,6 +356,29 @@ class ScoreClipTests(unittest.TestCase):
         self.assertFalse(gate["passed"])
         self.assertTrue(any("resolution budget" in error for error in gate["errors"]))
 
+    def test_score_output_quantization_gate_rejects_invalid_zero_point(self):
+        detail = {
+            "dtype": np.int8,
+            "quantization_parameters": {"scales": [32.0 / 255.0], "zero_points": [200]},
+        }
+        gate = palm.score_output_quantization_gate(detail, 16.0)
+        self.assertFalse(gate["passed"])
+        self.assertTrue(any("zero-point" in error for error in gate["errors"]))
+
+    def test_score_output_quantization_gate_rejects_non_finite_scale(self):
+        detail = {
+            "dtype": np.int8,
+            "quantization_parameters": {"scales": [float("inf")], "zero_points": [0]},
+        }
+        gate = palm.score_output_quantization_gate(detail, 16.0)
+        self.assertFalse(gate["passed"])
+        self.assertTrue(any("finite positive" in error for error in gate["errors"]))
+
+    def test_score_output_quantization_gate_rejects_float_output(self):
+        detail = {"dtype": np.float32}
+        gate = palm.score_output_quantization_gate(detail, 16.0)
+        self.assertFalse(gate["passed"])
+        self.assertTrue(any("not INT8/UINT8" in error for error in gate["errors"]))
     def test_score_output_quantization_gate_rejects_float_output(self):
         detail = {"dtype": np.float32}
         gate = palm.score_output_quantization_gate(detail, 16.0)
