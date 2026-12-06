@@ -24,6 +24,10 @@ on:
       seed:
         description: "Deterministic sampling seed"
         default: "20261205"
+      sweep:
+        description: "Also run the diagnostic sensitivity sweep (op types left in float; never runtime-eligible)"
+        type: boolean
+        default: false
       recipe:
         description: "Quantization recipe (anything but static_wi8_ai8 is diagnostic only, never runtime-eligible)"
         type: choice
@@ -184,6 +188,7 @@ jobs:
       HELD_MAX: ${{ inputs.heldout_max }}
       SEED: ${{ inputs.seed }}
       RECIPE: ${{ inputs.recipe }}
+      SWEEP: ${{ inputs.sweep }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -286,6 +291,56 @@ jobs:
             --output build/rtmpose-hand-int8-litert-ptq.tflite \
             --report build/rtmpose-hand-int8-litert-ptq.report.json
 
+      - name: Diagnostic sensitivity sweep (op types left in float)
+        if: ${{ always() && inputs.sweep }}
+        timeout-minutes: 80
+        run: |
+          mkdir -p build/sweep
+          .venv-litert-quantizer/bin/python - <<'PY'
+          import collections
+          from ai_edge_litert.interpreter import Interpreter
+
+          ops = Interpreter(model_path="build/rtmpose-hand-fp32.tflite")._get_ops_details()
+          counts = collections.Counter(op["op_name"] for op in ops)
+          print("::notice title=FP32 graph op histogram::" + ", ".join(f"{k}={v}" for k, v in counts.most_common(24)))
+          PY
+          run_config() {
+            name="$1"; ops="$2"
+            .venv-litert-quantizer/bin/python tools/rtmpose-int8/quantize_rtmpose_hand_litert_ptq.py \
+              --fp32-model build/rtmpose-hand-fp32.tflite \
+              --fp32-report build/rtmpose-hand-fp32.report.json \
+              --calibration-dir build/crops-calibration --validation-dir build/crops-heldout \
+              --calibration-limit "$CAL_MAX" --validation-limit "$HELD_MAX" \
+              --seed "$SEED" --num-threads 4 --exclude-ops "$ops" \
+              --output "build/sweep/$name.tflite" --report "build/sweep/$name.report.json" \
+              > "build/sweep/$name.log" 2>&1 || true
+            rm -f "build/sweep/$name.tflite"
+            python - "$name" "$ops" <<'PY'
+          import json, sys
+          from pathlib import Path
+          name, ops = sys.argv[1], sys.argv[2]
+          path = Path(f"build/sweep/{name}.report.json")
+          if not path.is_file():
+              print(f"::warning title=sweep {name}::no report written")
+          else:
+              report = json.loads(path.read_text(encoding="utf-8"))
+              parity = report.get("parity_vs_fp32") or {}
+              errors = report.get("errors") or []
+              hint = "; ".join(str(e)[:90] for e in errors if "Exception" in str(e) or "Error:" in str(e))[:260]
+              print(
+                  f"::notice title=sweep {name} (float: {ops})::mean_px={parity.get('mean_error_px')} "
+                  f"p95_px={parity.get('p95_error_px')} within4px_pct={parity.get('joints_within_4px_percent')} "
+                  f"status={report.get('status')} {hint}"
+              )
+          PY
+          }
+          run_config softmax          SOFTMAX
+          run_config attention        SOFTMAX,BATCH_MATMUL
+          run_config fully_connected  FULLY_CONNECTED
+          run_config attention_fc     SOFTMAX,BATCH_MATMUL,FULLY_CONNECTED
+          run_config silu             LOGISTIC,MUL
+          run_config norm             MEAN,RSQRT,SQUARED_DIFFERENCE,DIV
+
       - name: Publish candidate report
         if: always() && hashFiles('build/rtmpose-hand-int8-litert-ptq.report.json') != ''
         run: |
@@ -368,6 +423,8 @@ jobs:
             build/crops-calibration/openimages_hand_rois_manifest.json
             build/crops-heldout/openimages_hand_rois_manifest.json
             build/quantizer-install.log
+            build/sweep/*.report.json
+            build/sweep/*.log
             build-checkpoint.sha256
           if-no-files-found: warn
           retention-days: 14

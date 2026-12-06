@@ -28,6 +28,13 @@ class QuantizerRecipeStatusTests(unittest.TestCase):
                 resolve_status(name, [], False), "DIAGNOSTIC_PARITY_PASS_NOT_FOR_RUNTIME"
             )
 
+    def test_excluding_ops_is_always_diagnostic(self):
+        self.assertEqual(
+            resolve_status(DEFAULT_RECIPE, [], False, ("SOFTMAX",)),
+            "DIAGNOSTIC_PARITY_PASS_NOT_FOR_RUNTIME",
+        )
+        self.assertEqual(resolve_status(DEFAULT_RECIPE, ["gate"], False, ("SOFTMAX",)), "REJECTED")
+
     def test_any_error_rejects_every_recipe(self):
         for name in ALLOWED_RECIPES:
             self.assertEqual(resolve_status(name, ["gate"], False), "REJECTED")
