@@ -2,6 +2,9 @@ package com.noyclic.questphonexr.tracking
 
 import kotlin.math.sqrt
 
+/** Shared freshness grace: short missed inference results may reuse a hand for this long. */
+internal const val HAND_TRACK_OUTPUT_HOLD_MS = 140L
+
 /** One MediaPipe result before temporal identity, filtering and gesture state are applied. */
 internal data class HandObservation(
     val points: List<HandPoint>,
@@ -471,7 +474,7 @@ internal class HandTrackManager(
         const val DEFAULT_PINCH_RELEASE_DELAY_MS = 120L
         // The persistent EndXR service may run inference at 10 Hz (100 ms intervals).
         // Keep a missed result visible long enough for the next inference to reacquire it.
-        const val MAX_OUTPUT_HOLD_MS = 140L
+        const val MAX_OUTPUT_HOLD_MS = HAND_TRACK_OUTPUT_HOLD_MS
         const val MAX_OCCLUSION_PREDICTION_MS = 100L
         const val MAX_OCCLUSION_SHIFT = 0.08f
         const val MIN_ASSOCIATION_PALM_WIDTH = 0.015f

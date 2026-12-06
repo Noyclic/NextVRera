@@ -1,3 +1,8 @@
+## Unreleased
+
+### EndXR per-hand tracking diagnostics
+- Added read-only independent left/right hand freshness telemetry to the copyable service diagnostics: tracking/grace/lost state, last raw sample age, stable tracking ID, loss/reacquisition/identity-change counts, duplicate-side and invalid-sample counters. The diagnostics follow the existing 140 ms output-hold window and do not retain, publish or alter any hand input.
+
 ## 2026-12-05
 
 ### RTMPose camera crop parity
