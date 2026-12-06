@@ -884,9 +884,15 @@ def _affine_integer_dtypes():
 
 def quantize_input(value, detail):
     import numpy as np
-    dtype = detail["dtype"]
-    if dtype not in _affine_integer_dtypes():
-        return value.astype(dtype)
+    dtype = np.dtype(detail["dtype"])
+    supported_integer_dtypes = _affine_integer_dtypes()
+    if np.issubdtype(dtype, np.integer) and dtype.type not in supported_integer_dtypes:
+        raise RuntimeError(
+            f"RTMPose input integer dtype {dtype.name} is not supported; "
+            "only affine INT8/UINT8 are allowed, with INT16 reserved for diagnostic runs."
+        )
+    if dtype.type not in supported_integer_dtypes:
+        return np.asarray(value).astype(dtype)
     qp = detail.get("quantization_parameters") or {}
     scales = np.asarray(qp.get("scales", []), dtype=np.float32)
     zero_points = np.asarray(qp.get("zero_points", []), dtype=np.float32)

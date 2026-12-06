@@ -60,6 +60,13 @@ class DiagnosticInt16GuardTests(unittest.TestCase):
         record = export_module.tensor_record({**self.DETAIL, "name": "t", "shape": [1, 2]})
         self.assertFalse(record["has_valid_affine_quantization"])
 
+    def test_integer_input_dtype_is_not_silently_cast_without_affine_quantization(self):
+        for dtype in (np.int16, np.int32):
+            with self.subTest(dtype=dtype.__name__):
+                detail = {**self.DETAIL, "dtype": dtype}
+                with self.assertRaisesRegex(RuntimeError, "integer dtype"):
+                    export_module.quantize_input(np.array([1.25, -2.5], dtype=np.float32), detail)
+
     def test_int16_is_dequantized_only_when_the_diagnostic_flag_is_set(self):
         export_module.DIAGNOSTIC_ALLOW_INT16 = True
         out = export_module.dequantize_output(np.array([[2, -4]], dtype=np.int16), self.DETAIL)
