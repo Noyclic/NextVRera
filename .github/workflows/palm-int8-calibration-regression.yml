@@ -1,0 +1,57 @@
+name: Palm INT8 calibration range regression
+
+on:
+  pull_request:
+    paths:
+      - "tools/rtmpose-int8/quantize_palm_detector_litert_ptq.py"
+      - "tools/rtmpose-int8/test_palm_detector_ptq.py"
+      - "tools/rtmpose-int8/requirements-quantizer.txt"
+      - ".github/workflows/palm-int8-calibration-regression.yml"
+  push:
+    branches:
+      - "tracking/palm-int8-calibration-range-fix-20261206"
+    paths:
+      - "tools/rtmpose-int8/quantize_palm_detector_litert_ptq.py"
+      - "tools/rtmpose-int8/test_palm_detector_ptq.py"
+      - "tools/rtmpose-int8/requirements-quantizer.txt"
+      - ".github/workflows/palm-int8-calibration-regression.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: palm-int8-calibration-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    name: Score-logit calibration and output quantization tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: tools/rtmpose-int8/requirements-quantizer.txt
+
+      - name: Install pinned LiteRT quantizer test environment
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r tools/rtmpose-int8/requirements-quantizer.txt
+          python -m pip check
+
+      - name: Run palm-detector preprocessing and PTQ regression tests
+        run: |
+          python -m unittest discover -s tools/rtmpose-int8 -p 'test_palm_detector_ptq.py' -v
+
+      - name: Compile the palm-detector tools
+        run: |
+          python -m py_compile \
+            tools/rtmpose-int8/prepare_openimages_palm_frames.py \
+            tools/rtmpose-int8/quantize_palm_detector_litert_ptq.py \
+            tools/rtmpose-int8/test_palm_detector_ptq.py

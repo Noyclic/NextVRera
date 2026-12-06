@@ -290,20 +290,77 @@ class ScoreClipTests(unittest.TestCase):
         ops = self.OPS + [{"op_name": "DELEGATE", "inputs": [0], "outputs": [10, 11, 12, 13, 14, 20]}]
         self.assertEqual(palm.score_chain_tensor_indices(ops, 14), [10, 11, 12, 13, 14])
 
-    def test_clip_only_narrows_and_reports_changes(self):
+    def test_forces_symmetric_ranges_for_negative_only_and_mixed_heads(self):
         cal = {
-            "a": {"min": np.array([-645.0]), "max": np.array([110.0])},
-            "b": {"min": np.array([-3.0]), "max": np.array([5.0])},
+            "negative_a": {"min": np.array([-193.0]), "max": np.array([-20.0])},
+            "negative_b": {"min": np.array([-481.0]), "max": np.array([-71.0])},
+            "mixed": {"min": np.array([-3.0]), "max": np.array([5.0])},
         }
-        changes = palm.clip_calibrated_ranges(cal, {1: "a", 2: "b", 3: "missing"}, [1, 2, 3], 16.0)
-        self.assertEqual((float(cal["a"]["min"][0]), float(cal["a"]["max"][0])), (-16.0, 16.0))
-        self.assertEqual((float(cal["b"]["min"][0]), float(cal["b"]["max"][0])), (-3.0, 5.0))  # not widened
-        self.assertEqual([c["status"] for c in changes], ["clipped", "clipped", "no calibration entry"])
-        self.assertEqual(changes[0]["before"], [-645.0, 110.0])
+        changes = palm.clip_calibrated_ranges(
+            cal, {1: "negative_a", 2: "negative_b", 3: "mixed"}, [1, 2, 3], 16.0
+        )
+        for name in ("negative_a", "negative_b", "mixed"):
+            self.assertEqual(float(cal[name]["min"][0]), -16.0)
+            self.assertEqual(float(cal[name]["max"][0]), 16.0)
+        self.assertEqual([row["status"] for row in changes], ["forced_symmetric_logit_range"] * 3)
+        self.assertEqual(changes[0]["before"], [-193.0, -20.0])
+        self.assertEqual(changes[1]["after"], [-16.0, 16.0])
 
-    def test_non_positive_clip_is_rejected(self):
-        with self.assertRaises(ValueError):
-            palm.clip_calibrated_ranges({}, {}, [], 0.0)
+    def test_missing_score_chain_calibration_fails_closed(self):
+        cal = {"present": {"min": np.array([-2.0]), "max": np.array([2.0])}}
+        with self.assertRaisesRegex(RuntimeError, "no calibration range"):
+            palm.clip_calibrated_ranges(cal, {1: "present", 2: "missing"}, [1, 2], 16.0)
+
+    def test_malformed_calibration_ranges_fail_closed(self):
+        malformed = (
+            {"min": np.array([np.nan]), "max": np.array([1.0])},
+            {"min": np.array([2.0]), "max": np.array([1.0])},
+            {"min": np.array([0.0, 1.0]), "max": np.array([2.0])},
+        )
+        for entry in malformed:
+            with self.subTest(entry=entry):
+                with self.assertRaises(RuntimeError):
+                    palm.clip_calibrated_ranges({"bad": entry}, {1: "bad"}, [1], 16.0)
+
+    def test_non_positive_or_non_finite_clip_is_rejected(self):
+        for clip in (0.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(clip=clip):
+                with self.assertRaises(ValueError):
+                    palm.clip_calibrated_ranges({}, {}, [], clip)
+
+    def test_score_output_quantization_gate_accepts_full_resolution_range(self):
+        detail = {
+            "dtype": np.int8,
+            "quantization_parameters": {"scales": [32.0 / 255.0], "zero_points": [0]},
+        }
+        gate = palm.score_output_quantization_gate(detail, 16.0)
+        self.assertTrue(gate["passed"], gate["errors"])
+        self.assertEqual(gate["status"], "PASS")
+        self.assertLessEqual(gate["scale"], gate["maximum_step"])
+
+    def test_score_output_quantization_gate_rejects_missing_positive_range(self):
+        detail = {
+            "dtype": np.int8,
+            "quantization_parameters": {"scales": [0.0836963728], "zero_points": [63]},
+        }
+        gate = palm.score_output_quantization_gate(detail, 16.0)
+        self.assertFalse(gate["passed"])
+        self.assertTrue(any("positive maximum" in error for error in gate["errors"]))
+
+    def test_score_output_quantization_gate_rejects_coarse_resolution(self):
+        detail = {
+            "dtype": np.int8,
+            "quantization_parameters": {"scales": [0.2], "zero_points": [0]},
+        }
+        gate = palm.score_output_quantization_gate(detail, 16.0)
+        self.assertFalse(gate["passed"])
+        self.assertTrue(any("resolution budget" in error for error in gate["errors"]))
+
+    def test_score_output_quantization_gate_rejects_float_output(self):
+        detail = {"dtype": np.float32}
+        gate = palm.score_output_quantization_gate(detail, 16.0)
+        self.assertFalse(gate["passed"])
+        self.assertTrue(any("not INT8/UINT8" in error for error in gate["errors"]))
 
 
 @unittest.skipUnless(HAVE_LITERT_SCHEMA, "ai_edge_litert flatbuffers schema is not installed")

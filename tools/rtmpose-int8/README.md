@@ -162,16 +162,33 @@ it can be pinned later.
 
 The Qualcomm palm detector pinned by `litert-dsp-probe` ships float32 I/O, which the
 QNN DSP backend rejects, so it needs its own INT8 build. `quantize_palm_detector_litert_ptq.py`
-runs the same static `static_wi8_ai8` PTQ as the RTMPose path, but on whole letterboxed
-256x256 frames (RGB, bilinear resize, centred black padding), because that is the detector's
-input. `prepare_openimages_palm_frames.py` rebuilds those frames from the source photos of
-the Open Images crop manifests (calibration = `train`, held-out = `validation`).
+runs static `static_wi8_ai8` PTQ on whole letterboxed 256x256 frames (RGB, bilinear resize,
+centred black padding), because that is the detector's input. Calibration uses Open Images
+`train`; held-out parity uses source-disjoint `validation` frames.
 
-The gate is anchor-free: on the anchors FP32 fires on, INT8 must keep firing on the same
-anchors and its raw box regression and score must stay close to FP32 (provisional default
-thresholds, adjustable on the CLI). The result is never runtime eligible: it still needs the
-QNN DSP delegate and an on-device run, and the held-out frames all contain hands, so false
-positives are not measured. Run it from the manual workflow (`run_palm`).
+### Score-logit calibration invariant
+
+The final detector score is a logit consumed by sigmoid. The output is intentionally
+saturated outside the configured interval (currently `[-16, +16])), so every final
+score-head branch must reserve the **whole symmetric interval**. Some parallel head
+branches can contain only negative scores in a finite calibration sample. Intersecting
+their observed min/max with `[-16, +16]` is incorrect: an interval such as `[-193, -20]`
+would become the invalid range `[-16, -20]`. The PTQ tool now replaces every calibrated
+score-chain range with the explicit symmetric interval and fails closed on missing,
+non-finite, inverted, or shape-mismatched calibration entries.
+
+After export, a separate quantization gate checks the actual score output tensor:
+INT8/UINT8 dtype, representability of both ends of the configured logit interval (within
+half an LSB), and an 8-bit quantization step budget derived from 255 available intervals.
+This catches an asymmetric or excessively coarse output tensor before the FP32 parity
+gate is considered. It does not weaken the existing parity thresholds or change the
+detector's runtime threshold.
+
+The candidate still must pass same-anchor retention, score/box parity, and negative-frame
+false-alarm evaluation before it can be considered a useful detector. The current Open
+Images held-out set contains hand-positive frames only, so it cannot produce a real
+negative-frame false-positive rate. A passing PTQ/parity candidate is still **not runtime
+eligible**: strict QNN DSP delegation and physical-device validation are separate gates.
 
 ## PT2E exporter prototype
 

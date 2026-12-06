@@ -12,6 +12,8 @@
 - The DSP probe on a Redmi Note 13 4G showed the pinned hand models are float32 I/O and are rejected before delegation, while a quantized MobileNet control passes on the DSP; this builds the INT8 detector that the DSP path needs.
 - The published Qualcomm model has no SignatureDef, which the LiteRT Quantizer's calibration needs; the tool writes a copy with a `serving_default` signature (input `image`, outputs `box_coords`/`box_scores`) and leaves graph and weights untouched.
 - The candidate is never runtime eligible: provisional thresholds, positive-only held-out frames, and no QNN or on-device claim.
+- Fixed score-head calibration clipping: negative-only branches now receive an explicit symmetric `[-clip, +clip]` range instead of an invalid interval produced by intersecting observed bounds. Missing/malformed score-chain ranges fail closed.
+- Added a post-export score-output quantization gate for INT8/UINT8 dtype, full logit-range coverage, and 8-bit resolution, plus regression cases for the negative-only branch failure observed in CI. The candidate must be re-run; this fix does not imply parity, DSP, or runtime acceptance.
 
 ## 2026-12-05
 

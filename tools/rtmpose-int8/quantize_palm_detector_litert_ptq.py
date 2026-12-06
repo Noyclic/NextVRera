@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import json
+import math
 import random
 import sys
 from pathlib import Path
@@ -392,34 +393,126 @@ def score_chain_tensor_indices(ops: list[dict], output_index: int) -> list[int]:
 
 
 def clip_calibrated_ranges(calibration_result: dict, names_by_index: dict, chain: list[int], clip: float) -> list[dict]:
-    """Narrow the calibrated range of the chain tensors to [-clip, clip]; never widen it.
+    """Reserve the full symmetric logit interval [-clip, +clip] on every score head tensor.
 
-    This is a PTQ range setting: values beyond the clip saturate in INT8. For palm
-    scores the clip is applied to logits, where a sigmoid is already saturated.
+    The score head can contain parallel convolution branches whose calibration
+    samples are entirely negative (or entirely positive). Intersecting such a
+    calibrated interval with [-clip, +clip] can invert it, e.g. [-193, -20]
+    becomes [-16, -20]. That is not clipping: it is an invalid range. The score
+    head emits logits consumed by sigmoid, so every final score branch must keep
+    both sides of the configured saturation interval, even when one side was not
+    observed in the representative calibration subset.
     """
     import numpy as np
 
-    if not clip > 0.0:
-        raise ValueError("clip must be positive.")
+    if not math.isfinite(float(clip)) or clip <= 0.0:
+        raise ValueError("clip must be finite and positive.")
     changes = []
     for index in chain:
         name = names_by_index.get(index)
         entry = calibration_result.get(name) if name is not None else None
         if entry is None:
-            changes.append({"tensor_index": index, "name": name, "status": "no calibration entry"})
-            continue
-        low = np.asarray(entry["min"], dtype=np.float64)
-        high = np.asarray(entry["max"], dtype=np.float64)
-        new_low = np.maximum(low, -clip)
-        new_high = np.minimum(high, clip)
-        entry["min"] = new_low.astype(np.asarray(entry["min"]).dtype)
-        entry["max"] = new_high.astype(np.asarray(entry["max"]).dtype)
+            raise RuntimeError(
+                f"Score-logit tensor {index} ({name!r}) has no calibration range; "
+                "refusing to quantize an incompletely constrained score chain."
+            )
+        if "min" not in entry or "max" not in entry:
+            raise RuntimeError(f"Score-logit tensor {index} ({name!r}) has an incomplete calibration range.")
+
+        original_min = np.asarray(entry["min"])
+        original_max = np.asarray(entry["max"])
+        if original_min.size == 0 or original_max.size == 0 or original_min.shape != original_max.shape:
+            raise RuntimeError(f"Score-logit tensor {index} ({name!r}) has mismatched or empty calibration ranges.")
+        if not (np.issubdtype(original_min.dtype, np.floating) and np.issubdtype(original_max.dtype, np.floating)):
+            raise RuntimeError(f"Score-logit tensor {index} ({name!r}) has non-floating calibration ranges.")
+
+        low = np.asarray(original_min, dtype=np.float64)
+        high = np.asarray(original_max, dtype=np.float64)
+        if not np.all(np.isfinite(low)) or not np.all(np.isfinite(high)):
+            raise RuntimeError(f"Score-logit tensor {index} ({name!r}) has non-finite calibration bounds.")
+        if np.any(low > high):
+            raise RuntimeError(f"Score-logit tensor {index} ({name!r}) already has an inverted calibration range.")
+
+        new_low = np.full(original_min.shape, -clip, dtype=original_min.dtype)
+        new_high = np.full(original_max.shape, clip, dtype=original_max.dtype)
+        entry["min"] = new_low
+        entry["max"] = new_high
         changes.append({
-            "tensor_index": index, "name": name, "status": "clipped",
+            "tensor_index": index,
+            "name": name,
+            "status": "forced_symmetric_logit_range",
             "before": [float(low.min()), float(high.max())],
-            "after": [float(new_low.min()), float(new_high.max())],
+            "after": [-float(clip), float(clip)],
         })
     return changes
+
+
+def score_output_quantization_gate(detail: dict, clip: float) -> dict:
+    """Require the quantized score output to represent the symmetric logit interval.
+
+    The maximum step is derived from the available 255 intervals of an 8-bit
+    tensor, with a 10% engineering margin. Endpoint coverage allows half an LSB
+    because affine quantization represents a continuous boundary by its nearest
+    integer code.
+    """
+    import numpy as np
+
+    if not math.isfinite(float(clip)) or clip <= 0.0:
+        raise ValueError("score-logit clip must be finite and positive.")
+    errors = []
+    dtype = np.dtype(detail["dtype"])
+    if dtype not in (np.dtype("int8"), np.dtype("uint8")):
+        return {
+            "status": "FAIL",
+            "passed": False,
+            "dtype": dtype.name,
+            "target_range": [-float(clip), float(clip)],
+            "errors": [f"Quantized score output dtype is {dtype.name}, not INT8/UINT8."],
+        }
+
+    try:
+        scale, zero_point = affine_params(detail)
+    except Exception as exc:
+        return {
+            "status": "FAIL",
+            "passed": False,
+            "dtype": dtype.name,
+            "target_range": [-float(clip), float(clip)],
+            "errors": [f"Invalid score output affine quantization: {type(exc).__name__}: {exc}"],
+        }
+
+    info = np.iinfo(dtype)
+    if not (info.min <= zero_point <= info.max):
+        errors.append(f"Score output zero-point {zero_point} is outside {dtype.name} range [{info.min}, {info.max}].")
+    representable_min = (info.min - zero_point) * scale
+    representable_max = (info.max - zero_point) * scale
+    maximum_step = (2.0 * float(clip) / 255.0) * 1.10
+    half_step = scale * 0.5
+    if representable_min > -float(clip) + half_step:
+        errors.append(
+            f"Score output representable minimum {representable_min:.6f} does not cover -{clip:g} "
+            f"within half an LSB ({half_step:.6f})."
+        )
+    if representable_max < float(clip) - half_step:
+        errors.append(
+            f"Score output representable maximum {representable_max:.6f} does not cover +{clip:g} "
+            f"within half an LSB ({half_step:.6f})."
+        )
+    if scale > maximum_step:
+        errors.append(f"Score output quantization step {scale:.6f} exceeds the 8-bit resolution budget {maximum_step:.6f}.")
+
+    return {
+        "status": "PASS" if not errors else "FAIL",
+        "passed": not errors,
+        "dtype": dtype.name,
+        "scale": scale,
+        "zero_point": zero_point,
+        "target_range": [-float(clip), float(clip)],
+        "representable_range": [float(representable_min), float(representable_max)],
+        "half_lsb_tolerance": float(half_step),
+        "maximum_step": float(maximum_step),
+        "errors": errors,
+    }
 
 
 def build_calibration_payload(signature_list: dict, input_details: list[dict], frames: list) -> tuple[dict, dict]:
@@ -513,6 +606,8 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
+    if not math.isfinite(args.score_logit_clip) or args.score_logit_clip < 0.0:
+        parser.error("--score-logit-clip must be finite and non-negative.")
     thresholds = {key: getattr(args, key) for key in DEFAULT_THRESHOLDS}
 
     report: dict = {
@@ -522,6 +617,10 @@ def main() -> int:
         "runtime_eligible": False,
         "detect_threshold": args.detect_threshold,
         "score_logit_clip": args.score_logit_clip,
+        "score_logit_range_policy": (
+            "force_symmetric_minus_plus_clip_on_every_score_head_branch"
+            if args.score_logit_clip > 0.0 else "disabled"
+        ),
         "top_k": args.top_k,
         "thresholds": thresholds,
         "thresholds_note": "Provisional defaults chosen by the tool author; adjust with the project owner.",
@@ -628,6 +727,17 @@ def main() -> int:
             "box_scores": output_quantization_info(int8_scores_d),
             "input": output_quantization_info(int8_inputs[0]),
         }
+        if args.score_logit_clip > 0.0:
+            score_gate = score_output_quantization_gate(int8_scores_d, args.score_logit_clip)
+            report["score_output_quantization_gate"] = score_gate
+            errors.extend(score_gate["errors"])
+        else:
+            report["score_output_quantization_gate"] = {
+                "status": "SKIPPED",
+                "passed": None,
+                "reason": "score-logit clipping is disabled",
+                "errors": [],
+            }
         frames = []
         fp32_logits = []
         for path in validation_paths:
