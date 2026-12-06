@@ -482,7 +482,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid #79a9f5; outline-
         return Object.assign({}, item, { decision: decisions.get(item.source_image_id) });
       })
     });
-    var blob = new Blob([JSON.stringify(review, null, 2) + "\n"], { type: "application/json" });
+    var blob = new Blob([JSON.stringify(review, null, 2) + "\\n"], { type: "application/json" });
     var url = URL.createObjectURL(blob);
     var link = document.createElement("a");
     link.href = url;

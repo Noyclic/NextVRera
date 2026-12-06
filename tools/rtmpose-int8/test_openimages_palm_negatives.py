@@ -2,6 +2,8 @@ import base64
 import csv
 import hashlib
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -204,6 +206,20 @@ class NegativePalmFramePreparationTests(unittest.TestCase):
                     (root / "frames" / item["file"]).read_bytes(),
                 )
             self.assertIn("Export completed review JSON", html)
+            node = shutil.which("node")
+            if node:
+                script = html.split("<script>", 1)[1].split("</script>", 1)[0]
+                script_path = root / "frames" / "review-page.js"
+                script_path.write_text(script, encoding="utf-8")
+                check = subprocess.run(
+                    [node, "--check", str(script_path)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(check.returncode, 0, check.stderr)
+            else:
+                self.skipTest("Node.js is unavailable; browser-page syntax check skipped.")
             self.assertEqual(len(result["contact_sheets"]), 1)
             contact_sheet = root / "frames" / result["contact_sheets"][0]
             self.assertTrue(contact_sheet.is_file())
