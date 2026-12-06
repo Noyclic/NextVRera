@@ -22,11 +22,19 @@ on:
         description: "Minimum held-out crops required"
         default: "32"
       negative_heldout_max:
-        description: "Maximum explicit human-verified no-hand validation frames"
+        description: "Maximum Open Images label-negative candidate frames requiring visual review"
         default: "256"
       negative_heldout_min:
-        description: "Minimum verified no-hand frames required"
+        description: "Minimum candidate frames required before manual visual review"
         default: "128"
+      prepare_negative_candidates_only:
+        description: "Prepare candidate images, contact sheets and review template; skip Palm PTQ"
+        type: boolean
+        default: false
+      negative_visual_review_path:
+        description: "Repository-relative path to a completed manual review JSON (required for Palm PTQ)"
+        type: string
+        default: ""
       seed:
         description: "Deterministic sampling seed"
         default: "20261205"
@@ -41,10 +49,10 @@ on:
         description: "Symmetric score-head logit range. 16 is the decision-preserving default and enables the output quantization gate; 0 is diagnostic-only."
         default: "16"
       negative_detect_threshold:
-        description: "Probability threshold used for the verified-negative false-positive report"
+        description: "Probability threshold used for the visually reviewed no-hand false-positive report"
         default: "0.95"
       run_palm:
-        description: "Run the Qualcomm palm-detector INT8 PTQ job (full letterboxed frames)"
+        description: "Prepare Palm candidates and, unless candidate-only mode is selected, run INT8 PTQ"
         type: boolean
         default: true
       sweep:
@@ -196,12 +204,14 @@ jobs:
           import json
           from pathlib import Path
           manifest = json.loads(Path("build/frames-heldout-negative/openimages_negative_palm_frames_manifest.json").read_text())
-          print("## Human-verified no-hand validation frames")
-          print(f"- **Frames:** {manifest['frame_count']}")
-          print(f"- **Evidence:** {manifest['negative_evidence']}")
+          print("## Open Images label-negative Palm review candidates")
+          print(f"- **Candidate frames:** {manifest['frame_count']}")
+          print(f"- **Visual review:** {manifest['visual_review']['status']} (required before FPR evaluation)")
+          print(f"- **Review template:** {manifest['visual_review']['template']}")
+          print(f"- **Contact sheets:** {', '.join(manifest['visual_review']['contact_sheets'])}")
           print(f"- **License filter:** {manifest['source_summary']['allowed_license']}")
           print()
-          print("> These are explicit confidence=0 human-verified image labels; missing labels and machine labels are not treated as negatives.")
+          print("> Image-level confidence=0 labels do not prove that no hand is visible. Only a completed per-frame human review can approve no_hand_visible frames for FPR evaluation.")
           PY
 
       - name: Prepare letterboxed palm-detector frames from the same source photos
@@ -249,11 +259,11 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - name: Upload verified-negative Palm frames (short retention)
+      - name: Upload label-negative Palm review candidates (short retention)
         if: ${{ inputs.run_palm }}
         uses: actions/upload-artifact@v4
         with:
-          name: palm-verified-negative-openimages-frames
+          name: palm-negative-candidate-openimages-frames
           path: build/frames-heldout-negative
           if-no-files-found: error
           retention-days: 3
@@ -512,7 +522,7 @@ jobs:
 
   palm-detector-int8:
     needs: prepare-data
-    if: ${{ inputs.run_palm }}
+    if: ${{ inputs.run_palm && !inputs.prepare_negative_candidates_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -523,6 +533,7 @@ jobs:
       NEG_MAX: ${{ inputs.negative_heldout_max }}
       NEG_MIN: ${{ inputs.negative_heldout_min }}
       NEG_THRESHOLD: ${{ inputs.negative_detect_threshold }}
+      NEGATIVE_VISUAL_REVIEW_PATH: ${{ inputs.negative_visual_review_path }}
       SEED: ${{ inputs.seed }}
     steps:
       - name: Checkout
@@ -549,11 +560,40 @@ jobs:
           name: rtmpose-openimages-crops
           path: build
 
-      - name: Download verified-negative Palm frames
+      - name: Download Palm label-negative review candidates
         uses: actions/download-artifact@v4
         with:
-          name: palm-verified-negative-openimages-frames
+          name: palm-negative-candidate-openimages-frames
           path: build
+
+      - name: Require completed per-frame human visual review
+        run: |
+          set -euo pipefail
+          if [[ -z "$NEGATIVE_VISUAL_REVIEW_PATH" ]]; then
+            echo "::error::Palm PTQ requires a completed visual review JSON. Run candidate-only preparation first, review every contact sheet/frame, commit the completed JSON to this branch, then rerun with negative_visual_review_path."
+            exit 1
+          fi
+          case "$NEGATIVE_VISUAL_REVIEW_PATH" in
+            /*|..|../*|*/../*|*/..)
+              echo "::error::negative_visual_review_path must be a repository-relative path without parent traversal."
+              exit 1
+              ;;
+          esac
+          test -f "$NEGATIVE_VISUAL_REVIEW_PATH" || {
+            echo "::error::Visual review file does not exist in this checkout: $NEGATIVE_VISUAL_REVIEW_PATH"
+            exit 1
+          }
+          REVIEW_REAL="$(realpath -e -- "$NEGATIVE_VISUAL_REVIEW_PATH")"
+          WORKSPACE_REAL="$(realpath -e -- "$GITHUB_WORKSPACE")"
+          case "$REVIEW_REAL" in
+            "$WORKSPACE_REAL"/*) ;;
+            *)
+              echo "::error::Visual review file resolves outside the repository checkout."
+              exit 1
+              ;;
+          esac
+          cp -- "$REVIEW_REAL" build/frames-heldout-negative/openimages_negative_palm_frames_review.json
+          echo "Visual review file SHA-256: $(sha256sum build/frames-heldout-negative/openimages_negative_palm_frames_review.json | cut -d' ' -f1)"
 
       - name: Install isolated LiteRT Quantizer environment
         timeout-minutes: 25
@@ -617,7 +657,9 @@ jobs:
               graph = report.get("operator_graph_audit") or {}
               print(
                   "::notice title=Palm detector negative-frame false-positive report::"
-                  f"status={negative.get('status')} frames={negative.get('frame_count')} "
+                  f"status={negative.get('status')} candidates={report.get('negative_validation_manifest', {}).get('candidate_frame_count')} "
+                  f"review={report.get('negative_validation_manifest', {}).get('visual_review', {}).get('reviewer')} "
+                  f"frames={negative.get('frame_count')} "
                   f"threshold={negative.get('threshold')} fp32_fp_pct={negative.get('fp32_false_positive_percent')} "
                   f"int8_fp_pct={negative.get('int8_false_positive_percent')} "
                   f"fp32_95ci={negative.get('fp32_false_positive_95ci_percent')} "

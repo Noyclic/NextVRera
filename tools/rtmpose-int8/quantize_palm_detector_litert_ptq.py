@@ -575,7 +575,7 @@ def read_negative_visual_review(directory: Path, candidate_frames: list[dict]) -
                 f"Negative visual review for {image_id!r} is not bound to the exact candidate image file/hash."
             )
         decision = record.get("decision")
-        if decision not in allowed_decisions:
+        if not isinstance(decision, str) or decision not in allowed_decisions:
             raise ValueError(
                 f"Negative visual review for {image_id!r} must be no_hand_visible, hand_visible, or uncertain."
             )

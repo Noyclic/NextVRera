@@ -178,50 +178,66 @@ rejected rather than flattened into a misleading comparison.
 
 ### Verified-negative false-positive evaluation
 
-Every Palm INT8 candidate run now requires a separate no-hand set from the Open Images
-validation image-level labels. A positive-only run cannot produce a candidate-pass status. Only explicit
-`Confidence=0` rows from the human verification sources
-`verification` / `crowdsource-verification` are considered negatives. The
-tool does **not** treat a missing label or a machine-generated label as evidence
-of absence. At least 32 verified-negative frames are required, and every frame file is
-checked against its manifest SHA-256 before inference. Candidates are excluded if they have a confidence=1 hand label,
-conflicting zero/one evidence, any Human hand bounding box, overlap with the
-positive hand-ROI manifest, an unsupported licence, non-validation metadata,
-non-zero rotation, or missing attribution.
+Every Palm INT8 false-positive evaluation now requires a separate set of
+**visually reviewed no-hand frames**. Open Images `Confidence=0` rows from the
+human verification sources `verification` / `crowdsource-verification` are
+used only to discover *label-negative candidates*. They are not proof that no
+hand is visible: a review of the initial eight-frame smoke found a visible
+thumb in one image that Open Images had marked confidence=0. This real example
+invalidated the earlier assumption that image-level negative labels were
+sufficient for detector FPR evaluation.
+
+The candidate generator still excludes confidence=1 or conflicting hand labels,
+any Human hand bounding box, overlap with the positive hand-ROI manifest,
+unsupported licences, non-validation metadata, non-zero rotation, and missing
+attribution. It retains source URLs, licenses, metadata hashes, label CSV row
+references and per-frame SHA-256 values. This establishes traceability, not an
+upstream digital signature and not a pixel-level no-hand guarantee.
+
+### Required two-stage manual review
+
+1. Run the manual workflow with `run_palm=true`,
+   `prepare_negative_candidates_only=true`, and `run_rtmpose=false`.
+   Keep the intended candidate maximum, minimum and seed. This prepares
+   label-negative candidate PNGs, a pending review template, and paged contact
+   sheets; it does **not** run Palm PTQ or report an FPR.
+2. Inspect every candidate image (not just the contact sheet if uncertain).
+   In the generated `openimages_negative_palm_frames_review.template.json`,
+   set `status` to `complete`, fill in the actual human reviewer and a UTC
+   ISO-8601 timestamp, and set each decision to exactly one of
+   `no_hand_visible`, `hand_visible`, or `uncertain`. Do not approve a
+   visible hand, an ambiguous/occluded frame, or an image that cannot be
+   confidently checked. Save the completed file in the repository, for example
+   under `tools/rtmpose-int8/reviews/`.
+3. Rerun with `prepare_negative_candidates_only=false` and set
+   `negative_visual_review_path` to that repository-relative file. Keep the
+   candidate maximum, minimum, and seed identical to stage one. The review
+   sidecar is bound to the exact candidate-manifest SHA-256 and every frame's
+   filename/SHA-256; a changed sample or image invalidates the review.
+
+Only `no_hand_visible` decisions enter Palm FPR evaluation. `hand_visible`
+and `uncertain` frames are explicitly excluded. The review must contain exactly
+one decision for every candidate, have a non-empty reviewer, a UTC timestamp,
+and the expected method/schema. At least the configured minimum number of
+approved no-hand frames must remain (the manual workflow default is 128).
+The review record is an auditable human attestation, not a cryptographic proof
+that a reviewer actually inspected the pixels.
+
+The evaluator verifies the candidate manifest and all PNG hashes before applying
+the review. Sampling is then limited to the approved, manifest-listed files;
+missing reviews, pending templates, duplicate/unknown IDs, stale manifest hashes,
+changed frame hashes, invalid decisions, and incomplete coverage fail closed.
+The report records reviewer, timestamp, review SHA-256, manifest SHA-256, and
+counts for approved, visible-hand and uncertain frames.
 
 The negative images use the same whole-frame 256x256 RGB letterbox transform as
-the positive Palm validation frames. The positive decision threshold defaults to 0.95,
-matching the app threshold; it remains configurable for diagnostics. Their source IDs and per-image provenance
-are kept in a dedicated negative manifest. The PTQ reader now validates the evidence
-on every frame independently: integer confidence must be exactly zero; source
-split, Human hand label/MID, and the per-frame verification-source list must agree
-with the aggregate manifest; the aggregate source list must equal the union of
-sources actually observed on the selected frames. The source summary also records
-SHA-256 digests for the exact labels, boxes, class descriptions, image metadata,
-and positive-manifest files used during preparation. Every negative frame retains
-the original human-label CSV row number plus its source, class MID, and explicit
-zero confidence; the validator checks these row references against the frame's
-per-image source list. These hashes and row references make the dataset selection
-reproducible and auditable, but are not a digital signature from Open Images and
-do not independently authenticate the upstream provider. Each record must also carry
-a valid zero-degree rotation, matching allowed-license metadata, author/title,
-and HTTP(S) source and landing-page attribution. The validator rejects missing,
-duplicate, unsupported, or aggregate-only evidence rather than trusting a
-manifest-wide allowlist. It also checks that the PNG inventory exactly matches
-the manifest and rejects symlinks, path escapes, stale extra PNGs, and changed
-hashes. These checks establish internal consistency of the supplied manifest;
-they do not cryptographically authenticate upstream Open Images CSVs. The INT8 evaluator reports FP32 and
-INT8 false-positive frame rates at 0.95, plus a threshold sweep, separately from
-the positive parity metrics. This is diagnostic reporting only until the project
-sets and validates a negative-FPR acceptance threshold. Image-level class
-absence is not pixel-level annotation of every possible hand-like object.
-
-Frame sampling is bound to the manifest: unlisted PNGs are not admitted, missing files
-fail closed, and modified files fail SHA-256 verification. The negative report includes a
-two-sided 95% Wilson interval for the per-frame false-positive rate. This interval makes the uncertainty visible for a small sample;
-256 frames are a screening set, not a high-confidence detector certification. The
-negative threshold is an explicit manual workflow input (default 0.95). The positive
-parity threshold and negative false-positive threshold are intentionally independent.
+the positive Palm validation frames. The positive decision threshold defaults to
+0.95, matching the app threshold; it remains configurable for diagnostics.
+The evaluator reports FP32 and INT8 false-positive frame rates and a threshold
+sweep separately from positive parity metrics, with a two-sided 95% Wilson
+interval. The negative-FPR result remains diagnostic-only until the project
+defines and validates an acceptance threshold. Even a human-reviewed sample is
+a bounded screening set, not a high-confidence detector certification.
 
 ### Score-logit calibration invariant
 

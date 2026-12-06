@@ -31,6 +31,7 @@
 - Added source-data traceability to negative-frame manifests: SHA-256 digests for each annotation/metadata input and original human-label CSV row numbers/source/class/confidence retained per frame, with fail-closed row-reference validation and tampering tests.
 - Set score-logit clip=16 as the quantizer CLI default as well as the workflow default; explicit clip=0 runs are rejected as diagnostic-only.
 - Removed a duplicated float-output gate test and added threshold and manifest-tampering/sampling regression cases.
+- Corrected the Palm negative-data assumption after visually inspecting the downloaded smoke artifact: one Open Images confidence=0 image contained a clearly visible thumbs-up. Such labels are now only candidate selection evidence; Palm FPR evaluation requires a completed hash-bound per-frame human review, and visible/uncertain frames are excluded. Candidate preparation now emits a pending template and contact sheets; unreviewed candidates cannot reach the evaluator.
 
 ## 2026-12-05
 

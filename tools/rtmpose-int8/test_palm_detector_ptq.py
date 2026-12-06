@@ -426,6 +426,7 @@ class NegativeVisualReviewTests(unittest.TestCase):
                 ("duplicate frame ID", lambda item: item["frame_decisions"].append(dict(item["frame_decisions"][0]))),
                 ("unknown frame ID", lambda item: item["frame_decisions"][0].update(source_image_id="unknown")),
                 ("invalid decision", lambda item: item["frame_decisions"][0].update(decision="probably_clear")),
+                ("non-string decision", lambda item: item["frame_decisions"][0].update(decision=["no_hand_visible"])),
                 ("wrong image hash", lambda item: item["frame_decisions"][0].update(sha256="0" * 64)),
                 ("wrong manifest digest", lambda item: item.update(candidate_manifest_sha256="0" * 64)),
                 ("missing decision", lambda item: item["frame_decisions"].pop()),
