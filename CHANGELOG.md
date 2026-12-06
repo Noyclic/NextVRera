@@ -10,6 +10,7 @@
 ### Palm detector INT8 candidate pipeline
 - Add `prepare_openimages_palm_frames.py` (whole-frame letterboxed palm-detector inputs from the licensed Open Images source photos) and `quantize_palm_detector_litert_ptq.py` (static W8A8 PTQ with an anchor-free FP32-parity gate for the pinned Qualcomm `HandDetector.tflite`), plus a `palm-detector-int8` job in the manual real-crop workflow.
 - The DSP probe on a Redmi Note 13 4G showed the pinned hand models are float32 I/O and are rejected before delegation, while a quantized MobileNet control passes on the DSP; this builds the INT8 detector that the DSP path needs.
+- The published Qualcomm model has no SignatureDef, which the LiteRT Quantizer's calibration needs; the tool writes a copy with a `serving_default` signature (input `image`, outputs `box_coords`/`box_scores`) and leaves graph and weights untouched.
 - The candidate is never runtime eligible: provisional thresholds, positive-only held-out frames, and no QNN or on-device claim.
 
 ## 2026-12-05

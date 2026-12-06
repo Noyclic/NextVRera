@@ -195,6 +195,60 @@ def detector_gate_errors(aggregate: dict, thresholds: dict) -> list[str]:
     return errors
 
 
+def ensure_serving_signature(source: Path, destination: Path) -> dict:
+    """Make sure the model has a ``serving_default`` SignatureDef.
+
+    The LiteRT Quantizer calibrates through signature runners, and the published
+    Qualcomm model ships without any SignatureDef. A copy gets one that names the
+    existing input ``image`` and the outputs ``box_coords`` (last dim 18) and
+    ``box_scores`` (last dim 1). Graph, weights and tensors are untouched. A model
+    that already has signatures is used as-is.
+    """
+    import flatbuffers
+    from ai_edge_litert import schema_py_generated as schema
+
+    data = bytearray(source.read_bytes())
+    model = schema.ModelT.InitFromObj(schema.Model.GetRootAsModel(data, 0))
+    if model.signatureDefs:
+        return {"added": False, "path": source, "keys": [bytes(d.signatureKey).decode() for d in model.signatureDefs]}
+    if not model.subgraphs or len(model.subgraphs) != 1:
+        raise RuntimeError("Expected exactly one subgraph to attach a signature to.")
+    subgraph = model.subgraphs[0]
+    inputs = [int(i) for i in subgraph.inputs]
+    outputs = [int(i) for i in subgraph.outputs]
+    if len(inputs) != 1 or len(outputs) != 2:
+        raise RuntimeError("Expected one input and two outputs to name in the signature.")
+
+    def entry(name: str, tensor_index: int):
+        item = schema.TensorMapT()
+        item.name = name.encode()
+        item.tensorIndex = tensor_index
+        return item
+
+    output_entries = []
+    for index in outputs:
+        last = int(list(subgraph.tensors[index].shape)[-1])
+        if last == BOX_VALUES:
+            output_entries.append(entry("box_coords", index))
+        elif last == 1:
+            output_entries.append(entry("box_scores", index))
+        else:
+            raise RuntimeError(f"Output tensor {index} has unexpected last dimension {last}.")
+    if sorted(item.name for item in output_entries) != [b"box_coords", b"box_scores"]:
+        raise RuntimeError("Could not identify exactly one box_coords and one box_scores output.")
+    signature = schema.SignatureDefT()
+    signature.signatureKey = b"serving_default"
+    signature.subgraphIndex = 0
+    signature.inputs = [entry("image", inputs[0])]
+    signature.outputs = output_entries
+    model.signatureDefs = [signature]
+    builder = flatbuffers.Builder(1 << 20)
+    builder.Finish(model.Pack(builder), file_identifier=b"TFL3")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(bytes(builder.Output()))
+    return {"added": True, "path": destination, "keys": ["serving_default"]}
+
+
 def build_calibration_payload(signature_list: dict, input_details: list[dict], frames: list) -> tuple[dict, dict]:
     import numpy as np
 
@@ -312,6 +366,15 @@ def main() -> int:
         if args.expected_sha256 and report["fp32_model_sha256"] != args.expected_sha256.lower():
             raise RuntimeError("FP32 model SHA-256 does not match the pinned value.")
 
+        signed = ensure_serving_signature(
+            args.fp32_model, args.output.with_name(args.fp32_model.stem + "-with-signature.tflite")
+        )
+        model_path = signed["path"]
+        report["signature_injection"] = {
+            "added": signed["added"], "keys": signed["keys"],
+            "model_sha256": sha256_file(model_path),
+        }
+
         cal_manifest = read_frames_manifest(args.calibration_dir, "train")
         val_manifest = read_frames_manifest(args.validation_dir, "validation")
         overlap = set(cal_manifest["source_image_ids"]) & set(val_manifest["source_image_ids"])
@@ -322,7 +385,7 @@ def main() -> int:
         report["calibration_frames"] = len(calibration_paths)
         report["validation_frames"] = len(validation_paths)
 
-        fp32 = interpreter_class()(model_path=str(args.fp32_model), num_threads=args.num_threads)
+        fp32 = interpreter_class()(model_path=str(model_path), num_threads=args.num_threads)
         fp32.allocate_tensors()
         fp32_inputs = fp32.get_input_details()
         fp32_boxes_d, fp32_scores_d = classify_outputs(fp32.get_output_details())
@@ -342,7 +405,7 @@ def main() -> int:
         )
         report["calibration_mapping"] = mapping
 
-        quantizer_instance = quantizer.Quantizer(str(args.fp32_model))
+        quantizer_instance = quantizer.Quantizer(str(model_path))
         quantizer_instance.load_quantization_recipe(recipe.static_wi8_ai8())
         if not quantizer_instance.need_calibration:
             raise RuntimeError("static_wi8_ai8 unexpectedly reports that calibration is not required.")

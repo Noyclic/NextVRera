@@ -6,6 +6,13 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+try:  # present in the quantizer environment; skipped where LiteRT is not installed
+    import flatbuffers
+    from ai_edge_litert import schema_py_generated as litert_schema
+    HAVE_LITERT_SCHEMA = True
+except Exception:  # pragma: no cover
+    HAVE_LITERT_SCHEMA = False
+
 import prepare_openimages_palm_frames as frames_tool
 import quantize_palm_detector_litert_ptq as palm
 
@@ -210,6 +217,77 @@ class CalibrationAndSamplingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 palm.read_frames_manifest(root, "train")
             self.assertEqual(palm.read_frames_manifest(root, "validation")["split"], "validation")
+
+
+@unittest.skipUnless(HAVE_LITERT_SCHEMA, "ai_edge_litert flatbuffers schema is not installed")
+class SignatureInjectionTests(unittest.TestCase):
+    @staticmethod
+    def write_model(path: Path, with_signature=False):
+        def tensor(name, shape):
+            item = litert_schema.TensorT()
+            item.name = name.encode()
+            item.shape = np.array(shape, dtype=np.int32)
+            item.type = litert_schema.TensorType.FLOAT32
+            item.buffer = 0
+            return item
+
+        graph = litert_schema.SubGraphT()
+        graph.tensors = [
+            tensor("image", [1, 256, 256, 3]),
+            tensor("scores_out", [1, palm.EXPECTED_ANCHORS, 1]),
+            tensor("boxes_out", [1, palm.EXPECTED_ANCHORS, palm.BOX_VALUES]),
+        ]
+        graph.inputs = np.array([0], dtype=np.int32)
+        graph.outputs = np.array([1, 2], dtype=np.int32)  # scores first, like the toy export
+        graph.operators = []
+        model = litert_schema.ModelT()
+        model.version = 3
+        model.operatorCodes = []
+        model.buffers = [litert_schema.BufferT()]
+        model.subgraphs = [graph]
+        if with_signature:
+            sig = litert_schema.SignatureDefT()
+            sig.signatureKey = b"serving_default"
+            sig.subgraphIndex = 0
+            sig.inputs = []
+            sig.outputs = []
+            model.signatureDefs = [sig]
+        builder = flatbuffers.Builder(1024)
+        builder.Finish(model.Pack(builder), file_identifier=b"TFL3")
+        path.write_bytes(bytes(builder.Output()))
+
+    @staticmethod
+    def read_model(path: Path):
+        return litert_schema.ModelT.InitFromObj(
+            litert_schema.Model.GetRootAsModel(bytearray(path.read_bytes()), 0)
+        )
+
+    def test_adds_a_named_serving_default_signature(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_model(root / "plain.tflite")
+            info = palm.ensure_serving_signature(root / "plain.tflite", root / "signed.tflite")
+            self.assertTrue(info["added"])
+            model = self.read_model(root / "signed.tflite")
+            self.assertEqual(len(model.signatureDefs), 1)
+            sig = model.signatureDefs[0]
+            self.assertEqual(bytes(sig.signatureKey), b"serving_default")
+            self.assertEqual([(bytes(i.name), i.tensorIndex) for i in sig.inputs], [(b"image", 0)])
+            self.assertEqual(
+                sorted((bytes(o.name), o.tensorIndex) for o in sig.outputs),
+                [(b"box_coords", 2), (b"box_scores", 1)],
+            )
+            # The original file is never modified.
+            self.assertFalse(self.read_model(root / "plain.tflite").signatureDefs)
+
+    def test_existing_signatures_are_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_model(root / "signed.tflite", with_signature=True)
+            info = palm.ensure_serving_signature(root / "signed.tflite", root / "copy.tflite")
+            self.assertFalse(info["added"])
+            self.assertEqual(info["path"], root / "signed.tflite")
+            self.assertFalse((root / "copy.tflite").exists())
 
 
 if __name__ == "__main__":

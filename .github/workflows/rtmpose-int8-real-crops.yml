@@ -470,11 +470,6 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Run palm-detector tooling tests
-        run: |
-          python -m pip install "numpy==1.26.4" "Pillow>=10,<13"
-          python -m unittest discover -s tools/rtmpose-int8 -p 'test_palm_detector_ptq.py' -v
-
       - name: Download the pinned Qualcomm palm-detector model
         run: |
           set -euo pipefail
@@ -505,6 +500,10 @@ jobs:
               -r tools/rtmpose-int8/requirements-quantizer.txt
             .venv-litert-quantizer/bin/python -m pip check
           } 2>&1 | tee build/palm-quantizer-install.log
+
+      - name: Run palm-detector tooling tests in the quantizer environment
+        run: |
+          .venv-litert-quantizer/bin/python -m unittest discover -s tools/rtmpose-int8 -p 'test_palm_detector_ptq.py' -v
 
       - name: Run static INT8 PTQ and the FP32 parity gate on the palm detector
         run: |
