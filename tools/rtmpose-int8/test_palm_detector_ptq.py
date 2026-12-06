@@ -553,6 +553,10 @@ class NegativeMetricsTests(unittest.TestCase):
                 }],
             }
             path.write_text(json.dumps(base), encoding="utf-8")
+            review_path = write_review_for_manifest(root, base)
+            review_path.unlink()
+            with self.assertRaisesRegex(FileNotFoundError, "completed human visual review"):
+                palm.read_negative_frames_manifest(root, "validation", {"train1"})
             write_review_for_manifest(root, base)
             filtered = palm.read_negative_frames_manifest(root, "validation", {"train1"})
             self.assertEqual(filtered["frame_count"], 1)

@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 import tempfile
 import unittest
@@ -166,12 +167,20 @@ class NegativePalmFramePreparationTests(unittest.TestCase):
             template = json.loads(template_path.read_text(encoding="utf-8"))
             self.assertEqual(template["status"], "pending")
             self.assertEqual(template["method"], "human_visual_inspection")
-            self.assertEqual(len(template["candidate_manifest_sha256"]), 64)
+            self.assertEqual(
+                template["candidate_manifest_sha256"],
+                hashlib.sha256((root / "frames" / negative.NEGATIVE_MANIFEST_NAME).read_bytes()).hexdigest(),
+            )
             self.assertEqual(
                 {item["source_image_id"] for item in template["frame_decisions"]},
                 {"neg-a", "neg-b"},
             )
             self.assertTrue(all(item["decision"] == "pending" for item in template["frame_decisions"]))
+            frame_hashes = {frame["source_image_id"]: frame["sha256"] for frame in result["frames"]}
+            self.assertTrue(all(
+                item["sha256"] == frame_hashes[item["source_image_id"]]
+                for item in template["frame_decisions"]
+            ))
             self.assertEqual(len(result["contact_sheets"]), 1)
             contact_sheet = root / "frames" / result["contact_sheets"][0]
             self.assertTrue(contact_sheet.is_file())
