@@ -343,10 +343,14 @@ def negative_frame_metrics(fp32_scores, int8_scores, threshold: float) -> dict:
 
     if not math.isfinite(float(threshold)) or not 0.0 <= threshold <= 1.0:
         raise ValueError("negative detection threshold must be finite and in [0,1].")
-    fp_prob = sigmoid_clipped(np.asarray(fp32_scores).reshape(-1))
-    int8_prob = sigmoid_clipped(np.asarray(int8_scores).reshape(-1))
-    if fp_prob.size == 0 or int8_prob.size == 0:
+    fp_logits = np.asarray(fp32_scores, dtype=np.float64).reshape(-1)
+    int8_logits = np.asarray(int8_scores, dtype=np.float64).reshape(-1)
+    if fp_logits.size == 0 or int8_logits.size == 0:
         raise ValueError("Negative frame score tensors must not be empty.")
+    if not np.all(np.isfinite(fp_logits)) or not np.all(np.isfinite(int8_logits)):
+        raise ValueError("Negative frame score tensors contain non-finite logits.")
+    fp_prob = sigmoid_clipped(fp_logits)
+    int8_prob = sigmoid_clipped(int8_logits)
     fp_max, int8_max = float(fp_prob.max()), float(int8_prob.max())
     fp_count = int(np.count_nonzero(fp_prob >= threshold))
     int8_count = int(np.count_nonzero(int8_prob >= threshold))

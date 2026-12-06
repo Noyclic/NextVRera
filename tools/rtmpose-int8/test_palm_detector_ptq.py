@@ -242,12 +242,16 @@ class ParityMetricTests(unittest.TestCase):
 class NegativeMetricsTests(unittest.TestCase):
     def test_negative_frame_metrics_detects_false_alarm_and_counts_anchors(self):
         fp32 = np.array([[-10.0, -9.0]], dtype=np.float32)
-        int8 = np.array([[-10.0, 5.0, 4.0]], dtype=np.float32)
+        int8 = np.array([[-10.0, 5.0, 2.9]], dtype=np.float32)
         metrics = palm.negative_frame_metrics(fp32, int8, 0.95)
         self.assertFalse(metrics["fp32_false_positive"])
         self.assertTrue(metrics["int8_false_positive"])
         self.assertTrue(metrics["int8_only_false_positive"])
         self.assertEqual(metrics["int8_anchors_above_threshold"], 1)
+
+    def test_negative_frame_metrics_rejects_non_finite_model_output(self):
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            palm.negative_frame_metrics(np.array([0.0]), np.array([float("nan")]), 0.95)
 
     def test_negative_metrics_aggregate_false_positive_rate_and_sweep(self):
         frames = [
