@@ -309,6 +309,9 @@ class NegativeMetricsTests(unittest.TestCase):
             self.assertEqual(
                 palm.read_negative_frames_manifest(root, "validation", {"train1"})["frame_count"], 1
             )
+            (root / "n1.png").write_bytes(b"tampered-negative-frame")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                palm.read_negative_frames_manifest(root, "validation", {"train1"})
             for evidence in (
                 {"label_name": "Human hand", "confidence": 1, "accepted_sources": ["verification"]},
                 {"label_name": "Human hand", "confidence": 0, "accepted_sources": ["machine"]},

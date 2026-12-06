@@ -16,7 +16,9 @@ treat the unit as approximate.
 
 Thresholds below are provisional defaults chosen by the tool author. The result
 is never runtime eligible: it still needs the QNN DSP delegate and an on-device
-run, and positive-only held-out frames cannot measure false positives well.
+run. Positive parity is measured on hand-containing frames; image-level verified
+negative frames are evaluated separately for false alarms and do not replace a
+fully labelled detector benchmark.
 """
 from __future__ import annotations
 
@@ -986,7 +988,13 @@ def main() -> int:
         errors.append(f"{type(exc).__name__}: {exc}")
         report["status"] = "FAILED" if report.get("status") == "FAILED" else report["status"]
     write_report(args.report, report)
-    print(json.dumps({k: report.get(k) for k in ("status", "parity_vs_fp32", "errors")}, indent=2))
+    print(json.dumps({
+        k: report.get(k)
+        for k in (
+            "status", "parity_vs_fp32", "negative_validation",
+            "negative_validation_frames", "score_output_quantization_gate", "errors",
+        )
+    }, indent=2))
     return 0 if report["status"] == "INT8_PARITY_PASS_PENDING_QNN_AND_DEVICE" else 2
 
 
