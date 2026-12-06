@@ -341,12 +341,6 @@ jobs:
             --fp32-report build/rtmpose-hand-fp32.report.json \
             --output build/rtmpose-hand-pt2e-reference-not-run.tflite
 
-      - name: Download verified-negative Palm frames
-        uses: actions/download-artifact@v4
-        with:
-          name: palm-verified-negative-openimages-frames
-          path: build
-
       - name: Install isolated LiteRT Quantizer environment
         timeout-minutes: 25
         env:
@@ -548,6 +542,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: rtmpose-openimages-crops
+          path: build
+
+      - name: Download verified-negative Palm frames
+        uses: actions/download-artifact@v4
+        with:
+          name: palm-verified-negative-openimages-frames
           path: build
 
       - name: Install isolated LiteRT Quantizer environment
