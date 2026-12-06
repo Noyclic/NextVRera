@@ -253,6 +253,16 @@ class NegativeMetricsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "non-finite"):
             palm.negative_frame_metrics(np.array([0.0]), np.array([float("nan")]), 0.95)
 
+    def test_wilson_interval_handles_zero_and_all_false_positives(self):
+        low, high = palm.wilson_interval_percent(0, 128)
+        self.assertEqual(low, 0.0)
+        self.assertGreater(high, 0.0)
+        low_all, high_all = palm.wilson_interval_percent(128, 128)
+        self.assertLess(low_all, 100.0)
+        self.assertEqual(high_all, 100.0)
+        with self.assertRaises(ValueError):
+            palm.wilson_interval_percent(2, 1)
+
     def test_negative_metrics_aggregate_false_positive_rate_and_sweep(self):
         frames = [
             {"fp32_top_prob": 0.1, "int8_top_prob": 0.2, "int8_only_false_positive": False},
@@ -266,6 +276,9 @@ class NegativeMetricsTests(unittest.TestCase):
         self.assertEqual(result["int8_false_positive_percent"], 50.0)
         self.assertEqual(result["int8_only_false_positive_frames"], 1)
         self.assertEqual(result["gate_policy"], "reported_only_no_acceptance_threshold_configured")
+        self.assertEqual(len(result["fp32_false_positive_95ci_percent"]), 2)
+        self.assertLessEqual(result["int8_false_positive_95ci_percent"][0], 50.0)
+        self.assertGreaterEqual(result["int8_false_positive_95ci_percent"][1], 50.0)
         self.assertIn(0.7, [row["threshold"] for row in result["threshold_sweep"]])
 
     def test_negative_manifest_requires_explicit_human_verified_absence(self):

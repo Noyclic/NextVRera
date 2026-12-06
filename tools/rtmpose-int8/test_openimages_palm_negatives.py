@@ -65,6 +65,11 @@ class NegativePalmFramePreparationTests(unittest.TestCase):
             _, eligible, summary = negative.collect_negative_candidates(*args)
             ids = {item["source_image_id"] for item in eligible}
             self.assertEqual(ids, {"neg-a", "neg-b"})
+            sources = {item["source_image_id"]: item["negative_sources"] for item in eligible}
+            self.assertEqual(sources, {
+                "neg-a": ["verification"],
+                "neg-b": ["crowdsource-verification"],
+            })
             self.assertEqual(summary["rejected_counts"]["has_human_hand_box"], 1)
             self.assertEqual(summary["rejected_counts"]["overlaps_positive_hand_manifest"], 0)
             self.assertEqual(summary["rejected_counts"]["conflicting_positive_and_negative_evidence"], 1)
@@ -84,7 +89,8 @@ class NegativePalmFramePreparationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             args = self.set_up_dataset(root)
-            metadata = list(csv.DictReader(args[3].open(encoding="utf-8")))
+            with args[3].open(encoding="utf-8") as handle:
+                metadata = list(csv.DictReader(handle))
             for row in metadata:
                 if row["ImageID"] == "neg-a":
                     row["License"] = "CC BY-NC 4.0"

@@ -365,6 +365,22 @@ def negative_frame_metrics(fp32_scores, int8_scores, threshold: float) -> dict:
     }
 
 
+def wilson_interval_percent(successes: int, total: int, z: float = 1.959963984540054) -> list[float]:
+    """Two-sided 95% Wilson score interval for a binomial rate, in percent."""
+    if total < 1 or not 0 <= successes <= total:
+        raise ValueError("Wilson interval requires 0 <= successes <= total and total >= 1.")
+    if not math.isfinite(float(z)) or z <= 0.0:
+        raise ValueError("Wilson z-score must be finite and positive.")
+    proportion = successes / total
+    z2 = z * z
+    denominator = 1.0 + z2 / total
+    centre = (proportion + z2 / (2.0 * total)) / denominator
+    radius = z * math.sqrt(
+        proportion * (1.0 - proportion) / total + z2 / (4.0 * total * total)
+    ) / denominator
+    return [100.0 * max(0.0, centre - radius), 100.0 * min(1.0, centre + radius)]
+
+
 def aggregate_negative_metrics(frames: list[dict], threshold: float) -> dict:
     """Report FPR on true image-level negative evidence; this is separate from positive parity."""
     if not frames:
@@ -391,6 +407,12 @@ def aggregate_negative_metrics(frames: list[dict], threshold: float) -> dict:
         "int8_only_false_positive_frames": sum(1 for frame in frames if frame["int8_only_false_positive"]),
         "fp32_false_positive_percent": selected["fp32_false_positive_percent"],
         "int8_false_positive_percent": selected["int8_false_positive_percent"],
+        "fp32_false_positive_95ci_percent": wilson_interval_percent(
+            selected["fp32_false_positive_frames"], len(frames)
+        ),
+        "int8_false_positive_95ci_percent": wilson_interval_percent(
+            selected["int8_false_positive_frames"], len(frames)
+        ),
         "threshold_sweep": rows,
         "gate_policy": "reported_only_no_acceptance_threshold_configured",
         "note": (

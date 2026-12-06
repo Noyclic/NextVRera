@@ -38,8 +38,11 @@ on:
         description: "Palm parity detection probability threshold (the app's decision threshold is 0.95)"
         default: "0.5"
       palm_score_clip:
-        description: "Narrow the palm score-logit output range to +-N before quantizing (0 = off; 16 is decision-preserving)"
-        default: "0"
+        description: "Symmetric score-head logit range. 16 is the decision-preserving default and enables the output quantization gate; 0 is diagnostic-only."
+        default: "16"
+      negative_detect_threshold:
+        description: "Probability threshold used for the verified-negative false-positive report"
+        default: "0.95"
       run_palm:
         description: "Run the Qualcomm palm-detector INT8 PTQ job (full letterboxed frames)"
         type: boolean
@@ -518,6 +521,7 @@ jobs:
       CAL_MAX: ${{ inputs.calibration_max }}
       HELD_MAX: ${{ inputs.heldout_max }}
       NEG_MAX: ${{ inputs.negative_heldout_max }}
+      NEG_THRESHOLD: ${{ inputs.negative_detect_threshold }}
       SEED: ${{ inputs.seed }}
     steps:
       - name: Checkout
@@ -585,7 +589,7 @@ jobs:
             --calibration-dir build/frames-calibration \
             --validation-dir build/frames-heldout \
             --calibration-limit "$CAL_MAX" --validation-limit "$HELD_MAX" \
-            --negative-dir build/frames-heldout-negative --negative-limit "$NEG_MAX" --negative-threshold 0.95 \
+            --negative-dir build/frames-heldout-negative --negative-limit "$NEG_MAX" --negative-threshold "$NEG_THRESHOLD" \
             --seed "$SEED" --num-threads 4 --detect-threshold "$PALM_THRESHOLD" \
             --score-logit-clip "$PALM_SCORE_CLIP" \
             --output build/HandDetector-int8-litert-ptq.tflite \
@@ -614,6 +618,8 @@ jobs:
                   f"status={negative.get('status')} frames={negative.get('frame_count')} "
                   f"threshold={negative.get('threshold')} fp32_fp_pct={negative.get('fp32_false_positive_percent')} "
                   f"int8_fp_pct={negative.get('int8_false_positive_percent')} "
+                  f"fp32_95ci={negative.get('fp32_false_positive_95ci_percent')} "
+                  f"int8_95ci={negative.get('int8_false_positive_95ci_percent')} "
                   f"int8_only_frames={negative.get('int8_only_false_positive_frames')}"
               )
               print(
