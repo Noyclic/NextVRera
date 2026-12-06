@@ -424,6 +424,15 @@ def read_negative_frames_manifest(directory: Path, expected_split: str, excluded
     manifest = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError("Negative frames manifest must be a JSON object.")
+    # Source leakage is a hard exclusion; report it before requiring the rest of the
+    # manifest so even a partial/legacy manifest cannot hide a known overlap.
+    source_ids = manifest.get("source_image_ids")
+    if isinstance(source_ids, list) and all(isinstance(value, str) for value in source_ids):
+        overlap = set(source_ids) & excluded_source_ids
+        if overlap:
+            raise ValueError(
+                f"Negative frames overlap calibration/positive validation images: {sorted(overlap)[:5]}"
+            )
     if manifest.get("input_size") != INPUT_SIZE:
         raise ValueError(f"Negative frames must use {INPUT_SIZE}x{INPUT_SIZE} detector inputs.")
     preprocessing = manifest.get("preprocessing")
@@ -514,10 +523,6 @@ def read_negative_frames_manifest(directory: Path, expected_split: str, excluded
         raise ValueError(
             "Negative frames aggregate accepted_sources must exactly match sources observed on individual frames."
         )
-    source_ids = manifest["source_image_ids"]
-    overlap = set(source_ids) & excluded_source_ids
-    if overlap:
-        raise ValueError(f"Negative frames overlap calibration/positive validation images: {sorted(overlap)[:5]}")
     return manifest
 
 
