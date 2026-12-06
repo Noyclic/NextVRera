@@ -36,20 +36,23 @@ def _dtype_name(dtype: Any) -> str:
     return str(getattr(dtype, "__name__", getattr(dtype, "name", dtype))).lower()
 
 
-def tensor_record(detail: dict) -> dict:
+def tensor_record(detail: dict, *, allow_int16: bool = False) -> dict:
     qp = detail.get("quantization_parameters") or {}
     scales = [float(x) for x in qp.get("scales", [])]
     zero_points = [int(x) for x in qp.get("zero_points", [])]
     shape = [int(x) for x in detail.get("shape", [])]
     dtype = _dtype_name(detail.get("dtype"))
     quantized_dimension = int(qp.get("quantized_dimension", 0))
+    integer_ranges = {**INTEGER_RANGES}
+    if allow_int16:
+        integer_ranges["int16"] = (-32768, 32767)
 
     valid = (
-        dtype in INTEGER_RANGES
+        dtype in integer_ranges
         and bool(scales)
         and len(scales) == len(zero_points)
         and all(math.isfinite(scale) and scale > 0.0 for scale in scales)
-        and all(INTEGER_RANGES[dtype][0] <= zp <= INTEGER_RANGES[dtype][1]
+        and all(integer_ranges[dtype][0] <= zp <= integer_ranges[dtype][1]
                 for zp in zero_points)
     )
     if valid and len(scales) > 1:
@@ -77,8 +80,13 @@ ALLOWED_INTEGER_GRAPH_DTYPES = {"int8", "uint8", "int32", "int64", "bool"}
 QUANTIZATION_BOUNDARY_OPS = {"QUANTIZE", "DEQUANTIZE"}
 
 
-def audit_operator_graph(interpreter: Any) -> dict:
-    """Inspect actual operator-connected tensors; fail closed if graph details are unavailable."""
+def audit_operator_graph(
+    interpreter: Any,
+    *,
+    allow_float_compute: bool = False,
+    allow_int16: bool = False,
+) -> dict:
+    """Inspect operator-connected tensors; diagnostic allowances never imply runtime readiness."""
     get_ops = getattr(interpreter, "_get_ops_details", None)
     if not callable(get_ops):
         return {
@@ -88,7 +96,7 @@ def audit_operator_graph(interpreter: Any) -> dict:
         }
 
     tensors = {
-        int(item.get("index", -1)): tensor_record(item)
+        int(item.get("index", -1)): tensor_record(item, allow_int16=allow_int16)
         for item in interpreter.get_tensor_details()
     }
     float_compute_ops = []
@@ -106,7 +114,11 @@ def audit_operator_graph(interpreter: Any) -> dict:
             float_indices = sorted({i for i in indices if i in tensors and tensors[i]["dtype"] in FLOAT_COMPUTE_DTYPES})
             unsupported_indices = sorted({
                 i for i in indices if i in tensors
-                and tensors[i]["dtype"] not in ALLOWED_INTEGER_GRAPH_DTYPES | FLOAT_COMPUTE_DTYPES
+                and tensors[i]["dtype"] not in (
+                    ALLOWED_INTEGER_GRAPH_DTYPES
+                    | ({"int16"} if allow_int16 else set())
+                    | FLOAT_COMPUTE_DTYPES
+                )
             })
             record = {
                 "index": ordinal, "name": name,
@@ -134,14 +146,20 @@ def audit_operator_graph(interpreter: Any) -> dict:
             f"Found {len(unsupported_dtype_ops)} operator(s) connected to unsupported tensor dtypes; "
             f"graph is not proven integer-only. Examples: {sample}"
         )
-    if float_compute_ops:
+    if float_compute_ops and not allow_float_compute:
         sample = ", ".join(f"{item['index']}:{item['name']}" for item in float_compute_ops[:20])
         errors.append(
             f"Found {len(float_compute_ops)} operator(s) connected to float tensors; "
             f"graph is not proven fully integer. Examples: {sample}"
         )
+    if errors:
+        status = "REJECTED"
+    elif allow_float_compute or allow_int16:
+        status = "DIAGNOSTIC_GRAPH_PASS"
+    else:
+        status = "FULL_INTEGER_GRAPH_PASS"
     return {
-        "status": "FULL_INTEGER_GRAPH_PASS" if not errors else "REJECTED",
+        "status": status,
         "operator_count": len(operators),
         "float_compute_operator_count": len(float_compute_ops),
         "unsupported_dtype_operator_count": len(unsupported_dtype_ops),
@@ -149,7 +167,23 @@ def audit_operator_graph(interpreter: Any) -> dict:
         "unsupported_dtype_operators": unsupported_dtype_ops[:50],
         "operators": operators,
         "errors": errors,
-        "acceptance_note": "Quantize/Dequantize boundary operators are listed but excluded; any other operator connected to float16/float32/bfloat16 tensors rejects the full-integer claim.",
+        "diagnostic_allowances": {
+            "float_compute": bool(allow_float_compute),
+            "int16": bool(allow_int16),
+        },
+        "acceptance_note": (
+            "Quantize/Dequantize boundary operators are listed but excluded. "
+            + (
+                "FLOAT compute is permitted only for an explicitly diagnostic run and is listed, not certified integer-only. "
+                if allow_float_compute else
+                "Any non-boundary operator connected to FLOAT compute tensors rejects the full-integer claim. "
+            )
+            + (
+                "INT16 is permitted only for an explicitly diagnostic run and is not a production/runtime compatibility claim."
+                if allow_int16 else
+                "INT16 compute tensors are rejected."
+            )
+        ),
     }
 
 

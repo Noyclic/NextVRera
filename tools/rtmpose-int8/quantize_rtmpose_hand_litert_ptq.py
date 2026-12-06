@@ -399,7 +399,12 @@ def main() -> int:
                     errors.append(f"{label} {record['name']} is {record['dtype']}, not int8/uint8.")
                 if not record["has_valid_affine_quantization"]:
                     errors.append(f"{label} {record['name']} has invalid affine quantization.")
-        graph_audit = audit_operator_graph(interpreter)
+        diagnostic_mode = args.recipe != DEFAULT_RECIPE or bool(exclude_ops)
+        graph_audit = audit_operator_graph(
+            interpreter,
+            allow_float_compute=diagnostic_mode,
+            allow_int16=args.recipe in DIAGNOSTIC_RECIPES,
+        )
         report["operator_graph_audit"] = graph_audit
         errors.extend(graph_audit["errors"])
 

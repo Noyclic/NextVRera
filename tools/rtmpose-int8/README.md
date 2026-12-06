@@ -153,7 +153,14 @@ metadata CSVs, downloads only the selected images with the official
 The result is gated on FP32-vs-INT8 parity only. It is not ground-truth landmark
 accuracy (Open Images has hand boxes, not 21 keypoints) and it does not show that
 the model runs on the Hexagon DSP; both still need a labelled set and the on-device
-DSP probe. Crops are kept only as a 3-day workflow artifact; the 14-day result
+DSP probe.
+
+Diagnostic `static_wi8_ai16` and `--exclude-ops` sweeps deliberately allow
+INT16 and/or FLOAT compute operators for parity investigation. Their graph audit
+lists those operators and labels the result `DIAGNOSTIC_GRAPH_PASS`; this is
+not a full-integer graph pass and never makes the artifact runtime-eligible.
+Unsupported tensor dtypes, malformed affine metadata, and unreadable graph
+references remain errors even in diagnostic mode. Crops are kept only as a 3-day workflow artifact; the 14-day result
 artifact holds the models, reports and crop manifests (source/licence/attribution),
 not the images. The observed checkpoint SHA-256 is recorded in the run summary so
 it can be pinned later.

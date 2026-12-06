@@ -6,6 +6,7 @@
 - Updated edge regression coverage to assert the exact runtime crop geometry. This improves preprocessing comparability; it does not claim model accuracy or INT8 parity.
 
 ## 2026-12-06
+- Added an explicit graph-audit diagnostic mode for RTMPose INT16-activation and leave-selected-ops-in-FLOAT parity sweeps. It reports permitted FLOAT/INT16 compute separately while retaining hard failures for unknown tensors and unsupported dtypes; default/production graph audits remain strict full-integer checks.
 
 ### Palm detector INT8 candidate pipeline
 - Add `prepare_openimages_palm_frames.py` (whole-frame letterboxed palm-detector inputs from the licensed Open Images source photos) and `quantize_palm_detector_litert_ptq.py` (static W8A8 PTQ with an anchor-free FP32-parity gate for the pinned Qualcomm `HandDetector.tflite`), plus a `palm-detector-int8` job in the manual real-crop workflow.
