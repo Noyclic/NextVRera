@@ -544,16 +544,6 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Download the pinned Qualcomm palm-detector model
-        run: |
-          set -euo pipefail
-          mkdir -p build
-          curl --fail --location --retry 4 --retry-all-errors --silent --show-error \
-            "https://huggingface.co/qualcomm/MediaPipe-Hand-Detection/resolve/${PALM_DETECTOR_REVISION}/HandDetector.tflite" \
-            --output build/HandDetector-fp32.tflite
-          echo "${PALM_DETECTOR_SHA256}  build/HandDetector-fp32.tflite" | sha256sum --check -
-          echo "model bytes: $(stat -c%s build/HandDetector-fp32.tflite)"
-
       - name: Download prepared Open Images frames
         uses: actions/download-artifact@v4
         with:
@@ -567,6 +557,103 @@ jobs:
           # The uploaded artifact contains the directory contents as its root.
           # Extract straight into the path expected by the PTQ tool.
           path: build/frames-heldout-negative
+
+      - name: Verify downloaded Palm candidate artifact layout and hashes
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+
+          root = Path("build/frames-heldout-negative")
+          manifest_path = root / "openimages_negative_palm_frames_manifest.json"
+          template_path = root / "openimages_negative_palm_frames_review.template.json"
+          if root.is_symlink() or not root.is_dir():
+              raise SystemExit(f"Palm candidate artifact directory is missing or unsafe: {root}")
+          for candidate_path in (manifest_path, template_path):
+              if candidate_path.is_symlink() or not candidate_path.is_file():
+                  raise SystemExit(f"Palm candidate artifact is missing required file: {candidate_path}")
+
+          manifest_bytes = manifest_path.read_bytes()
+          manifest = json.loads(manifest_bytes)
+          frames = manifest.get("frames")
+          if (
+              manifest.get("format") != "NextVRera Open Images label-negative candidate palm-detector frames"
+              or not isinstance(frames, list)
+              or manifest.get("frame_count") != len(frames)
+              or not frames
+          ):
+              raise SystemExit("Palm candidate artifact manifest format/count is invalid.")
+
+          expected_pngs = set()
+          expected_decisions = {}
+          for frame in frames:
+              image_id = frame.get("source_image_id")
+              filename = frame.get("file")
+              digest = frame.get("sha256")
+              if (
+                  not isinstance(image_id, str) or not image_id
+                  or not isinstance(filename, str) or Path(filename).name != filename
+                  or not filename.endswith(".png") or filename in expected_pngs
+                  or not isinstance(digest, str) or len(digest) != 64
+              ):
+                  raise SystemExit("Palm candidate artifact contains an unsafe or duplicate frame record.")
+              image_path = root / filename
+              if image_path.is_symlink() or not image_path.is_file():
+                  raise SystemExit(f"Palm candidate PNG is missing or unsafe: {filename}")
+              actual_digest = hashlib.sha256(image_path.read_bytes()).hexdigest()
+              if actual_digest != digest.lower():
+                  raise SystemExit(f"Palm candidate PNG SHA-256 mismatch: {filename}")
+              expected_pngs.add(filename)
+              expected_decisions[image_id] = (filename, digest.lower())
+
+          actual_pngs = {item.name for item in root.glob("*.png") if item.is_file() and not item.is_symlink()}
+          if actual_pngs != expected_pngs:
+              raise SystemExit("Palm candidate PNG inventory does not exactly match the manifest.")
+
+          review = json.loads(template_path.read_text(encoding="utf-8"))
+          expected_manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+          if (
+              review.get("format") != "NextVRera Palm negative-candidate visual review"
+              or review.get("status") != "pending"
+              or review.get("method") != "human_visual_inspection"
+              or review.get("candidate_manifest_sha256") != expected_manifest_digest
+          ):
+              raise SystemExit("Palm candidate review template does not match the extracted manifest.")
+          review_records = review.get("frame_decisions")
+          if not isinstance(review_records, list) or len(review_records) != len(expected_decisions):
+              raise SystemExit("Palm candidate review template has an incomplete decision list.")
+          observed_decisions = {}
+          for record in review_records:
+              image_id = record.get("source_image_id")
+              if not isinstance(image_id, str) or image_id not in expected_decisions or image_id in observed_decisions:
+                  raise SystemExit("Palm candidate review template has unknown/duplicate frame IDs.")
+              if (
+                  record.get("file") != expected_decisions[image_id][0]
+                  or record.get("sha256") != expected_decisions[image_id][1]
+                  or record.get("decision") != "pending"
+              ):
+                  raise SystemExit(f"Palm candidate review template does not match frame {image_id}.")
+              observed_decisions[image_id] = True
+          if set(observed_decisions) != set(expected_decisions):
+              raise SystemExit("Palm candidate review template is missing frame decisions.")
+
+          sheets = manifest.get("visual_review", {}).get("contact_sheets", [])
+          if not isinstance(sheets, list) or not sheets:
+              raise SystemExit("Palm candidate artifact has no review contact sheets.")
+          for sheet_name in sheets:
+              if not isinstance(sheet_name, str) or Path(sheet_name).name != sheet_name:
+                  raise SystemExit("Palm candidate contact sheet path is unsafe.")
+              sheet_path = root / sheet_name
+              if sheet_path.is_symlink() or not sheet_path.is_file():
+                  raise SystemExit(f"Palm candidate contact sheet is missing: {sheet_name}")
+
+          print(
+              f"Palm candidate artifact layout PASS: {len(frames)} PNG(s), "
+              f"{len(sheets)} contact sheet(s), manifest SHA-256 {expected_manifest_digest}"
+          )
+          PY
 
       - name: Require completed per-frame human visual review
         run: |
@@ -596,6 +683,16 @@ jobs:
           esac
           cp -- "$REVIEW_REAL" build/frames-heldout-negative/openimages_negative_palm_frames_review.json
           echo "Visual review file SHA-256: $(sha256sum build/frames-heldout-negative/openimages_negative_palm_frames_review.json | cut -d' ' -f1)"
+
+      - name: Download the pinned Qualcomm palm-detector model
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          curl --fail --location --retry 4 --retry-all-errors --silent --show-error \
+            "https://huggingface.co/qualcomm/MediaPipe-Hand-Detection/resolve/${PALM_DETECTOR_REVISION}/HandDetector.tflite" \
+            --output build/HandDetector-fp32.tflite
+          echo "${PALM_DETECTOR_SHA256}  build/HandDetector-fp32.tflite" | sha256sum --check -
+          echo "model bytes: $(stat -c%s build/HandDetector-fp32.tflite)"
 
       - name: Install isolated LiteRT Quantizer environment
         timeout-minutes: 25
