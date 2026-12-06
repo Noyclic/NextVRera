@@ -25,6 +25,7 @@
 - Hardened negative-manifest acceptance to require frame-by-frame confidence=0, allowed verification sources, consistent Human hand class/split, matching license and zero-rotation metadata, and valid attribution URLs; the aggregate source list must equal the observed per-frame source union.
 - Hardened shared frame-manifest validation with strict JSON types, symlink/path-escape rejection, exact PNG inventory matching, and regression tests for untracked files and incomplete/forged per-frame provenance.
 - Updated the Palm regression workflow triggers so changes to the negative-frame generator and its tests also rerun the provenance suite.
+- Added source-data traceability to negative-frame manifests: SHA-256 digests for each annotation/metadata input and original human-label CSV row numbers/source/class/confidence retained per frame, with fail-closed row-reference validation and tampering tests.
 - Set score-logit clip=16 as the quantizer CLI default as well as the workflow default; explicit clip=0 runs are rejected as diagnostic-only.
 - Removed a duplicated float-output gate test and added threshold and manifest-tampering/sampling regression cases.
 

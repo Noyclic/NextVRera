@@ -474,6 +474,22 @@ def read_negative_frames_manifest(directory: Path, expected_split: str, excluded
     canonical_allowed_license = roi_tool.canonical_license(allowed_license)
     if not canonical_allowed_license:
         raise ValueError("Negative frames manifest has an empty canonical allowed license.")
+    input_hashes = source_summary.get("input_sha256")
+    required_hashes = {
+        "human_image_labels_csv", "human_hand_boxes_csv", "class_descriptions_csv",
+        "image_metadata_csv", "positive_hand_manifest",
+    }
+    if (
+        not isinstance(input_hashes, dict)
+        or set(input_hashes) != required_hashes
+        or any(
+            not isinstance(value, str)
+            or len(value) != 64
+            or any(character not in "0123456789abcdef" for character in value.lower())
+            for value in input_hashes.values()
+        )
+    ):
+        raise ValueError("Negative frames source_summary must retain SHA-256 for every source metadata file.")
 
     # Validate file bytes and frame inventory before trusting any per-frame metadata.
     validate_frame_manifest_files(directory, manifest, expected_split, "Negative")
@@ -492,6 +508,31 @@ def read_negative_frames_manifest(directory: Path, expected_split: str, excluded
         )
         if not frame_sources.issubset(accepted_sources):
             raise ValueError(f"Negative frame {image_id!r} uses a source absent from aggregate provenance.")
+        evidence_rows = record.get("negative_evidence_rows")
+        if not isinstance(evidence_rows, list) or not evidence_rows:
+            raise ValueError(f"Negative frame {image_id!r} lacks its original human-label CSV row references.")
+        evidence_row_numbers: set[int] = set()
+        evidence_row_sources: set[str] = set()
+        for evidence_row in evidence_rows:
+            if not isinstance(evidence_row, dict):
+                raise ValueError(f"Negative frame {image_id!r} has a malformed label evidence row.")
+            row_number = evidence_row.get("row_number")
+            if type(row_number) is not int or row_number < 2 or row_number in evidence_row_numbers:
+                raise ValueError(f"Negative frame {image_id!r} has an invalid or duplicate CSV row number.")
+            if (
+                evidence_row.get("label_name") != "Human hand"
+                or evidence_row.get("label_mid") != label_mid
+                or type(evidence_row.get("confidence")) is not int
+                or evidence_row.get("confidence") != 0
+            ):
+                raise ValueError(f"Negative frame {image_id!r} has a non-negative or mismatched source CSV row.")
+            row_source = evidence_row.get("source")
+            if not isinstance(row_source, str) or row_source not in frame_sources:
+                raise ValueError(f"Negative frame {image_id!r} has an unsupported source CSV row.")
+            evidence_row_numbers.add(row_number)
+            evidence_row_sources.add(row_source)
+        if evidence_row_sources != frame_sources:
+            raise ValueError(f"Negative frame {image_id!r} row references do not explain its negative_sources list.")
         observed_sources.update(frame_sources)
 
         license_name = _require_manifest_text(record.get("license"), "license", image_id)

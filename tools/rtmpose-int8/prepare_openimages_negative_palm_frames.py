@@ -25,9 +25,12 @@ NEGATIVE_MANIFEST_NAME = "openimages_negative_palm_frames_manifest.json"
 HUMAN_VERIFICATION_SOURCES = frozenset({"verification", "crowdsource-verification"})
 
 
-def read_hand_evidence(labels_csv: Path, hand_mid: str) -> tuple[dict[str, set[int]], dict[str, set[str]], dict]:
+def read_hand_evidence(
+    labels_csv: Path, hand_mid: str
+) -> tuple[dict[str, set[int]], dict[str, set[str]], dict[str, list[dict]], dict]:
     evidence: dict[str, set[int]] = {}
     evidence_sources: dict[str, set[str]] = {}
+    evidence_rows: dict[str, list[dict]] = {}
     counts = {
         "human_verified_rows": 0,
         "explicit_absent_rows": 0,
@@ -42,7 +45,7 @@ def read_hand_evidence(labels_csv: Path, hand_mid: str) -> tuple[dict[str, set[i
         missing = required.difference(reader.fieldnames or [])
         if missing:
             raise ValueError(f"Human image-label CSV is missing columns: {sorted(missing)}")
-        for row in reader:
+        for row_number, row in enumerate(reader, start=2):
             if row.get("LabelName", "").strip() != hand_mid:
                 counts["ignored_other_classes"] += 1
                 continue
@@ -65,12 +68,19 @@ def read_hand_evidence(labels_csv: Path, hand_mid: str) -> tuple[dict[str, set[i
             confidence = int(confidence_value)
             evidence.setdefault(image_id, set()).add(confidence)
             evidence_sources.setdefault(image_id, set()).add(source)
+            evidence_rows.setdefault(image_id, []).append({
+                "row_number": row_number,
+                "source": source,
+                "label_name": "Human hand",
+                "label_mid": hand_mid,
+                "confidence": confidence,
+            })
             counts["human_verified_rows"] += 1
             if confidence == 0:
                 counts["explicit_absent_rows"] += 1
             else:
                 counts["explicit_present_rows"] += 1
-    return evidence, evidence_sources, counts
+    return evidence, evidence_sources, evidence_rows, counts
 
 
 def read_hand_box_image_ids(boxes_csv: Path, hand_mid: str) -> set[str]:
@@ -117,7 +127,7 @@ def collect_negative_candidates(
             raise FileNotFoundError(path)
 
     hand_mid = roi_tool.read_human_hand_mid(class_descriptions_csv)
-    evidence, evidence_sources, label_counts = read_hand_evidence(labels_csv, hand_mid)
+    evidence, evidence_sources, evidence_rows, label_counts = read_hand_evidence(labels_csv, hand_mid)
     hand_box_ids = read_hand_box_image_ids(boxes_csv, hand_mid)
     positive_ids = read_positive_manifest_ids(positive_hand_manifest)
 
@@ -189,7 +199,12 @@ def collect_negative_candidates(
             "label_name": "Human hand",
             "label_mid": hand_mid,
             "negative_confidence": 0,
-            "negative_sources": sorted(evidence_sources.get(image_id, set())),
+            "negative_sources": sorted({
+                row["source"] for row in evidence_rows.get(image_id, []) if row["confidence"] == 0
+            }),
+            "negative_evidence_rows": [
+                dict(row) for row in evidence_rows.get(image_id, []) if row["confidence"] == 0
+            ],
             "license": metadata["License"].strip(),
             "license_canonical": roi_tool.canonical_license(metadata["License"]),
             "author": metadata["Author"].strip(),
@@ -208,6 +223,13 @@ def collect_negative_candidates(
         "explicit_absent_count": len(explicit_absent),
         "eligible_image_count": len(eligible),
         "allowed_license": allowed_license,
+        "input_sha256": {
+            "human_image_labels_csv": roi_tool.sha256_file(labels_csv),
+            "human_hand_boxes_csv": roi_tool.sha256_file(boxes_csv),
+            "class_descriptions_csv": roi_tool.sha256_file(class_descriptions_csv),
+            "image_metadata_csv": roi_tool.sha256_file(image_metadata_csv),
+            "positive_hand_manifest": roi_tool.sha256_file(positive_hand_manifest),
+        },
         "rejected_counts": rejected,
     }
     return hand_mid, eligible, summary

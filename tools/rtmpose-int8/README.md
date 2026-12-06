@@ -193,7 +193,14 @@ are kept in a dedicated negative manifest. The PTQ reader now validates the evid
 on every frame independently: integer confidence must be exactly zero; source
 split, Human hand label/MID, and the per-frame verification-source list must agree
 with the aggregate manifest; the aggregate source list must equal the union of
-sources actually observed on the selected frames. Each record must also carry
+sources actually observed on the selected frames. The source summary also records
+SHA-256 digests for the exact labels, boxes, class descriptions, image metadata,
+and positive-manifest files used during preparation. Every negative frame retains
+the original human-label CSV row number plus its source, class MID, and explicit
+zero confidence; the validator checks these row references against the frame's
+per-image source list. These hashes and row references make the dataset selection
+reproducible and auditable, but are not a digital signature from Open Images and
+do not independently authenticate the upstream provider. Each record must also carry
 a valid zero-degree rotation, matching allowed-license metadata, author/title,
 and HTTP(S) source and landing-page attribution. The validator rejects missing,
 duplicate, unsupported, or aggregate-only evidence rather than trusting a

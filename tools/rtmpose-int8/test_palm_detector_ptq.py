@@ -312,6 +312,13 @@ class NegativeMetricsTests(unittest.TestCase):
                     "label_name": "Human hand",
                     "label_mid": "/m/hand",
                     "allowed_license": "CC BY 2.0",
+                    "input_sha256": {
+                        "human_image_labels_csv": "1" * 64,
+                        "human_hand_boxes_csv": "2" * 64,
+                        "class_descriptions_csv": "3" * 64,
+                        "image_metadata_csv": "4" * 64,
+                        "positive_hand_manifest": "5" * 64,
+                    },
                 },
                 "frames": [{
                     "source_image_id": "n1",
@@ -322,6 +329,13 @@ class NegativeMetricsTests(unittest.TestCase):
                     "label_mid": "/m/hand",
                     "negative_confidence": 0,
                     "negative_sources": ["verification"],
+                    "negative_evidence_rows": [{
+                        "row_number": 2,
+                        "source": "verification",
+                        "label_name": "Human hand",
+                        "label_mid": "/m/hand",
+                        "confidence": 0,
+                    }],
                     "license": "CC BY 2.0",
                     "license_canonical": "cc by 2.0",
                     "author": "Test author",
@@ -377,6 +391,13 @@ class NegativeMetricsTests(unittest.TestCase):
                     "label_name": "Human hand",
                     "label_mid": "/m/hand",
                     "allowed_license": "CC BY 2.0",
+                    "input_sha256": {
+                        "human_image_labels_csv": "1" * 64,
+                        "human_hand_boxes_csv": "2" * 64,
+                        "class_descriptions_csv": "3" * 64,
+                        "image_metadata_csv": "4" * 64,
+                        "positive_hand_manifest": "5" * 64,
+                    },
                 },
                 "frames": [{
                     "source_image_id": "n1",
@@ -387,6 +408,13 @@ class NegativeMetricsTests(unittest.TestCase):
                     "label_mid": "/m/hand",
                     "negative_confidence": 0,
                     "negative_sources": ["verification"],
+                    "negative_evidence_rows": [{
+                        "row_number": 2,
+                        "source": "verification",
+                        "label_name": "Human hand",
+                        "label_mid": "/m/hand",
+                        "confidence": 0,
+                    }],
                     "license": "CC BY 2.0",
                     "license_canonical": "cc by 2.0",
                     "author": "Test author",
@@ -402,6 +430,14 @@ class NegativeMetricsTests(unittest.TestCase):
                 ("boolean confidence", lambda frame: frame.update(negative_confidence=False)),
                 ("missing sources", lambda frame: frame.pop("negative_sources")),
                 ("empty sources", lambda frame: frame.update(negative_sources=[])),
+                ("missing source CSV rows", lambda frame: frame.pop("negative_evidence_rows")),
+                ("empty source CSV rows", lambda frame: frame.update(negative_evidence_rows=[])),
+                ("source CSV row says present", lambda frame: frame["negative_evidence_rows"][0].update(confidence=1)),
+                ("source CSV row wrong label", lambda frame: frame["negative_evidence_rows"][0].update(label_name="Person")),
+                ("source CSV row wrong source", lambda frame: frame["negative_evidence_rows"][0].update(source="machine")),
+                ("source CSV row invalid line", lambda frame: frame["negative_evidence_rows"][0].update(row_number=1)),
+                ("source CSV row bool line", lambda frame: frame["negative_evidence_rows"][0].update(row_number=True)),
+                ("source CSV duplicate line", lambda frame: frame["negative_evidence_rows"].append(dict(frame["negative_evidence_rows"][0]))),
                 ("machine source", lambda frame: frame.update(negative_sources=["machine"])),
                 ("unlisted source", lambda frame: frame.update(negative_sources=["crowdsource-verification"])),
                 ("wrong label", lambda frame: frame.update(label_name="Person")),
@@ -439,6 +475,12 @@ class NegativeMetricsTests(unittest.TestCase):
             candidate["source_summary"]["label_mid"] = "/m/person"
             path.write_text(json.dumps(candidate), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "source_summary"):
+                palm.read_negative_frames_manifest(root, "validation", set())
+
+            candidate = json.loads(json.dumps(base))
+            candidate["source_summary"]["input_sha256"]["human_image_labels_csv"] = "not-a-hash"
+            path.write_text(json.dumps(candidate), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
                 palm.read_negative_frames_manifest(root, "validation", set())
 
     def test_negative_manifest_must_not_overlap_positive_validation(self):

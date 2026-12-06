@@ -70,6 +70,19 @@ class NegativePalmFramePreparationTests(unittest.TestCase):
                 "neg-a": ["verification"],
                 "neg-b": ["crowdsource-verification"],
             })
+            self.assertEqual(eligible[0]["negative_evidence_rows"], [{
+                "row_number": 2, "source": "verification", "label_name": "Human hand",
+                "label_mid": "/m/hand", "confidence": 0,
+            }])
+            self.assertEqual(eligible[1]["negative_evidence_rows"], [{
+                "row_number": 3, "source": "crowdsource-verification", "label_name": "Human hand",
+                "label_mid": "/m/hand", "confidence": 0,
+            }])
+            self.assertEqual(set(summary["input_sha256"]), {
+                "human_image_labels_csv", "human_hand_boxes_csv", "class_descriptions_csv",
+                "image_metadata_csv", "positive_hand_manifest",
+            })
+            self.assertTrue(all(len(value) == 64 for value in summary["input_sha256"].values()))
             self.assertEqual(summary["rejected_counts"]["has_human_hand_box"], 1)
             self.assertEqual(summary["rejected_counts"]["overlaps_positive_hand_manifest"], 0)
             self.assertEqual(summary["rejected_counts"]["conflicting_positive_and_negative_evidence"], 1)
@@ -140,6 +153,8 @@ class NegativePalmFramePreparationTests(unittest.TestCase):
             )
             self.assertTrue(all(frame["negative_confidence"] == 0 for frame in result["frames"]))
             self.assertTrue(all(frame["negative_sources"] for frame in result["frames"]))
+            self.assertTrue(all(frame["negative_evidence_rows"] for frame in result["frames"]))
+            self.assertEqual(result["source_summary"]["input_sha256"], summary["input_sha256"])
             self.assertTrue(all(frame["license_canonical"] == "cc by 2.0" for frame in result["frames"]))
             self.assertEqual(set(result["source_image_ids"]), {"neg-a", "neg-b"})
             self.assertTrue((root / "frames" / negative.NEGATIVE_MANIFEST_NAME).is_file())
