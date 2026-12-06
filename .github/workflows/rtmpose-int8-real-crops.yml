@@ -597,6 +597,8 @@ jobs:
                   or not isinstance(filename, str) or Path(filename).name != filename
                   or not filename.endswith(".png") or filename in expected_pngs
                   or not isinstance(digest, str) or len(digest) != 64
+                  or any(character not in "0123456789abcdef" for character in digest.lower())
+                  or image_id in expected_decisions
               ):
                   raise SystemExit("Palm candidate artifact contains an unsafe or duplicate frame record.")
               image_path = root / filename
@@ -608,14 +610,18 @@ jobs:
               expected_pngs.add(filename)
               expected_decisions[image_id] = (filename, digest.lower())
 
-          actual_pngs = {item.name for item in root.glob("*.png") if item.is_file() and not item.is_symlink()}
+          png_entries = list(root.glob("*.png"))
+          if any(item.is_symlink() or not item.is_file() for item in png_entries):
+              raise SystemExit("Palm candidate artifact contains an unsafe PNG entry.")
+          actual_pngs = {item.name for item in png_entries}
           if actual_pngs != expected_pngs:
               raise SystemExit("Palm candidate PNG inventory does not exactly match the manifest.")
 
           review = json.loads(template_path.read_text(encoding="utf-8"))
           expected_manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
           if (
-              review.get("format") != "NextVRera Palm negative-candidate visual review"
+              not isinstance(review, dict)
+              or review.get("format") != "NextVRera Palm negative-candidate visual review"
               or review.get("status") != "pending"
               or review.get("method") != "human_visual_inspection"
               or review.get("candidate_manifest_sha256") != expected_manifest_digest
@@ -626,6 +632,8 @@ jobs:
               raise SystemExit("Palm candidate review template has an incomplete decision list.")
           observed_decisions = {}
           for record in review_records:
+              if not isinstance(record, dict):
+                  raise SystemExit("Palm candidate review template contains a malformed decision record.")
               image_id = record.get("source_image_id")
               if not isinstance(image_id, str) or image_id not in expected_decisions or image_id in observed_decisions:
                   raise SystemExit("Palm candidate review template has unknown/duplicate frame IDs.")

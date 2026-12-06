@@ -213,7 +213,9 @@ upstream digital signature and not a pixel-level no-hand guarantee.
    `negative_visual_review_path` to that repository-relative file. Keep the
    candidate maximum, minimum, and seed identical to stage one. The review
    sidecar is bound to the exact candidate-manifest SHA-256 and every frame's
-   filename/SHA-256; a changed sample or image invalidates the review.
+   filename/SHA-256; a changed sample or image invalidates the review. The workflow
+rebuilds the candidate set in the PTQ run and rejects it if the resulting manifest
+or images differ from the reviewed artifact.
 
 Only `no_hand_visible` decisions enter Palm FPR evaluation. `hand_visible`
 and `uncertain` frames are explicitly excluded. The review must contain exactly
@@ -223,8 +225,12 @@ approved no-hand frames must remain (the manual workflow default is 128).
 The review record is an auditable human attestation, not a cryptographic proof
 that a reviewer actually inspected the pixels.
 
-The evaluator verifies the candidate manifest and all PNG hashes before applying
-the review. Sampling is then limited to the approved, manifest-listed files;
+Before the quantizer environment/model is downloaded, the manual workflow verifies
+the extracted artifact layout, exact PNG inventory, all image SHA-256 values,
+contact-sheet presence, and the pending template's manifest/frame hash bindings.
+The evaluator then independently verifies the candidate manifest and all PNG
+hashes before applying the completed review. Sampling is limited to the approved,
+manifest-listed files;
 missing reviews, pending templates, duplicate/unknown IDs, stale manifest hashes,
 changed frame hashes, invalid decisions, and incomplete coverage fail closed.
 The report records reviewer, timestamp, review SHA-256, manifest SHA-256, and
