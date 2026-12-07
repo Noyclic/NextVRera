@@ -5,6 +5,13 @@
 - Switched COCO-WholeBody labelled validation crops to the runtime-equivalent geometry and aligned the default context scale with the Android estimator (1.6). Kept the original padded dataset crop helper intact for workflows that explicitly need it.
 - Updated edge regression coverage to assert the exact runtime crop geometry. This improves preprocessing comparability; it does not claim model accuracy or INT8 parity.
 
+## 2026-12-07
+
+### Palm INT8 gate criterion and paired no-hand comparison
+- Replace the per-anchor retention gate with a frame-level recall gate (>= 95% at the app threshold); keep retention as a reported metric. The change was made after seeing the seed 20261205 results (retention 93.5%, frame recall 98.7%) and needs confirmation on an independent seed with a new human review.
+- Add a paired no-hand false-positive comparison (exact one-sided sign test) and an optional `--max-fpr-increase-pp` limit that is off by default; no FPR acceptance threshold is chosen.
+- Clamp logits to the score clip in the logit-error diagnostics so saturated anchors no longer look like a large error.
+
 ## 2026-12-06
 - Added an explicit graph-audit diagnostic mode for RTMPose INT16-activation and leave-selected-ops-in-FLOAT parity sweeps. It reports permitted FLOAT/INT16 compute separately while retaining hard failures for unknown tensors and unsupported dtypes; default/production graph audits remain strict full-integer checks.
 

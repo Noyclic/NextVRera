@@ -51,6 +51,9 @@ on:
       negative_detect_threshold:
         description: "Probability threshold used for the visually reviewed no-hand false-positive report"
         default: "0.95"
+      negative_max_fpr_increase_pp:
+        description: "Optional limit (percentage points) on INT8 minus FP32 no-hand false-positive rate. Empty = report only (no acceptance threshold chosen)."
+        default: ""
       run_palm:
         description: "Prepare Palm candidates and, unless candidate-only mode is selected, run INT8 PTQ"
         type: boolean
@@ -534,6 +537,7 @@ jobs:
       NEG_MIN: ${{ inputs.negative_heldout_min }}
       NEG_THRESHOLD: ${{ inputs.negative_detect_threshold }}
       NEGATIVE_VISUAL_REVIEW_PATH: ${{ inputs.negative_visual_review_path }}
+      PALM_MAX_FPR_INCREASE_PP: ${{ inputs.negative_max_fpr_increase_pp }}
       SEED: ${{ inputs.seed }}
     steps:
       - name: Checkout
@@ -769,6 +773,14 @@ jobs:
             echo "::error::palm_score_clip must be a non-negative number, got '$PALM_SCORE_CLIP'"
             exit 1
           fi
+          EXTRA_ARGS=()
+          if [[ -n "$PALM_MAX_FPR_INCREASE_PP" ]]; then
+            if ! [[ "$PALM_MAX_FPR_INCREASE_PP" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+              echo "::error::negative_max_fpr_increase_pp must be empty or a non-negative number, got '$PALM_MAX_FPR_INCREASE_PP'"
+              exit 1
+            fi
+            EXTRA_ARGS+=(--max-fpr-increase-pp "$PALM_MAX_FPR_INCREASE_PP")
+          fi
           .venv-litert-quantizer/bin/python tools/rtmpose-int8/quantize_palm_detector_litert_ptq.py \
             --fp32-model build/HandDetector-fp32.tflite \
             --expected-sha256 "$PALM_DETECTOR_SHA256" \
@@ -779,6 +791,7 @@ jobs:
             --negative-threshold "$NEG_THRESHOLD" \
             --seed "$SEED" --num-threads 4 --detect-threshold "$PALM_THRESHOLD" \
             --score-logit-clip "$PALM_SCORE_CLIP" \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
             --output build/HandDetector-int8-litert-ptq.tflite \
             --report build/HandDetector-int8-litert-ptq.report.json
 
@@ -799,6 +812,15 @@ jobs:
               report = json.loads(path.read_text(encoding="utf-8"))
               parity = report.get("parity_vs_fp32") or {}
               negative = report.get("negative_validation") or {}
+              paired = negative.get("paired_comparison") or {}
+              if paired:
+                  print(
+                      "::notice title=Palm detector paired no-hand comparison::"
+                      f"both={paired.get('both_false_positive_frames')} fp32_only={paired.get('fp32_only_false_positive_frames')} "
+                      f"int8_only={paired.get('int8_only_false_positive_frames')} neither={paired.get('neither_false_positive_frames')} "
+                      f"fpr_increase_pp={paired.get('fpr_increase_percentage_points')} "
+                      f"p_int8_more={paired.get('one_sided_p_int8_more_false_positives')} gate_policy={negative.get('gate_policy')}"
+                  )
               graph = report.get("operator_graph_audit") or {}
               print(
                   "::notice title=Palm detector negative-frame false-positive report::"

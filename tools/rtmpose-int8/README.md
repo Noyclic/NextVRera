@@ -288,6 +288,20 @@ diagnostic-only: no FPR acceptance threshold has yet been approved. A passing PT
 candidate is still **not runtime eligible**: strict QNN DSP delegation and physical-device
 validation are separate gates.
 
+### Palm gate criterion (changed 2026-12-07)
+
+The first full-data palm run (seed 20261205) showed that per-anchor retention counts redundant
+overlapping anchors near the threshold (93.5% retention while a hand was still found in 98.7% of
+frames). The gate is now **frame-level recall at the app threshold (>= 95%)** plus the drift limits;
+same-anchor retention stays in the report. This criterion was chosen after seeing that run, so it
+must be confirmed on an independent seed (new candidates and a new human review).
+
+No-hand false positives remain **report only**: the report adds a paired comparison on the same
+frames (both / FP32-only / INT8-only / neither and an exact one-sided sign test). A limit on the
+INT8 minus FP32 rate can be set with `--max-fpr-increase-pp` (workflow input
+`negative_max_fpr_increase_pp`); no value is chosen by the tooling. Logit-error diagnostics compare
+both logits after clamping to the score clip, because the INT8 output chain saturates there.
+
 ## PT2E exporter prototype
 
 A first executable exporter now exists at

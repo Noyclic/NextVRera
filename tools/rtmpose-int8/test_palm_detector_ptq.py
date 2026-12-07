@@ -257,36 +257,38 @@ class ParityMetricTests(unittest.TestCase):
                     palm.frame_metrics(*values, 8, 0.5)
 
     def test_aggregate_and_gate_rejects_non_finite_metrics(self):
-        aggregate = palm.aggregate_detector_parity([self.frame() for _ in range(25)])
+        aggregate = palm.aggregate_detector_parity([self.frame() for _ in range(25)], 0.5)
         aggregate["keypoint_drift_mean"] = float("nan")
         errors = palm.detector_gate_errors(aggregate, palm.DEFAULT_THRESHOLDS)
         self.assertTrue(any("non-finite" in error for error in errors))
 
     def test_aggregate_and_gate(self):
         good = [self.frame() for _ in range(25)]
-        agg = palm.aggregate_detector_parity(good)
+        agg = palm.aggregate_detector_parity(good, 0.5)
         self.assertEqual(agg["frames_with_fp32_detection"], 25)
         self.assertEqual(agg["same_anchor_retention_percent"], 100.0)
         self.assertEqual(palm.detector_gate_errors(agg, palm.DEFAULT_THRESHOLDS), [])
 
-        drifting = palm.aggregate_detector_parity([self.frame(delta_center=10.0) for _ in range(25)])
+        drifting = palm.aggregate_detector_parity([self.frame(delta_center=10.0) for _ in range(25)], 0.5)
         errors = palm.detector_gate_errors(drifting, palm.DEFAULT_THRESHOLDS)
         self.assertTrue(any("box-center" in e for e in errors))
 
         size_drifting = palm.aggregate_detector_parity(
-            [self.frame(delta_size=3.0) for _ in range(25)]
+            [self.frame(delta_size=3.0) for _ in range(25)], 0.5
         )
         size_errors = palm.detector_gate_errors(size_drifting, palm.DEFAULT_THRESHOLDS)
         self.assertTrue(any("box-size drift" in e for e in size_errors))
 
         keypoint_drifting = palm.aggregate_detector_parity(
-            [self.frame(delta_keypoint=3.0) for _ in range(25)]
+            [self.frame(delta_keypoint=3.0) for _ in range(25)], 0.5
         )
         keypoint_errors = palm.detector_gate_errors(keypoint_drifting, palm.DEFAULT_THRESHOLDS)
         self.assertTrue(any("detector-keypoint drift" in e for e in keypoint_errors))
 
-        lost = palm.aggregate_detector_parity([self.frame(int8_logit=-5.0) for _ in range(25)])
-        self.assertTrue(any("retention" in e for e in palm.detector_gate_errors(lost, palm.DEFAULT_THRESHOLDS)))
+        lost = palm.aggregate_detector_parity([self.frame(int8_logit=-5.0) for _ in range(25)], 0.5)
+        self.assertTrue(any("frame-level recall" in e for e in palm.detector_gate_errors(lost, palm.DEFAULT_THRESHOLDS)))
+        # Same-anchor retention is reported, no longer a gate.
+        self.assertEqual(lost["same_anchor_retention_percent"], 0.0)
 
     def test_frame_level_recall_and_extra_detections(self):
         kept = self.frame()                      # FP32 and INT8 both fire
@@ -355,8 +357,8 @@ class QualityThresholdValidationTests(unittest.TestCase):
         invalid = (
             ("min_detection_frames", 0),
             ("min_detection_frames", True),
-            ("min_retention_percent", float("nan")),
-            ("min_retention_percent", 101.0),
+            ("min_frame_recall_percent", float("nan")),
+            ("min_frame_recall_percent", 101.0),
             ("max_score_drift_mean", float("inf")),
             ("max_score_drift_p95", -0.01),
             ("max_center_drift_mean", float("nan")),
@@ -958,6 +960,93 @@ class SignatureInjectionTests(unittest.TestCase):
             self.assertFalse(info["added"])
             self.assertEqual(info["path"], root / "signed.tflite")
             self.assertFalse((root / "copy.tflite").exists())
+
+
+class FrameRecallCriterionTests(unittest.TestCase):
+    def frame_with_prob(self, fp_logit, int8_logit):
+        fp_boxes, fp_scores = boxes_scores()
+        q_scores = fp_scores.copy()
+        fp_scores[5], q_scores[5] = fp_logit, int8_logit
+        return palm.frame_metrics(fp_boxes, fp_scores, fp_boxes, q_scores, 8, 0.95)
+
+    def test_one_anchor_flipping_does_not_fail_when_the_frame_still_detects(self):
+        # FP32 fires on two overlapping anchors; INT8 keeps one of them above 0.95.
+        fp_boxes, fp_scores = boxes_scores()
+        q_scores = fp_scores.copy()
+        fp_scores[5] = fp_scores[6] = 6.0
+        q_scores[5], q_scores[6] = 6.0, 2.5      # anchor 6 falls to p=0.92, below 0.95
+        frames = [palm.frame_metrics(fp_boxes, fp_scores, fp_boxes, q_scores, 8, 0.95) for _ in range(25)]
+        agg = palm.aggregate_detector_parity(frames, 0.95)
+        self.assertEqual(agg["same_anchor_retention_percent"], 50.0)   # reported
+        self.assertEqual(agg["frame_recall_percent"], 100.0)            # gated
+        self.assertEqual(palm.detector_gate_errors(agg, palm.DEFAULT_THRESHOLDS), [])
+
+    def test_a_frame_that_loses_its_hand_fails_the_recall_gate(self):
+        frames = [self.frame_with_prob(6.0, 6.0) for _ in range(20)] + [self.frame_with_prob(6.0, 0.0) for _ in range(5)]
+        agg = palm.aggregate_detector_parity(frames, 0.95)
+        self.assertEqual(agg["frame_recall_percent"], 80.0)
+        errors = palm.detector_gate_errors(agg, palm.DEFAULT_THRESHOLDS)
+        self.assertTrue(any("frame-level recall" in e for e in errors))
+
+    def test_missing_threshold_makes_the_recall_check_fail_closed(self):
+        agg = palm.aggregate_detector_parity([self.frame_with_prob(6.0, 6.0) for _ in range(25)])
+        self.assertTrue(any("could not be computed" in e for e in palm.detector_gate_errors(agg, palm.DEFAULT_THRESHOLDS)))
+
+
+class PairedNegativeComparisonTests(unittest.TestCase):
+    @staticmethod
+    def negative(fp_max_logit, int8_max_logit):
+        fp = np.full((palm.EXPECTED_ANCHORS, 1), -10.0, dtype=np.float32)
+        q = fp.copy()
+        fp[3], q[3] = fp_max_logit, int8_max_logit
+        return palm.negative_frame_metrics(fp, q, 0.95)
+
+    def test_sign_test_p_values(self):
+        self.assertEqual(palm.exact_one_sided_sign_test_p(0, 0), 1.0)
+        self.assertAlmostEqual(palm.exact_one_sided_sign_test_p(9, 15), 0.30362, places=4)
+        self.assertAlmostEqual(palm.exact_one_sided_sign_test_p(10, 10), 1 / 1024)
+        with self.assertRaises(ValueError):
+            palm.exact_one_sided_sign_test_p(5, 3)
+
+    def test_paired_counts_and_rate_difference(self):
+        frames = (
+            [self.negative(6.0, 6.0)] * 4        # both false-positive
+            + [self.negative(6.0, 0.0)] * 2      # FP32 only
+            + [self.negative(0.0, 6.0)] * 3      # INT8 only
+            + [self.negative(0.0, 0.0)] * 11     # neither
+        )
+        report = palm.aggregate_negative_metrics(frames, 0.95)
+        paired = report["paired_comparison"]
+        self.assertEqual(
+            (paired["both_false_positive_frames"], paired["fp32_only_false_positive_frames"],
+             paired["int8_only_false_positive_frames"], paired["neither_false_positive_frames"]),
+            (4, 2, 3, 11),
+        )
+        self.assertAlmostEqual(paired["fpr_increase_percentage_points"], 100.0 * (7 - 6) / 20)
+        self.assertAlmostEqual(paired["one_sided_p_int8_more_false_positives"], palm.exact_one_sided_sign_test_p(3, 5))
+        self.assertEqual(report["gate_policy"], "reported_only_no_acceptance_threshold_configured")
+
+    def test_fpr_gate_is_off_unless_a_limit_is_configured(self):
+        frames = [self.negative(0.0, 6.0)] * 5 + [self.negative(0.0, 0.0)] * 15
+        report = palm.aggregate_negative_metrics(frames, 0.95)   # +25 percentage points
+        self.assertEqual(palm.negative_fpr_gate_errors(report, None), [])
+        self.assertEqual(palm.negative_fpr_gate_errors(report, 30.0), [])
+        self.assertEqual(len(palm.negative_fpr_gate_errors(report, 5.0)), 1)
+        with self.assertRaises(ValueError):
+            palm.negative_fpr_gate_errors(report, float("nan"))
+        with self.assertRaises(ValueError):
+            palm.negative_fpr_gate_errors(report, -1.0)
+
+
+class LogitErrorClipTests(unittest.TestCase):
+    def test_saturated_anchors_do_not_look_like_a_huge_error_when_clipped(self):
+        anchors = [{"anchor": i, "fp32_logit": 100.0, "int8_logit": 15.9} for i in range(4)]
+        raw = palm.logit_error_stats(anchors)
+        clipped = palm.logit_error_stats(anchors, 16.0)
+        self.assertLess(raw["error_mean"], -80.0)
+        self.assertAlmostEqual(clipped["error_mean"], -0.1)
+        self.assertEqual(clipped["clipped_to"], 16.0)
+        self.assertIsNone(raw["clipped_to"])
 
 
 if __name__ == "__main__":

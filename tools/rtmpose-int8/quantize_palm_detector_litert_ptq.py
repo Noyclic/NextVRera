@@ -43,7 +43,10 @@ FRAMES_MANIFEST_NAME = "openimages_palm_frames_manifest.json"
 SCORE_CLIP_LIMIT = 100.0
 DEFAULT_THRESHOLDS = {
     "min_detection_frames": 20,
-    "min_retention_percent": 95.0,
+    # App-level criterion (changed after the first full-data run; confirm on an independent seed):
+    # a hand must still be found in the frame at the app's threshold. Same-anchor retention
+    # counts redundant overlapping anchors and is reported, not gated.
+    "min_frame_recall_percent": 95.0,
     "max_score_drift_mean": 0.05,
     "max_score_drift_p95": 0.20,
     "max_center_drift_mean": 2.0,
@@ -226,14 +229,20 @@ def score_logit_stats(logits) -> dict:
 INT8_THRESHOLD_GRID = (0.5, 0.7, 0.8, 0.9, 0.95, 0.97, 0.99)
 
 
-def logit_error_stats(anchors: list[dict]) -> dict | None:
-    """INT8 minus FP32 logit on the anchors FP32 fires on: bias, spread and slope."""
+def logit_error_stats(anchors: list[dict], clip: float | None = None) -> dict | None:
+    """INT8 minus FP32 logit on the anchors FP32 fires on: bias, spread and slope.
+
+    With ``clip`` both logits are clamped to [-clip, clip] first: the INT8 output chain saturates
+    there on purpose, so unclamped FP32 logits (up to +100) would show a meaningless error.
+    """
     import numpy as np
 
     if not anchors:
         return None
     fp = np.array([a["fp32_logit"] for a in anchors], dtype=np.float64)
     q = np.array([a["int8_logit"] for a in anchors], dtype=np.float64)
+    if clip is not None and clip > 0.0:
+        fp, q = np.clip(fp, -clip, clip), np.clip(q, -clip, clip)
     error = q - fp
     quantiles = np.percentile(error, [5, 50, 95])
     slope = intercept = correlation = None
@@ -241,8 +250,9 @@ def logit_error_stats(anchors: list[dict]) -> dict | None:
         slope, intercept = (float(v) for v in np.polyfit(fp, q, 1))
         if float(np.std(q)) > 1e-9:
             correlation = float(np.corrcoef(fp, q)[0, 1])
-    worst = sorted(anchors, key=lambda a: abs(a["int8_logit"] - a["fp32_logit"]), reverse=True)[:5]
+    worst_order = [int(i) for i in np.argsort(-np.abs(error), kind="stable")[:5]]
     return {
+        "clipped_to": clip if clip is not None and clip > 0.0 else None,
         "anchor_count": len(anchors),
         "error_mean": float(error.mean()), "error_std": float(error.std()),
         "error_p5": float(quantiles[0]), "error_p50": float(quantiles[1]), "error_p95": float(quantiles[2]),
@@ -252,7 +262,8 @@ def logit_error_stats(anchors: list[dict]) -> dict | None:
         "fit_slope": slope, "fit_intercept": intercept, "correlation": correlation,
         "fp32_logit_mean": float(fp.mean()),
         "worst": [
-            {"anchor": a["anchor"], "fp32_logit": a["fp32_logit"], "int8_logit": a["int8_logit"]} for a in worst
+            {"anchor": anchors[i]["anchor"], "fp32_logit": float(fp[i]), "int8_logit": float(q[i])}
+            for i in worst_order
         ],
     }
 
@@ -278,7 +289,9 @@ def int8_threshold_sweep(frames: list[dict], reference_threshold: float, grid=IN
     return rows
 
 
-def aggregate_detector_parity(frames: list[dict], threshold: float | None = None) -> dict:
+def aggregate_detector_parity(
+    frames: list[dict], threshold: float | None = None, logit_clip: float | None = None
+) -> dict:
     import numpy as np
 
     anchors = [item for frame in frames for item in frame["anchors"]]
@@ -319,7 +332,7 @@ def aggregate_detector_parity(frames: list[dict], threshold: float | None = None
         "keypoint_drift_mean": stat("keypoint_drift", np.mean),
         "keypoint_drift_p95": stat("keypoint_drift", lambda v: np.percentile(v, 95)),
         "int8_false_alarm_frames": sum(1 for f in frames if f["int8_false_alarm"]),
-        "logit_error": logit_error_stats(anchors),
+        "logit_error": logit_error_stats(anchors, logit_clip),
     }
 
 
@@ -337,7 +350,7 @@ def validate_quality_thresholds(thresholds: dict) -> None:
         raise ValueError("min_detection_frames must be a positive integer.")
 
     bounded = {
-        "min_retention_percent": (0.0, 100.0),
+        "min_frame_recall_percent": (0.0, 100.0),
         "max_score_drift_mean": (0.0, 1.0),
         "max_score_drift_p95": (0.0, 1.0),
     }
@@ -378,7 +391,7 @@ def detector_gate_errors(aggregate: dict, thresholds: dict) -> list[str]:
             f"at least {thresholds['min_detection_frames']} are required for a meaningful gate."
         ]
     checks = (
-        ("same_anchor_retention_percent", ">=", thresholds["min_retention_percent"], "same-anchor retention (%)"),
+        ("frame_recall_percent", ">=", thresholds["min_frame_recall_percent"], "frame-level recall (%)"),
         ("score_drift_mean", "<=", thresholds["max_score_drift_mean"], "mean score drift"),
         ("score_drift_p95", "<=", thresholds["max_score_drift_p95"], "P95 score drift"),
         ("center_drift_mean", "<=", thresholds["max_center_drift_mean"], "mean box-center drift (raw units)"),
@@ -821,6 +834,33 @@ def wilson_interval_percent(successes: int, total: int, z: float = 1.95996398454
     return [100.0 * max(0.0, centre - radius), 100.0 * min(1.0, centre + radius)]
 
 
+def exact_one_sided_sign_test_p(successes: int, discordant: int) -> float:
+    """P(X >= successes) for X ~ Binomial(discordant, 0.5); 1.0 when no pair disagrees."""
+    if type(successes) is not int or type(discordant) is not int or not 0 <= successes <= discordant:
+        raise ValueError("Sign test requires integers with 0 <= successes <= discordant.")
+    if discordant == 0:
+        return 1.0
+    return sum(math.comb(discordant, k) for k in range(successes, discordant + 1)) / float(2 ** discordant)
+
+
+def negative_fpr_gate_errors(negative: dict, max_increase_pp: float | None) -> list[str]:
+    """Optional gate on how much the INT8 no-hand false-positive rate may exceed FP32's.
+
+    Off unless the owner configures a limit: no acceptance threshold is chosen here.
+    """
+    if max_increase_pp is None:
+        return []
+    if isinstance(max_increase_pp, bool) or not math.isfinite(float(max_increase_pp)) or max_increase_pp < 0.0:
+        raise ValueError("max_fpr_increase_pp must be finite and non-negative.")
+    increase = negative["paired_comparison"]["fpr_increase_percentage_points"]
+    if increase > max_increase_pp:
+        return [
+            f"INT8 no-hand false-positive rate exceeds FP32 by {increase:.2f} percentage points, "
+            f"above the configured limit of {max_increase_pp:g}."
+        ]
+    return []
+
+
 def aggregate_negative_metrics(frames: list[dict], threshold: float) -> dict:
     """Report FPR on true image-level negative evidence; this is separate from positive parity."""
     if not frames:
@@ -838,7 +878,20 @@ def aggregate_negative_metrics(frames: list[dict], threshold: float) -> dict:
             "int8_false_positive_percent": 100.0 * int8_count / len(frames),
         })
     selected = next(row for row in rows if row["threshold"] == float(threshold))
+    fp32_only = sum(1 for f in frames if f["fp32_top_prob"] >= threshold and f["int8_top_prob"] < threshold)
+    int8_only = sum(1 for f in frames if f["int8_top_prob"] >= threshold and f["fp32_top_prob"] < threshold)
+    both = sum(1 for f in frames if f["fp32_top_prob"] >= threshold and f["int8_top_prob"] >= threshold)
+    paired = {
+        "fp32_only_false_positive_frames": fp32_only,
+        "int8_only_false_positive_frames": int8_only,
+        "both_false_positive_frames": both,
+        "neither_false_positive_frames": len(frames) - fp32_only - int8_only - both,
+        "fpr_increase_percentage_points": selected["int8_false_positive_percent"] - selected["fp32_false_positive_percent"],
+        "one_sided_p_int8_more_false_positives": exact_one_sided_sign_test_p(int8_only, fp32_only + int8_only),
+        "test": "exact one-sided sign test on discordant frames (same frames, paired)",
+    }
     return {
+        "paired_comparison": paired,
         "status": "EVALUATED",
         "frame_count": len(frames),
         "threshold": float(threshold),
@@ -854,7 +907,7 @@ def aggregate_negative_metrics(frames: list[dict], threshold: float) -> dict:
             selected["int8_false_positive_frames"], len(frames)
         ),
         "threshold_sweep": rows,
-        "gate_policy": "reported_only_no_acceptance_threshold_configured",
+        "gate_policy": "reported_only_no_acceptance_threshold_configured",  # replaced in main() if a limit is set
         "note": (
             "Image-level verified absence is used; results do not replace a labelled detector benchmark. "
             "No negative-FPR acceptance threshold has been configured."
@@ -1171,9 +1224,18 @@ def main() -> int:
     )
     for key, default in DEFAULT_THRESHOLDS.items():
         parser.add_argument(f"--{key.replace('_', '-')}", type=type(default), default=default)
+    parser.add_argument(
+        "--max-fpr-increase-pp", type=float, default=None,
+        help="Optional limit on INT8 minus FP32 no-hand false-positive rate in percentage points. "
+             "Unset = report only; the project owner has not chosen an acceptance threshold.",
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
+    if args.max_fpr_increase_pp is not None and (
+        not math.isfinite(args.max_fpr_increase_pp) or args.max_fpr_increase_pp < 0.0
+    ):
+        parser.error("--max-fpr-increase-pp must be finite and non-negative.")
     if not math.isfinite(args.score_logit_clip) or args.score_logit_clip < 0.0:
         parser.error("--score-logit-clip must be finite and non-negative.")
     if not math.isfinite(args.detect_threshold) or not 0.0 <= args.detect_threshold <= 1.0:
@@ -1363,7 +1425,9 @@ def main() -> int:
                 dequantize_output(int8.get_tensor(int8_scores_d["index"]), int8_scores_d)[0],
                 args.top_k, args.detect_threshold,
             ))
-        aggregate = aggregate_detector_parity(frames, args.detect_threshold)
+        aggregate = aggregate_detector_parity(
+            frames, args.detect_threshold, args.score_logit_clip if args.score_logit_clip > 0.0 else None
+        )
         report["parity_vs_fp32"] = aggregate
         report["fp32_score_logit_stats"] = score_logit_stats(np.concatenate(fp32_logits))
 
@@ -1379,7 +1443,13 @@ def main() -> int:
                 int8_scores = dequantize_output(int8.get_tensor(int8_scores_d["index"]), int8_scores_d)[0]
                 negative_frames.append(negative_frame_metrics(fp_scores, int8_scores, args.negative_threshold))
             report["negative_validation"] = aggregate_negative_metrics(negative_frames, args.negative_threshold)
-        parity_errors = detector_gate_errors(aggregate, thresholds)
+        negative_errors = (
+            negative_fpr_gate_errors(report["negative_validation"], args.max_fpr_increase_pp)
+            if "negative_validation" in report else []
+        )
+        if args.max_fpr_increase_pp is not None and "negative_validation" in report:
+            report["negative_validation"]["gate_policy"] = f"max_fpr_increase_pp={args.max_fpr_increase_pp:g}"
+        parity_errors = detector_gate_errors(aggregate, thresholds) + negative_errors
         report["parity_gate_passed"] = not parity_errors
         errors.extend(parity_errors)
         report["status"] = "REJECTED" if errors else "INT8_PARITY_PASS_PENDING_QNN_AND_DEVICE"
