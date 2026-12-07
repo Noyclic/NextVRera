@@ -73,6 +73,49 @@ def parse_hand(hand: Any, frame_name: str) -> tuple[int, list[list[float] | None
         points.append(values)
     return int(side), points
 
+def hand_size_from_points(points: list[list[float] | None]) -> float | None:
+    """VERA's canonical scale: pixel distance between wrist (0) and middle MCP (9)."""
+    wrist, middle_mcp = points[0], points[9]
+    if wrist is None or middle_mcp is None:
+        return None
+    size = math.hypot(wrist[0] - middle_mcp[0], wrist[1] - middle_mcp[1])
+    return size if math.isfinite(size) and size > 0 else None
+
+
+def build_hand_size_fallbacks(parsed_frames):
+    """Match VERA's per-video/hand-side mean, then global hand-side mean fallback."""
+    per_video_values: dict[tuple[str, int], list[float]] = {}
+    global_values: dict[int, list[float]] = {0: [], 1: []}
+    for frame_name, video, _frame, hands in parsed_frames:
+        for hand in hands:
+            try:
+                side, points = parse_hand(hand, frame_name)
+            except ValueError:
+                continue
+            size = hand_size_from_points(points)
+            if size is None:
+                continue
+            per_video_values.setdefault((video, side), []).append(size)
+            global_values[side].append(size)
+    per_video_means = {key: sum(values) / len(values) for key, values in per_video_values.items()}
+    global_means = {side: sum(values) / len(values) for side, values in global_values.items() if values}
+    return per_video_means, global_means
+
+
+def resolve_hand_size(points, video: str, side: int, per_video_means, global_means):
+    """Return canonical VERA hand scale and the exact fallback source used."""
+    direct = hand_size_from_points(points)
+    if direct is not None:
+        return direct, "wrist_to_middle_mcp"
+    local = per_video_means.get((video, side))
+    if local is not None and local > 0:
+        return local, "video_side_mean_fallback"
+    global_value = global_means.get(side)
+    if global_value is not None and global_value > 0:
+        return global_value, "global_side_mean_fallback"
+    return None, "unavailable"
+
+
 def proxy_box(points: list[list[float] | None], minimum: int) -> tuple[list[float], int]:
     visible = [p for p in points if p is not None and 0 <= p[0] < WIDTH and 0 <= p[1] < HEIGHT]
     if len(visible) < minimum:
@@ -132,6 +175,7 @@ def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52
         parsed.append((name, video, frame, hands))
     if len(videos) != expected_videos:
         raise ValueError(f"Expected {expected_videos} held-out test videos, found {len(videos)}.")
+    per_video_hand_sizes, global_hand_sizes = build_hand_size_fallbacks(parsed)
 
     output.mkdir(parents=True, exist_ok=True)
     samples, rejected, crop_hashes = [], Counter(), set()
@@ -148,6 +192,9 @@ def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52
             for hand_index, hand in enumerate(hands):
                 try:
                     side_flag, points = parse_hand(hand, name)
+                    hand_size_px, hand_size_source = resolve_hand_size(
+                        points, video, side_flag, per_video_hand_sizes, global_hand_sizes
+                    )
                     box, in_frame_count = proxy_box(points, min_box_points)
                     crop, (left, top, crop_side) = make_runtime_square_hand_crop(
                         source, box, context_scale=context_scale, minimum_crop_px=64, output_size=SIZE
@@ -172,6 +219,9 @@ def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52
                     "source_image_id": name, "source_video_id": video, "source_frame": frame,
                     "source_frame_sha256": source_hash, "source_hand_index": hand_index,
                     "hand_side": "right" if side_flag else "left",
+                    "hand_size_px": hand_size_px,
+                    "hand_size_source": hand_size_source,
+                    "crop_side_px": crop_side,
                     "bbox_source": "derived_from_verified_21_keypoint_envelope",
                     "bbox_xyxy_pixels": [left, top, left + crop_side, top + crop_side],
                     "in_frame_keypoint_count": in_frame_count,

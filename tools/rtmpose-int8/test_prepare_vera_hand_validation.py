@@ -4,7 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from PIL import Image
-from prepare_vera_hand_validation import prepare, parse_frame_name, parse_hand
+from prepare_vera_hand_validation import (
+    build_hand_size_fallbacks, hand_size_from_points, prepare, parse_frame_name,
+    parse_hand, resolve_hand_size,
+)
 
 def hand(side=1, offset=0):
     pts = [[180 + offset + (i % 5) * 12, 120 + (i // 5) * 16] for i in range(21)]
@@ -36,6 +39,9 @@ class VeraImporterTests(unittest.TestCase):
         self.assertEqual(m["visibility_semantics"], "unstratified_annotated_points")
         s = m["samples"][0]
         self.assertEqual(s["hand_side"], "right")
+        self.assertAlmostEqual(s["hand_size_px"], ((48.0 ** 2 + 16.0 ** 2) ** 0.5))
+        self.assertEqual(s["hand_size_source"], "wrist_to_middle_mcp")
+        self.assertEqual(s["crop_side_px"], s["bbox_xyxy_pixels"][2] - s["bbox_xyxy_pixels"][0])
         self.assertEqual(len(s["keypoints"]), 21)
         self.assertEqual(s["keypoints"][20], [0.0, 0.0, 0])
         self.assertTrue((out / s["image"]).is_file())
@@ -77,6 +83,36 @@ class VeraImporterTests(unittest.TestCase):
         bad["is_right"] = 1.0
         with self.assertRaisesRegex(ValueError, "is_right must be integer"):
             parse_hand(bad, "clip_A_000001.jpg")
+
+    def test_hand_size_uses_wrist_to_middle_mcp_and_side_fallbacks(self):
+        points = hand()["hand_pts"]
+        expected = ((48.0 ** 2 + 16.0 ** 2) ** 0.5)
+        self.assertAlmostEqual(hand_size_from_points(points), expected)
+        missing = [None] * 21
+        local, source = resolve_hand_size(
+            missing, "clip_A", 1, {("clip_A", 1): 45.0}, {1: 40.0}
+        )
+        self.assertEqual((local, source), (45.0, "video_side_mean_fallback"))
+        global_value, source = resolve_hand_size(
+            missing, "clip_B", 1, {}, {1: 40.0}
+        )
+        self.assertEqual((global_value, source), (40.0, "global_side_mean_fallback"))
+        unavailable, source = resolve_hand_size(missing, "clip_C", 0, {}, {1: 40.0})
+        self.assertIsNone(unavailable)
+        self.assertEqual(source, "unavailable")
+
+    def test_hand_size_fallback_means_are_split_by_video_and_side(self):
+        frames = [
+            ("clip_A_000001.jpg", "clip_A", 1, [hand(1)]),
+            ("clip_A_000002.jpg", "clip_A", 2, [hand(0, 40)]),
+            ("clip_B_000001.jpg", "clip_B", 1, [hand(1, 80)]),
+        ]
+        per_video, global_means = build_hand_size_fallbacks(frames)
+        self.assertIn(("clip_A", 1), per_video)
+        self.assertIn(("clip_A", 0), per_video)
+        self.assertIn(("clip_B", 1), per_video)
+        self.assertIn(0, global_means)
+        self.assertIn(1, global_means)
 
 if __name__ == "__main__":
     unittest.main()

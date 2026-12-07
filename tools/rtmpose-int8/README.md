@@ -562,6 +562,14 @@ Important evaluation limits:
   \`visibility_semantics=unstratified_annotated_points\`; all annotated points
   contribute to overall errors/PCK, and the visibility breakdown is explicitly
   \`NOT_AVAILABLE\`. The importer rejects guessed occlusion state.
+- The importer resolves the VERA hand scale from the source-frame distance
+  between wrist landmark 0 and middle MCP landmark 9. If either is missing, it
+  uses the mean for the same source video and hand side, then the global mean
+  for that side. The evaluator maps crop errors back to source-frame pixels and
+  reports normalized MPJPE plus micro PCK@0.02/0.05/0.10 over labelled joints.
+  Samples without a resolvable scale are counted and excluded from normalized
+  metrics. This is VERA-style scale normalization on oracle crops, not the
+  full official detection/localization benchmark score.
 - The 261 empty/no-hand frames are retained in a separate sidecar for a future
   detector-only evaluation. They are not mixed into pose-crop landmark scores.
 - This is a held-out TEST set. Never use VERA-Hand frames for training,

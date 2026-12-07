@@ -29,6 +29,7 @@ KEYPOINT_NAMES = (
     "pinky_finger1", "pinky_finger2", "pinky_finger3", "pinky_finger4",
 )
 IMAGE_SIZE = 256
+VERA_PCK_ALPHAS = (0.02, 0.05, 0.10)
 
 
 def sha256_file(path: Path) -> str:
@@ -121,6 +122,22 @@ def validate_manifest(document: Any) -> list[dict]:
             clean_points.append([x, y, visibility])
         if visible_count == 0:
             raise ValueError(f"Sample {index} has no labelled keypoints.")
+        hand_size_px = sample.get("hand_size_px")
+        crop_side_px = sample.get("crop_side_px")
+        if hand_size_px is not None:
+            if isinstance(hand_size_px, bool):
+                raise ValueError(f"Sample {index} hand_size_px cannot be boolean.")
+            try:
+                hand_size_px = float(hand_size_px)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Sample {index} hand_size_px must be numeric.") from exc
+            if not math.isfinite(hand_size_px) or hand_size_px <= 0:
+                raise ValueError(f"Sample {index} hand_size_px must be finite and positive.")
+        if crop_side_px is not None:
+            if isinstance(crop_side_px, bool) or not isinstance(crop_side_px, int) or crop_side_px <= 0:
+                raise ValueError(f"Sample {index} crop_side_px must be a positive JSON integer.")
+        if hand_size_px is not None and crop_side_px is None:
+            raise ValueError(f"Sample {index} has hand_size_px but no crop_side_px.")
         if dataset.get("source_dataset") == "COCO-WholeBody":
             provenance_fields = (
                 "source_image_id", "source_annotation_id", "source_image_url",
@@ -153,6 +170,7 @@ def validate_manifest(document: Any) -> list[dict]:
             "hand_side", "source_video_id", "source_frame", "source_frame_sha256",
             "source_hand_index", "bbox_source", "bbox_xyxy_pixels",
             "in_frame_keypoint_count", "labelled_keypoint_count", "dropped_keypoint_count",
+            "hand_size_px", "hand_size_source", "crop_side_px",
         ):
             if field in sample:
                 normalized_sample[field] = sample[field]
@@ -233,6 +251,110 @@ def score_sample(predicted: Sequence[Sequence[float]], keypoints: Sequence[Seque
         "_joint_errors_px": errors,
         "_joint_errors_by_index": joint_errors,
         "_visibility_errors": visibility_errors,
+    }
+
+
+def summarize_vera_hand_scale_metrics(scored: dict, sample: dict) -> dict | None:
+    """Compute VERA-scale PCK/MPJPE from crop errors without inventing scale.
+
+    Crop-space errors are mapped back to source-frame pixels using the exact
+    square crop side, then normalized by the VERA hand scale (distance from
+    source wrist 0 to middle MCP 9, with official per-video/side fallbacks).
+    Aggregation across a hand is over its annotated keypoints.
+    """
+    hand_size = sample.get("hand_size_px")
+    crop_side = sample.get("crop_side_px")
+    if hand_size is None or crop_side is None:
+        return None
+    hand_size = float(hand_size)
+    crop_side = int(crop_side)
+    if not math.isfinite(hand_size) or hand_size <= 0 or crop_side <= 0:
+        raise ValueError("VERA hand size and crop side must be finite and positive.")
+    original_scale = crop_side / float(IMAGE_SIZE)
+    normalized_errors = [
+        (float(error) * original_scale) / hand_size
+        for error in scored["_joint_errors_by_index"].values()
+    ]
+    if not normalized_errors:
+        return None
+    return {
+        "hand_size_px": hand_size,
+        "hand_size_source": sample.get("hand_size_source", "provided"),
+        "crop_side_px": crop_side,
+        "labelled_joint_count": len(normalized_errors),
+        "normalized_mpjpe": statistics.fmean(normalized_errors),
+        "pck": {
+            f"{alpha:.2f}": {
+                "correct": sum(error <= alpha for error in normalized_errors),
+                "eligible": len(normalized_errors),
+                "percent": sum(error <= alpha for error in normalized_errors) / len(normalized_errors) * 100.0,
+            }
+            for alpha in VERA_PCK_ALPHAS
+        },
+        "interpretation": (
+            "PCK thresholds are fractions of the canonical source-frame hand size; "
+            "crop-space errors were scaled back to source-frame pixels first."
+        ),
+    }
+
+
+def aggregate_vera_hand_scale_metrics(scored_samples: list[dict], samples: list[dict]) -> dict:
+    if len(scored_samples) != len(samples):
+        raise ValueError("Scored samples and source samples must have identical lengths.")
+    normalized_errors: list[float] = []
+    normalized_pck_hits = {alpha: 0 for alpha in VERA_PCK_ALPHAS}
+    eligible_count = 0
+    hands_with_scale = 0
+    hands_without_scale = 0
+    for scored, sample in zip(scored_samples, samples):
+        detail = summarize_vera_hand_scale_metrics(scored, sample)
+        if detail is None:
+            hands_without_scale += 1
+            continue
+        hands_with_scale += 1
+        hand_size = detail["hand_size_px"]
+        scale = detail["crop_side_px"] / float(IMAGE_SIZE)
+        errors = [
+            (float(error) * scale) / hand_size
+            for error in scored["_joint_errors_by_index"].values()
+        ]
+        normalized_errors.extend(errors)
+        eligible_count += len(errors)
+        for alpha in VERA_PCK_ALPHAS:
+            normalized_pck_hits[alpha] += sum(error <= alpha for error in errors)
+
+    if not normalized_errors:
+        return {
+            "status": "NO_HAND_SCALE",
+            "hands_with_scale": hands_with_scale,
+            "hands_without_scale": hands_without_scale,
+            "labelled_joint_count": 0,
+            "normalized_mpjpe": None,
+            "pck": {},
+        }
+    return {
+        "status": "MEASURED",
+        "aggregation": "micro_over_all_labelled_keypoints_with_resolved_hand_scale",
+        "hands_with_scale": hands_with_scale,
+        "hands_without_scale": hands_without_scale,
+        "labelled_joint_count": eligible_count,
+        "normalized_mpjpe": statistics.fmean(normalized_errors),
+        "pck": {
+            f"{alpha:.2f}": {
+                "correct": normalized_pck_hits[alpha],
+                "eligible": eligible_count,
+                "percent": normalized_pck_hits[alpha] / eligible_count * 100.0,
+            }
+            for alpha in VERA_PCK_ALPHAS
+        },
+        "hand_size_definition": (
+            "Euclidean distance between source-frame wrist landmark 0 and middle MCP landmark 9; "
+            "when unavailable, mean for the same video and side, then global mean for the same side."
+        ),
+        "interpretation": (
+            "This is normalized landmark accuracy conditional on keypoint-derived oracle crops. "
+            "It is not full-frame detector recall, detector box accuracy, or end-to-end tracking."
+        ),
     }
 
 
@@ -366,6 +488,7 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
             "mean_error_px": scored["mean_error_px"],
             "pck_4px_percent": scored["pck_4px_percent"],
             "max_error_px": scored["max_error_px"],
+            "vera_hand_scale_metrics": summarize_vera_hand_scale_metrics(scored, sample),
         }
         for field in (
             "source_image_id", "source_annotation_id", "source_image_url",
@@ -373,6 +496,7 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
             "hand_side", "source_video_id", "source_frame", "source_frame_sha256",
             "source_hand_index", "bbox_source", "bbox_xyxy_pixels",
             "in_frame_keypoint_count", "labelled_keypoint_count", "dropped_keypoint_count",
+            "hand_size_px", "hand_size_source", "crop_side_px",
         ):
             if field in sample:
                 sample_summary[field] = sample[field]
@@ -398,7 +522,11 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
             "operator_count": graph_audit["operator_count"],
             "float_compute_operator_count": graph_audit["float_compute_operator_count"],
         },
-        "metrics": aggregate_scores(per_sample, visibility_semantics=document.get("visibility_semantics", "coco_visibility")) ,
+        "metrics": aggregate_scores(
+            per_sample,
+            visibility_semantics=document.get("visibility_semantics", "coco_visibility"),
+        ),
+        "vera_hand_scale_metrics": aggregate_vera_hand_scale_metrics(per_sample, samples),
         "samples": sample_summaries,
         "limitations": ([
             "This is a synthetic CI plumbing fixture with arbitrary dummy landmarks. Its error/PCK values are meaningless and MUST NOT be used as an accuracy result."
@@ -407,6 +535,7 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
             ("The source dataset does not define per-keypoint visibility/occlusion classes; visibility-stratified metrics are unavailable."
              if document.get("visibility_semantics") == "unstratified_annotated_points"
              else "Only keypoints with visibility 1 or 2 contribute to metrics."),
+            "VERA hand-scale PCK thresholds use wrist-to-middle-MCP source-frame distance with per-video/side and global/side fallbacks; scale-less hands are explicitly excluded from normalized metrics.",
             "No acceptance threshold is implied by this report; thresholds must be justified for the intended application.",
             "This CPU measurement does not prove QNN HTP/DSP placement, sustained FPS, thermals, or Android device compatibility.",
             "A declared dataset license is recorded, not legally adjudicated by this tool.",
