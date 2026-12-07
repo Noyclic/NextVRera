@@ -146,7 +146,7 @@ def transform_points(points, left: int, top: int, side: int, minimum: int):
 
 def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52,
             min_box_points=3, min_labelled_points=1, min_samples=1, max_samples=0,
-            seed=20261207, context_scale=1.6):
+            min_retention_rate=0.90, seed=20261207, context_scale=1.6):
     if not annotations.is_file():
         raise FileNotFoundError(annotations)
     if not images.is_dir():
@@ -155,6 +155,8 @@ def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52
         raise FileExistsError(f"Refusing to overwrite non-empty output: {output}")
     if expected_videos < 1 or min_samples < 1 or max_samples < 0:
         raise ValueError("Video/sample counts must be positive (max_samples may be zero).")
+    if not math.isfinite(min_retention_rate) or not 0.0 <= min_retention_rate <= 1.0:
+        raise ValueError("min_retention_rate must be finite and in [0,1].")
     if not 2 <= min_box_points <= 21 or not 1 <= min_labelled_points <= 21:
         raise ValueError("Keypoint minimums are outside the valid range.")
     if not 1.0 <= context_scale <= 3.0:
@@ -178,7 +180,7 @@ def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52
     per_video_hand_sizes, global_hand_sizes = build_hand_size_fallbacks(parsed)
 
     output.mkdir(parents=True, exist_ok=True)
-    samples, rejected, crop_hashes = [], Counter(), set()
+    samples, rejected = [], Counter()
     for name, video, frame, hands in sorted(parsed):
         source_path = (images / name).resolve(strict=True)
         if not source_path.is_relative_to(images.resolve()):
@@ -205,15 +207,11 @@ def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52
                 except Exception as exc:
                     rejected[type(exc).__name__] += 1
                     continue
-                filename = f"vera_{source_hash[:16]}_hand{hand_index:02d}.png"
+                source_name_hash = hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
+                filename = f"vera_{source_name_hash}_hand{hand_index:02d}.png"
                 target = output / filename
                 crop.save(target, format="PNG", optimize=True)
                 crop_hash = sha256_file(target)
-                if crop_hash in crop_hashes:
-                    target.unlink(missing_ok=True)
-                    rejected["duplicate_crop_content"] += 1
-                    continue
-                crop_hashes.add(crop_hash)
                 samples.append({
                     "image": filename, "image_sha256": crop_hash, "keypoints": transformed,
                     "source_image_id": name, "source_video_id": video, "source_frame": frame,
@@ -229,6 +227,23 @@ def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52
                 })
 
     ordered = sorted(samples, key=lambda x: (x["source_video_id"], x["source_frame"], x["source_hand_index"]))
+    source_hand_count = sum(count * frames for count, frames in histogram.items())
+    retention_rate = len(ordered) / float(source_hand_count) if source_hand_count else 0.0
+    duplicate_content_counts = Counter(sample["image_sha256"] for sample in ordered)
+    duplicate_crop_content_count = sum(max(0, count - 1) for count in duplicate_content_counts.values())
+    def cleanup_partial_output():
+        if output.exists():
+            for child in output.iterdir():
+                if child.is_file():
+                    child.unlink()
+            output.rmdir()
+    if retention_rate < min_retention_rate:
+        cleanup_partial_output()
+        raise RuntimeError(
+            f"Prepared only {len(ordered)}/{source_hand_count} hand crops "
+            f"({retention_rate:.1%}); minimum retention is {min_retention_rate:.1%}; "
+            f"rejected={dict(rejected)}"
+        )
     if max_samples and len(ordered) > max_samples:
         rng = random.Random(seed)
         chosen = set(rng.sample(range(len(ordered)), max_samples))
@@ -240,11 +255,13 @@ def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52
     else:
         selected = ordered
     if len(selected) < min_samples:
+        cleanup_partial_output()
         raise RuntimeError(f"Only {len(selected)} hand crops prepared; need {min_samples}; rejected={dict(rejected)}")
 
     manifest = {
         "schema_version": 1, "status": "PASS", "split": "test",
         "smoke_only": bool(max_samples and len(ordered) > max_samples),
+        "allow_duplicate_image_content": True,
         "coordinate_space": "crop_256_pixels",
         "visibility_semantics": "unstratified_annotated_points",
         "keypoint_names": list(KEYPOINT_NAMES),
@@ -257,13 +274,19 @@ def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52
         "annotation_scope": "manually verified 2D MediaPipe-order landmarks with left/right label",
         "source_split": "official IPN Hand held-out test videos",
         "source_video_count": len(videos), "source_frame_count": len(parsed),
-        "source_hand_count": sum(count * frames for count, frames in histogram.items()),
+        "source_hand_count": source_hand_count,
+        "prepared_hand_count": len(ordered),
+        "retention_rate": retention_rate,
+        "min_retention_rate": min_retention_rate,
+        "duplicate_crop_content_count": duplicate_crop_content_count,
         "empty_frame_count": len(empty),
         "frame_hand_count_histogram": {str(k): v for k, v in sorted(histogram.items())},
         "context_scale": context_scale,
         "crop_geometry": "Android-compatible bounded square crop, 64px minimum, 256x256 bilinear resize",
         "crop_label_geometry": "proxy ROI derived from in-frame verified keypoint envelope; source has no detector boxes",
         "visibility_note": "No per-keypoint occlusion labels exist. Evaluator value 2 means annotated/scored only; visibility breakdown is disabled.",
+        "hand_scale_definition": "Euclidean distance between source-frame wrist landmark 0 and middle MCP landmark 9; fallback to mean for the same video and handedness, then global mean for that handedness.",
+        "normalized_metrics": "Normalized MPJPE and micro PCK@0.02/0.05/0.10 are computed after mapping crop-coordinate errors back to source-frame pixels.",
         "evaluation_scope": "Landmark accuracy conditional on keypoint-derived oracle crops only; not detector recall, box accuracy, false positives, or end-to-end tracking.",
         "seed": seed, "selected_count": len(selected), "saved_count": len(selected),
         "rejected_counts": dict(sorted(rejected.items())), "runtime_eligible": False, "samples": selected,
@@ -293,6 +316,8 @@ def main() -> int:
     p.add_argument("--min-box-points", type=int, default=3)
     p.add_argument("--min-labelled-points", type=int, default=1)
     p.add_argument("--min-samples", type=int, default=1)
+    p.add_argument("--min-retention-rate", type=float, default=0.90,
+                   help="Fail closed if fewer than this fraction of source hand annotations produce valid crops.")
     p.add_argument("--max-samples", type=int, default=0, help="Smoke subset; 0 prepares all frames.")
     p.add_argument("--seed", type=int, default=20261207)
     p.add_argument("--context-scale", type=float, default=1.6)
@@ -301,13 +326,14 @@ def main() -> int:
         result = prepare(a.annotations, a.images_dir, a.output_dir,
                          expected_videos=a.expected_video_count, min_box_points=a.min_box_points,
                          min_labelled_points=a.min_labelled_points, min_samples=a.min_samples,
-                         max_samples=a.max_samples, seed=a.seed, context_scale=a.context_scale)
+                         max_samples=a.max_samples, min_retention_rate=a.min_retention_rate,
+                         seed=a.seed, context_scale=a.context_scale)
     except Exception as exc:
         print(f"ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print(json.dumps({k: result[k] for k in (
         "status", "split", "source_video_count", "source_frame_count", "empty_frame_count",
-        "saved_count", "smoke_only"
+        "saved_count", "smoke_only", "retention_rate", "duplicate_crop_content_count"
     )}, indent=2))
     return 0
 

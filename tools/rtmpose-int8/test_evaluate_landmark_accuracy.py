@@ -87,5 +87,34 @@ class LandmarkVisibilitySemanticsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "positive JSON integer"):
             validate_manifest(doc)
 
+    def test_duplicate_crop_hashes_are_allowed_only_for_vera_test(self):
+        doc = self.make_doc()
+        doc["allow_duplicate_image_content"] = True
+        duplicate = dict(doc["samples"][0])
+        duplicate["image"] = "frame2.png"
+        doc["samples"].append(duplicate)
+        self.assertEqual(len(validate_manifest(doc)), 2)
+
+        doc.pop("allow_duplicate_image_content")
+        with self.assertRaisesRegex(ValueError, "Duplicate image SHA-256"):
+            validate_manifest(doc)
+
+        doc = self.make_doc()
+        doc["allow_duplicate_image_content"] = True
+        doc["split"] = "validation"
+        with self.assertRaisesRegex(ValueError, "only permitted for the held-out VERA-Hand test split"):
+            validate_manifest(doc)
+
+    def test_duplicate_crop_flag_rejects_non_boolean_and_other_datasets(self):
+        doc = self.make_doc()
+        doc["allow_duplicate_image_content"] = 1
+        with self.assertRaisesRegex(ValueError, "must be a boolean"):
+            validate_manifest(doc)
+        doc = self.make_doc()
+        doc["allow_duplicate_image_content"] = True
+        doc["dataset"]["source_dataset"] = "COCO-WholeBody"
+        with self.assertRaisesRegex(ValueError, "only permitted for the held-out VERA-Hand test split"):
+            validate_manifest(doc)
+
 if __name__ == "__main__":
     unittest.main()

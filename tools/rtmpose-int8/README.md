@@ -552,6 +552,16 @@ SHA-256 provenance, and non-overwriting output. It writes the usual
 A bounded smoke subset can be produced with \`--max-samples N\`; it is marked
 \`smoke_only\` and must not be used as an accuracy result.
 
+The importer requires a minimum 90% retention of annotated hand instances by
+default (`--min-retention-rate 0.90`). It fails closed and removes partial
+outputs when too many annotated hands cannot be converted into a valid crop.
+Repeated source frames with identical pixel content are **preserved** as
+separate test observations; their crop hashes may match, but their output paths
+and provenance remain unique by source frame. The manifest's
+`allow_duplicate_image_content` flag is accepted only for the VERA-Hand TEST
+split and does not relax duplicate-image protection for other datasets.
+
+
 Important evaluation limits:
 - The source does not publish hand detector boxes. ROIs are derived from the
   envelope of the verified landmarks, then cropped with the Android-compatible

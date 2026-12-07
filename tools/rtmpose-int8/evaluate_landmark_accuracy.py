@@ -52,6 +52,13 @@ def validate_manifest(document: Any) -> list[dict]:
             raise ValueError(f"Dataset metadata field {field!r} must be a non-empty string.")
     if document.get("split") not in {"validation", "test"}:
         raise ValueError("Ground-truth evaluation requires a validation or test split.")
+    allow_duplicate_content = document.get("allow_duplicate_image_content", False)
+    if not isinstance(allow_duplicate_content, bool):
+        raise ValueError("allow_duplicate_image_content must be a boolean when present.")
+    if allow_duplicate_content and not (
+        document.get("split") == "test" and dataset.get("source_dataset") == "VERA-Hand"
+    ):
+        raise ValueError("Duplicate crop content is only permitted for the held-out VERA-Hand test split.")
     if document.get("coordinate_space") != "crop_256_pixels":
         raise ValueError("coordinate_space must be 'crop_256_pixels'.")
     if document.get("keypoint_names") != list(KEYPOINT_NAMES):
@@ -89,7 +96,7 @@ def validate_manifest(document: Any) -> list[dict]:
         ):
             raise ValueError(f"Sample {index} needs a 64-character SHA-256.")
         digest = digest.casefold()
-        if digest in seen_hashes:
+        if digest in seen_hashes and not allow_duplicate_content:
             raise ValueError(f"Duplicate image SHA-256 in manifest: {normalized_path}")
         seen_hashes.add(digest)
 

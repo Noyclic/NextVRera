@@ -84,6 +84,45 @@ class VeraImporterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "is_right must be integer"):
             parse_hand(bad, "clip_A_000001.jpg")
 
+    def test_exact_duplicate_source_frames_are_preserved(self):
+        first = self.images / "clip_A_000001.jpg"
+        second = self.images / "clip_A_000002.jpg"
+        second.write_bytes(first.read_bytes())
+        self.ann.write_text(json.dumps({
+            "clip_A_000001.jpg": [hand()],
+            "clip_A_000002.jpg": [hand()],
+        }))
+        manifest = prepare(
+            self.ann, self.images, self.root / "out",
+            expected_videos=1, min_samples=2,
+        )
+        self.assertEqual(manifest["prepared_hand_count"], 2)
+        self.assertEqual(manifest["source_hand_count"], 2)
+        self.assertEqual(manifest["retention_rate"], 1.0)
+        self.assertTrue(manifest["allow_duplicate_image_content"])
+        self.assertEqual(manifest["duplicate_crop_content_count"], 1)
+        self.assertEqual(len(manifest["samples"]), 2)
+        self.assertNotEqual(manifest["samples"][0]["image"], manifest["samples"][1]["image"])
+        self.assertEqual(
+            manifest["samples"][0]["image_sha256"],
+            manifest["samples"][1]["image_sha256"],
+        )
+
+    def test_low_crop_retention_fails_closed_and_cleans_partial_output(self):
+        bad = hand()
+        bad["is_right"] = 1.0
+        self.ann.write_text(json.dumps({
+            "clip_A_000001.jpg": [hand()],
+            "clip_A_000002.jpg": [bad],
+        }))
+        out = self.root / "out"
+        with self.assertRaisesRegex(RuntimeError, "minimum retention"):
+            prepare(
+                self.ann, self.images, out, expected_videos=1,
+                min_samples=1, min_retention_rate=0.90,
+            )
+        self.assertFalse(out.exists())
+
     def test_hand_size_uses_wrist_to_middle_mcp_and_side_fallbacks(self):
         points = hand()["hand_pts"]
         expected = ((48.0 ** 2 + 16.0 ** 2) ** 0.5)
