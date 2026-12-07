@@ -123,7 +123,7 @@ class VeraImporterTests(unittest.TestCase):
             "clip_A_000001.jpg": [hand()],
             "clip_A_000002.jpg": [hand()],
         }))
-        manifest = prepare(
+        manifest = self.prepare_fixture(
             self.ann, self.images, self.root / "out",
             expected_videos=1, min_samples=2,
         )
@@ -148,7 +148,7 @@ class VeraImporterTests(unittest.TestCase):
         }))
         out = self.root / "out"
         with self.assertRaisesRegex(RuntimeError, "minimum retention"):
-            prepare(
+            self.prepare_fixture(
                 self.ann, self.images, out, expected_videos=1,
                 min_samples=1, min_retention_rate=0.90,
             )
