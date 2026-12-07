@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from PIL import Image
-from prepare_vera_hand_validation import prepare, parse_frame_name
+from prepare_vera_hand_validation import prepare, parse_frame_name, parse_hand
 
 def hand(side=1, offset=0):
     pts = [[180 + offset + (i % 5) * 12, 120 + (i // 5) * 16] for i in range(21)]
@@ -75,9 +75,8 @@ class VeraImporterTests(unittest.TestCase):
     def test_handedness_must_be_json_integer_not_float(self):
         bad = hand()
         bad["is_right"] = 1.0
-        self.ann.write_text(json.dumps({"clip_A_000001.jpg": [bad]}))
-        with self.assertRaisesRegex(RuntimeError, "is_right must be integer"):
-            prepare(self.ann, self.images, self.root / "out", expected_videos=1)
+        with self.assertRaisesRegex(ValueError, "is_right must be integer"):
+            parse_hand(bad, "clip_A_000001.jpg")
 
 if __name__ == "__main__":
     unittest.main()
