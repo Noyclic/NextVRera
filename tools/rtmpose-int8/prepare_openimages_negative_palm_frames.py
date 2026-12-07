@@ -378,7 +378,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid #79a9f5; outline-
 <main>
 <header>
   <h1>NextVRera — Palm negative-candidate visual review</h1>
-  <p class="note">This page is offline and makes no model predictions. Inspect every image yourself at full size. Choose <b>No hand visible</b> only when you can clearly confirm that no human hand is visible. Use <b>Uncertain</b> for ambiguous, cropped, occluded or doubtful images.</p>
+  <p class="note"><b>Review target:</b> decide whether a human <b>HAND</b> is visible, not whether any arm-like body part is visible. Mark <b>Hand visible</b> when you can identify a palm, the back of a hand, fingers, or any recognizable hand fragment (including cropped or partly occluded hands). A bare upper arm, forearm, or wrist with no visible palm, fingers, or hand shape is <b>No hand visible</b>. Choose <b>Uncertain</b> when blur, occlusion, cropping, or perspective makes it impossible to tell whether the fragment is a hand; do not guess. Inspect every image at full size. This offline page makes no model predictions.</p>
   <p class="footer">The exported decisions are bound to the candidate manifest and each PNG SHA-256. Do not edit the images after this page is generated.</p>
 </header>
 <section class="review-controls" aria-label="Review details">

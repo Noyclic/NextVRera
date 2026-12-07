@@ -201,6 +201,12 @@ upstream digital signature and not a pixel-level no-hand guarantee.
    Keep the intended candidate maximum, minimum and seed. This prepares
    label-negative candidate PNGs, a pending review template, and paged contact
    sheets; it does **not** run Palm PTQ or report an FPR.
+**Hand-vs-arm decision rubric (important):** classify whether a human *hand* is visible, not whether any arm-like body part is present.
+
+- Choose `hand_visible` when a palm, the back of a hand, fingers, or a recognizable fragment of a hand is visible, even if cropped or partly occluded.
+- Choose `no_hand_visible` when only an upper arm, forearm, or wrist is visible and there is no visible palm, fingers, or hand shape. An arm by itself is not a hand.
+- Choose `uncertain` when blur, occlusion, cropping, or perspective makes it genuinely unclear whether the visible fragment is a hand. Do not guess.
+
 2. Open the generated `openimages_negative_palm_review.html` in a local browser.
    It is a self-contained offline page: the PNG bytes are embedded, so it does
    not need network access or the original image host. Inspect every image at

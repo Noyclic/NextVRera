@@ -192,6 +192,9 @@ class NegativePalmFramePreparationTests(unittest.TestCase):
             self.assertIn("No hand visible", html)
             self.assertIn("Hand visible", html)
             self.assertIn("Uncertain", html)
+            self.assertIn("not whether any arm-like body part is visible", html)
+            self.assertIn("A bare upper arm, forearm, or wrist", html)
+            self.assertIn("do not guess", html)
             payload_marker = '<script id="review-data" type="application/json">'
             payload_json = html.split(payload_marker, 1)[1].split("</script>", 1)[0]
             page_payload = json.loads(payload_json)
