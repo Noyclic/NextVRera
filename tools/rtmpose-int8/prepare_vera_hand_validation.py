@@ -273,6 +273,12 @@ def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52
         },
         "annotation_scope": "manually verified 2D MediaPipe-order landmarks with left/right label",
         "source_split": "official IPN Hand held-out test videos",
+        "source_annotations": {
+            "file_name": annotations.name,
+            "sha256": sha256_file(annotations),
+            "source_url": "https://github.com/GibranBenitez/VERA-Hand/blob/master/annotations/vera_hand_gt.json",
+        },
+        "source_video_ids": sorted(videos),
         "source_video_count": len(videos), "source_frame_count": len(parsed),
         "source_hand_count": source_hand_count,
         "prepared_hand_count": len(ordered),

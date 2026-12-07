@@ -37,6 +37,10 @@ class VeraImporterTests(unittest.TestCase):
         self.assertEqual(m["source_hand_count"], 1)
         self.assertEqual(m["empty_frame_count"], 1)
         self.assertEqual(m["visibility_semantics"], "unstratified_annotated_points")
+        self.assertEqual(m["source_video_ids"], ["clip_A"])
+        self.assertEqual(m["source_annotations"]["file_name"], "vera_hand_gt.json")
+        self.assertEqual(len(m["source_annotations"]["sha256"]), 64)
+        self.assertIn("GibranBenitez/VERA-Hand", m["source_annotations"]["source_url"])
         s = m["samples"][0]
         self.assertEqual(s["hand_side"], "right")
         self.assertAlmostEqual(s["hand_size_px"], ((48.0 ** 2 + 16.0 ** 2) ** 0.5))

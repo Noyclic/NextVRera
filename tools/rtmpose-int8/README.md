@@ -560,6 +560,9 @@ separate test observations; their crop hashes may match, but their output paths
 and provenance remain unique by source frame. The manifest's
 `allow_duplicate_image_content` flag is accepted only for the VERA-Hand TEST
 split and does not relax duplicate-image protection for other datasets.
+The manifest also records the exact annotation JSON SHA-256, its upstream URL,
+and the sorted source-video ID inventory so the held-out split can be audited
+and reproduced independently of the local image archive.
 
 
 Important evaluation limits:

@@ -604,6 +604,7 @@
 - Added a test-only importer for the official 52-video VERA-Hand/IPN Hand held-out test split. It validates frame inventory, image dimensions, 21-point MediaPipe-order landmarks, left/right labels, source-frame hashes, and non-overwriting outputs.
 - Uses verified keypoint envelopes as proxy ROIs and the Android-compatible 1.6 context crop. This enables conditional landmark accuracy evaluation only; it is not detector recall, detector-box accuracy, or end-to-end tracking.
 - Adds explicit \`unstratified_annotated_points\` evaluation semantics because VERA-Hand has no per-point occlusion labels. Visibility-stratified metrics are marked unavailable rather than fabricated.
+- Records the annotation JSON SHA-256, upstream annotation URL, and sorted source-video ID inventory in the generated manifest.
 - Preserves repeated VERA-Hand source frames even when their image/crop content hashes match; duplicates are allowed only under a VERA-Hand TEST-only manifest flag. Adds a 90% minimum annotated-hand crop-retention gate with fail-closed partial-output cleanup.
 - Adds canonical VERA hand-scale normalization (wrist-to-middle-MCP distance with same-video/side and global/side mean fallbacks) and reports normalized MPJPE plus micro PCK@0.02/0.05/0.10 after mapping crop-space errors back to source-frame pixels.
 - Keeps explicit no-hand frames in a separate sidecar; VERA-Hand remains TEST-only and is never used for training/calibration. Source data license and attribution are retained as CC BY 4.0.
