@@ -7,6 +7,10 @@ on:
       - "tools/rtmpose-int8/test_palm_detector_ptq.py"
       - "tools/rtmpose-int8/prepare_openimages_negative_palm_frames.py"
       - "tools/rtmpose-int8/test_openimages_palm_negatives.py"
+      - "tools/rtmpose-int8/prepare_vera_hand_validation.py"
+      - "tools/rtmpose-int8/test_prepare_vera_hand_validation.py"
+      - "tools/rtmpose-int8/test_evaluate_landmark_accuracy.py"
+      - "tools/rtmpose-int8/evaluate_landmark_accuracy.py"
       - "tools/rtmpose-int8/requirements-quantizer.txt"
       - ".github/workflows/palm-int8-calibration-regression.yml"
   push:
@@ -17,6 +21,10 @@ on:
       - "tools/rtmpose-int8/test_palm_detector_ptq.py"
       - "tools/rtmpose-int8/prepare_openimages_negative_palm_frames.py"
       - "tools/rtmpose-int8/test_openimages_palm_negatives.py"
+      - "tools/rtmpose-int8/prepare_vera_hand_validation.py"
+      - "tools/rtmpose-int8/test_prepare_vera_hand_validation.py"
+      - "tools/rtmpose-int8/test_evaluate_landmark_accuracy.py"
+      - "tools/rtmpose-int8/evaluate_landmark_accuracy.py"
       - "tools/rtmpose-int8/requirements-quantizer.txt"
       - ".github/workflows/palm-int8-calibration-regression.yml"
 
@@ -53,6 +61,8 @@ jobs:
         run: |
           python -m unittest discover -s tools/rtmpose-int8 -p 'test_palm_detector_ptq.py' -v
           python -m unittest discover -s tools/rtmpose-int8 -p 'test_openimages_palm_negatives.py' -v
+          python -m unittest discover -s tools/rtmpose-int8 -p 'test_prepare_vera_hand_validation.py' -v
+          python -m unittest discover -s tools/rtmpose-int8 -p 'test_evaluate_landmark_accuracy.py' -v
 
       - name: Compile the palm-detector tools
         run: |
@@ -61,7 +71,11 @@ jobs:
             tools/rtmpose-int8/prepare_openimages_negative_palm_frames.py \
             tools/rtmpose-int8/quantize_palm_detector_litert_ptq.py \
             tools/rtmpose-int8/test_palm_detector_ptq.py \
-            tools/rtmpose-int8/test_openimages_palm_negatives.py
+            tools/rtmpose-int8/test_openimages_palm_negatives.py \
+            tools/rtmpose-int8/prepare_vera_hand_validation.py \
+            tools/rtmpose-int8/test_prepare_vera_hand_validation.py \
+            tools/rtmpose-int8/test_evaluate_landmark_accuracy.py \
+            tools/rtmpose-int8/evaluate_landmark_accuracy.py
 
   openimages-negative-data-smoke:
     name: Prepare and verify real Open Images label-negative candidates

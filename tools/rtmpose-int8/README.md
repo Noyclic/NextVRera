@@ -526,3 +526,50 @@ a hand box touching an image edge is clamped to the image rather than padded
 with gray pixels. This makes labelled validation crops geometrically
 comparable to the current camera path. The original padded crop helper remains
 available for dataset workflows that explicitly require padding.
+
+
+## VERA-Hand held-out 2D landmark evaluation (2026-12-07)
+
+VERA-Hand provides manually verified 21-point MediaPipe-order 2D hand landmarks,
+left/right labels, and explicit empty frames for a 52-video held-out IPN Hand
+test split. Its data license is CC BY 4.0. The official image archive and
+annotation JSON are separate downloads; this repository does not redistribute
+the source images.
+
+Prepare the local image archive and annotations before running the importer:
+
+\`\`\`bash
+python tools/rtmpose-int8/prepare_vera_hand_validation.py \\
+  --annotations data/vera-hand/vera_hand_gt.json \\
+  --images-dir data/vera-hand/images \\
+  --output-dir build/vera-hand-test
+\`\`\`
+
+The importer enforces 52 unique test videos, 640x480 source frames, plain frame
+filenames, finite 21-point annotations, valid left/right flags, per-image
+SHA-256 provenance, and non-overwriting output. It writes the usual
+\`landmark_ground_truth_manifest.json\` plus \`vera_hand_empty_frames.json\`.
+A bounded smoke subset can be produced with \`--max-samples N\`; it is marked
+\`smoke_only\` and must not be used as an accuracy result.
+
+Important evaluation limits:
+- The source does not publish hand detector boxes. ROIs are derived from the
+  envelope of the verified landmarks, then cropped with the Android-compatible
+  bounded 1.6 context geometry. The resulting score is conditional on a
+  keypoint-derived oracle crop; it does not measure palm-detector recall,
+  bounding-box accuracy, false positives, or end-to-end tracking.
+- VERA-Hand has no per-keypoint visible/occluded categories. Its manifest sets
+  \`visibility_semantics=unstratified_annotated_points\`; all annotated points
+  contribute to overall errors/PCK, and the visibility breakdown is explicitly
+  \`NOT_AVAILABLE\`. The importer rejects guessed occlusion state.
+- The 261 empty/no-hand frames are retained in a separate sidecar for a future
+  detector-only evaluation. They are not mixed into pose-crop landmark scores.
+- This is a held-out TEST set. Never use VERA-Hand frames for training,
+  calibration, hyperparameter selection, or threshold tuning. The IPN Hand
+  training split is separate and requires its own license/provenance checks.
+- No QNN DSP placement, Android performance, or runtime eligibility is implied.
+
+Source: [VERA-Hand project](https://gibranbenitez.github.io/VERA_Hand/),
+[official annotations/repository](https://github.com/GibranBenitez/VERA-Hand),
+[official data folder](https://drive.google.com/drive/folders/1JphSAR9u4K0ZWUHfGbAC8JIoPuw7jIKF),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

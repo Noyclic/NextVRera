@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Build a held-out VERA-Hand landmark test manifest from local source images.
+
+This is TEST-only. It derives proxy ROIs from verified keypoint envelopes because
+VERA-Hand does not publish detector boxes. Scores are conditional on those
+keypoint-derived crops and do not measure detector recall or end-to-end tracking.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import random
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+from prepare_openimages_hand_rois import make_runtime_square_hand_crop, sha256_file
+
+WIDTH, HEIGHT, SIZE = 640, 480, 256
+MANIFEST = "landmark_ground_truth_manifest.json"
+EMPTY_FRAMES = "vera_hand_empty_frames.json"
+KEYPOINT_NAMES = (
+    "wrist", "thumb1", "thumb2", "thumb3", "thumb4",
+    "forefinger1", "forefinger2", "forefinger3", "forefinger4",
+    "middle_finger1", "middle_finger2", "middle_finger3", "middle_finger4",
+    "ring_finger1", "ring_finger2", "ring_finger3", "ring_finger4",
+    "pinky_finger1", "pinky_finger2", "pinky_finger3", "pinky_finger4",
+)
+SOURCE = "https://github.com/GibranBenitez/VERA-Hand"
+PROJECT = "https://gibranbenitez.github.io/VERA_Hand/"
+DRIVE = "https://drive.google.com/drive/folders/1JphSAR9u4K0ZWUHfGbAC8JIoPuw7jIKF"
+
+def parse_frame_name(name: str) -> tuple[str, int]:
+    if not isinstance(name, str) or Path(name).name != name:
+        raise ValueError("Frame key must be a plain filename.")
+    match = re.fullmatch(r"(.+)_(\d{6})\.jpg", name)
+    if not match or int(match.group(2)) < 1:
+        raise ValueError(f"Unexpected VERA-Hand frame filename: {name!r}")
+    return match.group(1), int(match.group(2))
+
+def parse_hand(hand: Any, frame_name: str) -> tuple[int, list[list[float] | None]]:
+    if not isinstance(hand, dict):
+        raise ValueError(f"{frame_name}: hand entry must be an object.")
+    side = hand.get("is_right")
+    if isinstance(side, bool) or side not in (0, 1):
+        raise ValueError(f"{frame_name}: is_right must be integer 0 or 1.")
+    raw = hand.get("hand_pts")
+    if not isinstance(raw, list) or len(raw) != 21:
+        raise ValueError(f"{frame_name}: expected exactly 21 MediaPipe-order points.")
+    points: list[list[float] | None] = []
+    for i, point in enumerate(raw):
+        if point is None:
+            points.append(None)
+            continue
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+            raise ValueError(f"{frame_name}: point {i} must be null or [x,y].")
+        values = []
+        for axis, value in zip(("x", "y"), point):
+            if isinstance(value, bool):
+                raise ValueError(f"{frame_name}: point {i} {axis} cannot be boolean.")
+            try:
+                number = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{frame_name}: point {i} {axis} must be numeric.") from exc
+            if not math.isfinite(number):
+                raise ValueError(f"{frame_name}: point {i} {axis} must be finite.")
+            values.append(number)
+        points.append(values)
+    return int(side), points
+
+def proxy_box(points: list[list[float] | None], minimum: int) -> tuple[list[float], int]:
+    visible = [p for p in points if p is not None and 0 <= p[0] < WIDTH and 0 <= p[1] < HEIGHT]
+    if len(visible) < minimum:
+        raise ValueError(f"Only {len(visible)} in-frame keypoints; need {minimum}.")
+    left, right = min(p[0] for p in visible), max(p[0] for p in visible)
+    top, bottom = min(p[1] for p in visible), max(p[1] for p in visible)
+    if right - left < 8 or bottom - top < 8:
+        raise ValueError("Keypoint envelope is too small for a stable ROI.")
+    return [left / WIDTH, top / HEIGHT, right / WIDTH, bottom / HEIGHT], len(visible)
+
+def transform_points(points, left: int, top: int, side: int, minimum: int):
+    scale = SIZE / float(side)
+    out, labelled, dropped = [], 0, 0
+    for point in points:
+        if point is None or not (0 <= point[0] < WIDTH and 0 <= point[1] < HEIGHT):
+            out.append([0.0, 0.0, 0]); dropped += 1
+            continue
+        x = (point[0] - left + 0.5) * scale - 0.5
+        y = (point[1] - top + 0.5) * scale - 0.5
+        if not (0 <= x < SIZE and 0 <= y < SIZE):
+            out.append([0.0, 0.0, 0]); dropped += 1
+            continue
+        # VERA has no visibility/occlusion classes: 2 here means scored only.
+        out.append([x, y, 2]); labelled += 1
+    if labelled < minimum:
+        raise ValueError(f"Only {labelled} points remain in crop; need {minimum}.")
+    return out, labelled, dropped
+
+def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52,
+            min_box_points=3, min_labelled_points=1, min_samples=1, max_samples=0,
+            seed=20261207, context_scale=1.6):
+    if not annotations.is_file():
+        raise FileNotFoundError(annotations)
+    if not images.is_dir():
+        raise NotADirectoryError(images)
+    if output.exists() and any(output.iterdir()):
+        raise FileExistsError(f"Refusing to overwrite non-empty output: {output}")
+    if expected_videos < 1 or min_samples < 1 or max_samples < 0:
+        raise ValueError("Video/sample counts must be positive (max_samples may be zero).")
+    if not 2 <= min_box_points <= 21 or not 1 <= min_labelled_points <= 21:
+        raise ValueError("Keypoint minimums are outside the valid range.")
+    if not 1.0 <= context_scale <= 3.0:
+        raise ValueError("context_scale must be in [1.0,3.0].")
+    data = json.loads(annotations.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not data:
+        raise ValueError("Annotation root must be a non-empty frame-name object.")
+
+    parsed, videos, empty, histogram = [], set(), [], Counter()
+    for name, hands in data.items():
+        video, frame = parse_frame_name(name)
+        if not isinstance(hands, list):
+            raise ValueError(f"{name}: frame value must be a list of hands.")
+        videos.add(video)
+        histogram[len(hands)] += 1
+        if not hands:
+            empty.append(name)
+        parsed.append((name, video, frame, hands))
+    if len(videos) != expected_videos:
+        raise ValueError(f"Expected {expected_videos} held-out test videos, found {len(videos)}.")
+
+    output.mkdir(parents=True, exist_ok=True)
+    samples, rejected, crop_hashes = [], Counter(), set()
+    for name, video, frame, hands in sorted(parsed):
+        source_path = (images / name).resolve(strict=True)
+        if not source_path.is_relative_to(images.resolve()):
+            raise ValueError(f"Unsafe image path: {name}")
+        with Image.open(source_path) as source:
+            if source.getexif().get(274, 1) not in (None, 1):
+                raise ValueError(f"{name}: EXIF rotation conflicts with fixed source coordinates.")
+            if source.size != (WIDTH, HEIGHT):
+                raise ValueError(f"{name}: expected 640x480; got {source.size}.")
+            source_hash = sha256_file(source_path)
+            for hand_index, hand in enumerate(hands):
+                try:
+                    side_flag, points = parse_hand(hand, name)
+                    box, in_frame_count = proxy_box(points, min_box_points)
+                    crop, (left, top, crop_side) = make_runtime_square_hand_crop(
+                        source, box, context_scale=context_scale, minimum_crop_px=64, output_size=SIZE
+                    )
+                    transformed, labelled, dropped = transform_points(
+                        points, left, top, crop_side, min_labelled_points
+                    )
+                except Exception as exc:
+                    rejected[type(exc).__name__] += 1
+                    continue
+                filename = f"vera_{source_hash[:16]}_hand{hand_index:02d}.png"
+                target = output / filename
+                crop.save(target, format="PNG", optimize=True)
+                crop_hash = sha256_file(target)
+                if crop_hash in crop_hashes:
+                    target.unlink(missing_ok=True)
+                    rejected["duplicate_crop_content"] += 1
+                    continue
+                crop_hashes.add(crop_hash)
+                samples.append({
+                    "image": filename, "image_sha256": crop_hash, "keypoints": transformed,
+                    "source_image_id": name, "source_video_id": video, "source_frame": frame,
+                    "source_frame_sha256": source_hash, "source_hand_index": hand_index,
+                    "hand_side": "right" if side_flag else "left",
+                    "bbox_source": "derived_from_verified_21_keypoint_envelope",
+                    "bbox_xyxy_pixels": [left, top, left + crop_side, top + crop_side],
+                    "in_frame_keypoint_count": in_frame_count,
+                    "labelled_keypoint_count": labelled, "dropped_keypoint_count": dropped,
+                })
+
+    ordered = sorted(samples, key=lambda x: (x["source_video_id"], x["source_frame"], x["source_hand_index"]))
+    if max_samples and len(ordered) > max_samples:
+        rng = random.Random(seed)
+        chosen = set(rng.sample(range(len(ordered)), max_samples))
+        selected = [s for i, s in enumerate(ordered) if i in chosen]
+        kept = {s["image"] for s in selected}
+        for sample in ordered:
+            if sample["image"] not in kept:
+                (output / sample["image"]).unlink(missing_ok=True)
+    else:
+        selected = ordered
+    if len(selected) < min_samples:
+        raise RuntimeError(f"Only {len(selected)} hand crops prepared; need {min_samples}; rejected={dict(rejected)}")
+
+    manifest = {
+        "schema_version": 1, "status": "PASS", "split": "test",
+        "smoke_only": bool(max_samples and len(ordered) > max_samples),
+        "coordinate_space": "crop_256_pixels",
+        "visibility_semantics": "unstratified_annotated_points",
+        "keypoint_names": list(KEYPOINT_NAMES),
+        "dataset": {
+            "name": "VERA-Hand verified 2D hand pose benchmark", "source_dataset": "VERA-Hand",
+            "license": "CC BY 4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/",
+            "source_url": SOURCE, "project_url": PROJECT, "data_url": DRIVE,
+            "attribution": "Gibran Benitez-Garcia and Hiroki Takahashi, VERA-Hand: A Verified Multidimensional Benchmark for 2D Hand Pose Estimation in Third-Person Dynamic Gesture Videos, arXiv:2610.32517 (2026), accepted to WACV 2027; and the original IPN Hand dataset.",
+        },
+        "annotation_scope": "manually verified 2D MediaPipe-order landmarks with left/right label",
+        "source_split": "official IPN Hand held-out test videos",
+        "source_video_count": len(videos), "source_frame_count": len(parsed),
+        "source_hand_count": sum(count * frames for count, frames in histogram.items()),
+        "empty_frame_count": len(empty),
+        "frame_hand_count_histogram": {str(k): v for k, v in sorted(histogram.items())},
+        "context_scale": context_scale,
+        "crop_geometry": "Android-compatible bounded square crop, 64px minimum, 256x256 bilinear resize",
+        "crop_label_geometry": "proxy ROI derived from in-frame verified keypoint envelope; source has no detector boxes",
+        "visibility_note": "No per-keypoint occlusion labels exist. Evaluator value 2 means annotated/scored only; visibility breakdown is disabled.",
+        "evaluation_scope": "Landmark accuracy conditional on keypoint-derived oracle crops only; not detector recall, box accuracy, false positives, or end-to-end tracking.",
+        "seed": seed, "selected_count": len(selected), "saved_count": len(selected),
+        "rejected_counts": dict(sorted(rejected.items())), "runtime_eligible": False, "samples": selected,
+        "limitations": [
+            "Held-out TEST only: never use frames for training, calibration, or threshold tuning.",
+            "Crop boxes are derived from verified landmarks, not upstream detector boxes.",
+            "Scores are conditional on oracle/keypoint-derived crops; detector recall and end-to-end tracking are not measured.",
+            "No per-keypoint occlusion classes are provided; visibility-stratified metrics are unavailable.",
+            "Retain CC BY 4.0 attribution and license obligations for derived images.",
+            "No QNN DSP, Android FPS, thermal, or runtime eligibility claim is made.",
+        ],
+    }
+    (output / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (output / EMPTY_FRAMES).write_text(json.dumps({
+        "dataset": "VERA-Hand", "split": "test", "empty_frame_count": len(empty),
+        "source_frame_count": len(parsed), "empty_frame_names": sorted(empty),
+        "purpose": "No-hand frames reserved for separate detector-only evaluation; not used for pose crops.",
+    }, indent=2) + "\n", encoding="utf-8")
+    return manifest
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--annotations", type=Path, required=True)
+    p.add_argument("--images-dir", type=Path, required=True)
+    p.add_argument("--output-dir", type=Path, required=True)
+    p.add_argument("--expected-video-count", type=int, default=52)
+    p.add_argument("--min-box-points", type=int, default=3)
+    p.add_argument("--min-labelled-points", type=int, default=1)
+    p.add_argument("--min-samples", type=int, default=1)
+    p.add_argument("--max-samples", type=int, default=0, help="Smoke subset; 0 prepares all frames.")
+    p.add_argument("--seed", type=int, default=20261207)
+    p.add_argument("--context-scale", type=float, default=1.6)
+    a = p.parse_args()
+    try:
+        result = prepare(a.annotations, a.images_dir, a.output_dir,
+                         expected_videos=a.expected_video_count, min_box_points=a.min_box_points,
+                         min_labelled_points=a.min_labelled_points, min_samples=a.min_samples,
+                         max_samples=a.max_samples, seed=a.seed, context_scale=a.context_scale)
+    except Exception as exc:
+        print(f"ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps({k: result[k] for k in (
+        "status", "split", "source_video_count", "source_frame_count", "empty_frame_count",
+        "saved_count", "smoke_only"
+    )}, indent=2))
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())

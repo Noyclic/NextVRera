@@ -597,3 +597,11 @@
 - Keep the separate failed-inference assertion, verifying that an inference failure returns no fabricated hand result.
 - This is a test-contract correction only; it does not change runtime tracking behavior or claim real-camera accuracy.
 
+
+## 2026-12-07
+
+### VERA-Hand held-out landmark benchmark importer
+- Added a test-only importer for the official 52-video VERA-Hand/IPN Hand held-out test split. It validates frame inventory, image dimensions, 21-point MediaPipe-order landmarks, left/right labels, source-frame hashes, and non-overwriting outputs.
+- Uses verified keypoint envelopes as proxy ROIs and the Android-compatible 1.6 context crop. This enables conditional landmark accuracy evaluation only; it is not detector recall, detector-box accuracy, or end-to-end tracking.
+- Adds explicit \`unstratified_annotated_points\` evaluation semantics because VERA-Hand has no per-point occlusion labels. Visibility-stratified metrics are marked unavailable rather than fabricated.
+- Keeps explicit no-hand frames in a separate sidecar; VERA-Hand remains TEST-only and is never used for training/calibration. Source data license and attribution are retained as CC BY 4.0.

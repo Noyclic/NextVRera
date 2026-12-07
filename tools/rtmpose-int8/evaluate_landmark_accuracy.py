@@ -2,10 +2,11 @@
 """Measure RTMPose-M Hand predictions against a separately labelled 21-point set.
 
 Images must already be prepared as 256x256 square hand ROIs with the exact
-crop transform used by the evaluated model. Ground-truth points use that crop's
-pixel coordinates, with COCO visibility values: 0=unlabelled, 1=labelled but
-occluded, 2=visible. This tool measures ground-truth accuracy; it is distinct
-from FP32-vs-INT8 parity and does not declare a model runtime-eligible.
+crop transform used by the evaluated model. Ground-truth points use that crop's pixel coordinates. COCO visibility values
+are 0=unlabelled, 1=labelled but occluded, and 2=visible. Datasets without
+visibility labels may explicitly select unstratified scoring; the evaluator
+never invents occlusion classes. This measures landmark accuracy, not model
+parity or runtime eligibility.
 """
 from __future__ import annotations
 
@@ -58,6 +59,9 @@ def validate_manifest(document: Any) -> list[dict]:
     smoke_only = document.get("smoke_only", False)
     if not isinstance(smoke_only, bool):
         raise ValueError("smoke_only must be a boolean when present.")
+    visibility_semantics = document.get("visibility_semantics", "coco_visibility")
+    if visibility_semantics not in {"coco_visibility", "unstratified_annotated_points"}:
+        raise ValueError("visibility_semantics must be coco_visibility or unstratified_annotated_points.")
     samples = document.get("samples")
     if not isinstance(samples, list) or not samples:
         raise ValueError("Manifest must contain at least one labelled sample.")
@@ -108,6 +112,11 @@ def validate_manifest(document: Any) -> list[dict]:
             if isinstance(visibility, bool) or not isinstance(visibility, int) or visibility not in (0, 1, 2):
                 raise ValueError(f"Sample {index} keypoint {point_index} visibility must be 0, 1, or 2.")
             visibility = int(visibility)
+            if visibility_semantics == "unstratified_annotated_points" and visibility == 1:
+                raise ValueError(
+                    f"Sample {index} keypoint {point_index}: unstratified datasets must use visibility 0 or 2; "
+                    "do not invent an occluded class."
+                )
             visible_count += int(visibility > 0)
             clean_points.append([x, y, visibility])
         if visible_count == 0:
@@ -141,7 +150,9 @@ def validate_manifest(document: Any) -> list[dict]:
         for field in (
             "source_image_id", "source_annotation_id", "source_image_url",
             "image_license_id", "image_license_name", "image_license_url",
-            "hand_side",
+            "hand_side", "source_video_id", "source_frame", "source_frame_sha256",
+            "source_hand_index", "bbox_source", "bbox_xyxy_pixels",
+            "in_frame_keypoint_count", "labelled_keypoint_count", "dropped_keypoint_count",
         ):
             if field in sample:
                 normalized_sample[field] = sample[field]
@@ -243,7 +254,10 @@ def summarize_errors(errors: Sequence[float]) -> dict:
     }
 
 
-def aggregate_scores(per_sample: list[dict]) -> dict:
+def aggregate_scores(
+    per_sample: list[dict],
+    visibility_semantics: str = "coco_visibility",
+) -> dict:
     errors = [value for sample in per_sample for value in sample["_joint_errors_px"]]
     if not errors:
         raise ValueError("No labelled joints were available for evaluation.")
@@ -256,25 +270,41 @@ def aggregate_scores(per_sample: list[dict]) -> dict:
         ]
         per_joint[name] = summarize_errors(joint_values)
 
-    by_visibility = {}
-    for visibility, label in ((1, "labelled_occluded"), (2, "visible")):
-        values = [
-            error
-            for sample in per_sample
-            for error in sample.get("_visibility_errors", {}).get(visibility, [])
-        ]
-        by_visibility[label] = summarize_errors(values)
+    if visibility_semantics == "unstratified_annotated_points":
+        by_visibility = {
+            "status": "NOT_AVAILABLE",
+            "reason": (
+                "The source dataset does not provide per-keypoint visible/occluded categories; "
+                "all non-null coordinates are scored together."
+            ),
+        }
+        interpretation = {
+            "visibility_0": "Unlabelled joints; excluded from all error and PCK metrics.",
+            "visibility_2": "Annotated point included in the unstratified score; this is not an upstream visibility label.",
+            "visibility_strata": "NOT_AVAILABLE: the source dataset has no visibility/occlusion classes.",
+        }
+    elif visibility_semantics == "coco_visibility":
+        by_visibility = {}
+        for visibility, label in ((1, "labelled_occluded"), (2, "visible")):
+            values = [
+                error for sample in per_sample
+                for error in sample.get("_visibility_errors", {}).get(visibility, [])
+            ]
+            by_visibility[label] = summarize_errors(values)
+        interpretation = {
+            "visibility_1": "Labelled but occluded joints; reported separately and included in overall metrics.",
+            "visibility_2": "Visible joints; reported separately and included in overall metrics.",
+            "visibility_0": "Unlabelled joints; excluded from all error and PCK metrics.",
+        }
+    else:
+        raise ValueError(f"Unsupported visibility semantics: {visibility_semantics!r}")
 
     return {
         "sample_count": len(per_sample),
         **summarize_errors(errors),
         "per_joint": per_joint,
         "by_visibility": by_visibility,
-        "interpretation": {
-            "visibility_1": "Labelled but occluded joints; reported separately and included in overall metrics.",
-            "visibility_2": "Visible joints; reported separately and included in overall metrics.",
-            "visibility_0": "Unlabelled joints; excluded from all error and PCK metrics.",
-        },
+        "interpretation": interpretation,
     }
 
 
@@ -340,7 +370,9 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
         for field in (
             "source_image_id", "source_annotation_id", "source_image_url",
             "image_license_id", "image_license_name", "image_license_url",
-            "hand_side",
+            "hand_side", "source_video_id", "source_frame", "source_frame_sha256",
+            "source_hand_index", "bbox_source", "bbox_xyxy_pixels",
+            "in_frame_keypoint_count", "labelled_keypoint_count", "dropped_keypoint_count",
         ):
             if field in sample:
                 sample_summary[field] = sample[field]
@@ -356,6 +388,7 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
         "dataset": document["dataset"],
         "split": document["split"],
         "coordinate_space": document["coordinate_space"],
+        "visibility_semantics": document.get("visibility_semantics", "coco_visibility"),
         "keypoint_names": list(KEYPOINT_NAMES),
         "model": str(model_path.resolve()),
         "model_sha256": sha256_file(model_path),
@@ -365,13 +398,15 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
             "operator_count": graph_audit["operator_count"],
             "float_compute_operator_count": graph_audit["float_compute_operator_count"],
         },
-        "metrics": aggregate_scores(per_sample),
+        "metrics": aggregate_scores(per_sample, visibility_semantics=document.get("visibility_semantics", "coco_visibility")) ,
         "samples": sample_summaries,
         "limitations": ([
             "This is a synthetic CI plumbing fixture with arbitrary dummy landmarks. Its error/PCK values are meaningless and MUST NOT be used as an accuracy result."
         ] if document.get("smoke_only", False) else []) + [
             "The input images must already be exact 256x256 hand crops with ground-truth points transformed into the same crop coordinate space.",
-            "Only keypoints with visibility 1 or 2 contribute to metrics.",
+            ("The source dataset does not define per-keypoint visibility/occlusion classes; visibility-stratified metrics are unavailable."
+             if document.get("visibility_semantics") == "unstratified_annotated_points"
+             else "Only keypoints with visibility 1 or 2 contribute to metrics."),
             "No acceptance threshold is implied by this report; thresholds must be justified for the intended application.",
             "This CPU measurement does not prove QNN HTP/DSP placement, sustained FPS, thermals, or Android device compatibility.",
             "A declared dataset license is recorded, not legally adjudicated by this tool.",
