@@ -72,5 +72,12 @@ class VeraImporterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_frame_name("../clip_A_000001.jpg")
 
+    def test_handedness_must_be_json_integer_not_float(self):
+        bad = hand()
+        bad["is_right"] = 1.0
+        self.ann.write_text(json.dumps({"clip_A_000001.jpg": [bad]}))
+        with self.assertRaisesRegex(RuntimeError, "is_right must be integer"):
+            prepare(self.ann, self.images, self.root / "out", expected_videos=1)
+
 if __name__ == "__main__":
     unittest.main()

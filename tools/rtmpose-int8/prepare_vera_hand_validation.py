@@ -47,7 +47,7 @@ def parse_hand(hand: Any, frame_name: str) -> tuple[int, list[list[float] | None
     if not isinstance(hand, dict):
         raise ValueError(f"{frame_name}: hand entry must be an object.")
     side = hand.get("is_right")
-    if isinstance(side, bool) or side not in (0, 1):
+    if isinstance(side, bool) or not isinstance(side, int) or side not in (0, 1):
         raise ValueError(f"{frame_name}: is_right must be integer 0 or 1.")
     raw = hand.get("hand_pts")
     if not isinstance(raw, list) or len(raw) != 21:
