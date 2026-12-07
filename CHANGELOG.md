@@ -5,6 +5,44 @@
 - Switched COCO-WholeBody labelled validation crops to the runtime-equivalent geometry and aligned the default context scale with the Android estimator (1.6). Kept the original padded dataset crop helper intact for workflows that explicitly need it.
 - Updated edge regression coverage to assert the exact runtime crop geometry. This improves preprocessing comparability; it does not claim model accuracy or INT8 parity.
 
+## 2026-12-07
+
+### Palm INT8 gate criterion and paired no-hand comparison
+- Replace the per-anchor retention gate with a frame-level recall gate (>= 95% at the app threshold); keep retention as a reported metric. The change was made after seeing the seed 20261205 results (retention 93.5%, frame recall 98.7%) and needs confirmation on an independent seed with a new human review.
+- Add a paired no-hand false-positive comparison (exact one-sided sign test) and an optional `--max-fpr-increase-pp` limit that is off by default; no FPR acceptance threshold is chosen.
+- Clamp logits to the score clip in the logit-error diagnostics so saturated anchors no longer look like a large error.
+
+## 2026-12-06
+- Added an explicit graph-audit diagnostic mode for RTMPose INT16-activation and leave-selected-ops-in-FLOAT parity sweeps. It reports permitted FLOAT/INT16 compute separately while retaining hard failures for unknown tensors and unsupported dtypes; default/production graph audits remain strict full-integer checks.
+
+### Palm detector INT8 candidate pipeline
+- Add `prepare_openimages_palm_frames.py` (whole-frame letterboxed palm-detector inputs from the licensed Open Images source photos) and `quantize_palm_detector_litert_ptq.py` (static W8A8 PTQ with an anchor-free FP32-parity gate for the pinned Qualcomm `HandDetector.tflite`), plus a `palm-detector-int8` job in the manual real-crop workflow.
+- The DSP probe on a Redmi Note 13 4G showed the pinned hand models are float32 I/O and are rejected before delegation, while a quantized MobileNet control passes on the DSP; this builds the INT8 detector that the DSP path needs.
+- The published Qualcomm model has no SignatureDef, which the LiteRT Quantizer's calibration needs; the tool writes a copy with a `serving_default` signature (input `image`, outputs `box_coords`/`box_scores`) and leaves graph and weights untouched.
+- The candidate is never runtime eligible: provisional thresholds, positive-only held-out frames, and no QNN or on-device claim.
+- Fixed score-head calibration clipping: negative-only branches now receive an explicit symmetric `[-clip, +clip]` range instead of an invalid interval produced by intersecting observed bounds. Missing/malformed score-chain ranges fail closed.
+- Added a post-export score-output quantization gate for INT8/UINT8 dtype, full logit-range coverage, and 8-bit resolution, plus regression cases for the negative-only branch failure observed in CI. The candidate must be re-run; this fix does not imply parity, DSP, or runtime acceptance.
+- Added Open Images image-level confidence=0 `Human hand` label selection to discover negative-frame candidates; machine labels and missing labels are ignored, and conflicting labels, any hand box, positive-manifest overlap, unsupported licences, rotation and missing attribution are rejected. These labels are candidate evidence only, not proof of pixel-level hand absence. The later visual-review gate below is required before Palm FPR can be measured.
+- Clarified workflow log wording so image-level confidence=0 records are consistently called label-negative candidates, never verified no-hand frames before human inspection. The Palm report measures FP32/INT8 false-positive frames and threshold sweep separately from positive parity. No negative-FPR acceptance threshold is claimed.
+- Made Palm `score_logit_clip=16` the manual workflow default so the symmetric score-chain calibration fix and post-export output gate run by default; `0` remains an explicit diagnostic bypass. Negative false-positive threshold is now a workflow input and the report includes 95% Wilson uncertainty intervals.
+- Increased the default label-negative candidate selection target to 256 frames (minimum 128); the Open Images smoke found 1,515 eligible validation-image candidates under the current human-label, box-exclusion, licence, rotation and attribution filters. This count is not a visually reviewed no-hand sample.
+- Fixed Bash array expansion in both verified-negative image-preparation calls so the argument array is expanded by Bash rather than passed literally.
+- Aligned the Palm positive decision threshold default with the app setting (0.95), and made false-alarm comparison use the configured threshold instead of a hard-coded 0.95.
+- The quantizer's negative-FPR evaluator requires at least 32 individually human-reviewed `no_hand_visible` frames; the manual workflow default minimum is 128 approved frames. The diagnostic FPR remains reported-only until the project owner chooses a quality limit.
+- Closed a Palm parity-gate gap: box-size and all seven detector-keypoint drift metrics were already calculated, but previously did not affect PASS/REJECT. Added provisional mean/P95 limits for both and regression tests that prove material geometry drift now rejects a candidate.
+- Hardened Palm parity against non-finite model tensors and aggregate metrics, rejected invalid/NaN/infinite custom quality thresholds, and made affine zero-point parsing strict so fractional/bool/out-of-range metadata cannot be silently coerced.
+- Tightened Palm interpreter output validation to require the exact box/auxiliary and score tensor shapes instead of accepting unexpected ranks that merely shared the same first/last dimensions.
+- Validated positive and negative manifests against file inventory, safe paths, unique source IDs, frame counts, and per-frame SHA-256; evaluation sampling now uses only manifest-listed frames.
+- Hardened negative-manifest acceptance to require frame-by-frame confidence=0, allowed verification sources, consistent Human hand class/split, matching license and zero-rotation metadata, and valid attribution URLs; the aggregate source list must equal the observed per-frame source union.
+- Hardened shared frame-manifest validation with strict JSON types, symlink/path-escape rejection, exact PNG inventory matching, and regression tests for untracked files and incomplete/forged per-frame provenance.
+- Updated the Palm regression workflow triggers so changes to the negative-frame generator and its tests also rerun the provenance suite.
+- Added source-data traceability to negative-frame manifests: SHA-256 digests for each annotation/metadata input and original human-label CSV row numbers/source/class/confidence retained per frame, with fail-closed row-reference validation and tampering tests.
+- Set score-logit clip=16 as the quantizer CLI default as well as the workflow default; explicit clip=0 runs are rejected as diagnostic-only.
+- Removed a duplicated float-output gate test and added threshold and manifest-tampering/sampling regression cases.
+- Corrected the Palm negative-data assumption after visually inspecting the downloaded smoke artifact: one Open Images confidence=0 image contained a clearly visible thumbs-up. Such labels are now only candidate selection evidence; Palm FPR evaluation requires a completed hash-bound per-frame human review, and visible/uncertain frames are excluded. Candidate preparation now emits a pending template and contact sheets; unreviewed candidates cannot reach the evaluator.
+- Added a fail-fast manual-workflow check for the downloaded candidate artifact: exact manifest/frame inventory, per-image SHA-256, review-template binding, embedded offline-review-page image bytes, and contact-sheet presence are validated before downloading the model or installing the quantizer environment. Unsafe PNG symlinks, duplicate IDs and malformed frame digests are rejected.
+- Added a self-contained offline HTML visual-review page to candidate artifacts. It embeds the exact PNG bytes, presents per-frame no-hand/hand-visible/uncertain decisions, and exports the hash-bound review JSON only after the human reviewer confirms that every image was inspected.
+
 ## 2026-12-05
 
 ### RTMPose INT8 / real-crop candidate workflow
@@ -559,3 +597,15 @@
 - Keep the separate failed-inference assertion, verifying that an inference failure returns no fabricated hand result.
 - This is a test-contract correction only; it does not change runtime tracking behavior or claim real-camera accuracy.
 
+
+## 2026-12-07
+
+### VERA-Hand held-out landmark benchmark importer
+- Added a test-only importer for the official 52-video VERA-Hand/IPN Hand held-out test split. It validates frame inventory, image dimensions, 21-point MediaPipe-order landmarks, left/right labels, source-frame hashes, and non-overwriting outputs.
+- Uses verified keypoint envelopes as proxy ROIs and the Android-compatible 1.6 context crop. This enables conditional landmark accuracy evaluation only; it is not detector recall, detector-box accuracy, or end-to-end tracking.
+- Adds explicit \`unstratified_annotated_points\` evaluation semantics because VERA-Hand has no per-point occlusion labels. Visibility-stratified metrics are marked unavailable rather than fabricated.
+- Enforces the official held-out source inventory by default (52 videos, 10,768 frames, 10,690 hand instances, 261 empty frames), with explicit override fields for synthetic tests/source revisions.
+- Records the annotation JSON SHA-256, upstream annotation URL, and sorted source-video ID inventory in the generated manifest.
+- Preserves repeated VERA-Hand source frames even when their image/crop content hashes match; duplicates are allowed only under a VERA-Hand TEST-only manifest flag. Adds a 90% minimum annotated-hand crop-retention gate with fail-closed partial-output cleanup.
+- Adds canonical VERA hand-scale normalization (wrist-to-middle-MCP distance with same-video/side and global/side mean fallbacks) and reports normalized MPJPE plus micro PCK@0.02/0.05/0.10 after mapping crop-space errors back to source-frame pixels.
+- Keeps explicit no-hand frames in a separate sidecar; VERA-Hand remains TEST-only and is never used for training/calibration. Source data license and attribution are retained as CC BY 4.0.

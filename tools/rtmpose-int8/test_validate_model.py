@@ -117,6 +117,44 @@ class GraphAuditTests(unittest.TestCase):
         self.assertEqual(report["status"], "REJECTED")
         self.assertEqual(report["float_compute_operator_count"], 1)
 
+    def test_diagnostic_audit_can_report_float_compute_without_claiming_integer_graph(self):
+        interpreter = FakeInterpreter(
+            [self.make_tensor(0, "float32"), self.make_tensor(1, "float32")],
+            [{"op_name": "SOFTMAX", "inputs": [0], "outputs": [1]}],
+        )
+        report = validator.audit_operator_graph(interpreter, allow_float_compute=True)
+        self.assertEqual(report["status"], "DIAGNOSTIC_GRAPH_PASS")
+        self.assertEqual(report["float_compute_operator_count"], 1)
+        self.assertEqual(report["errors"], [])
+        self.assertTrue(report["diagnostic_allowances"]["float_compute"])
+        self.assertIn("not certified integer-only", report["acceptance_note"])
+
+    def test_int16_graph_is_allowed_only_by_diagnostic_audit_flag(self):
+        interpreter = FakeInterpreter(
+            [
+                {"name": "a", "index": 0, "shape": [1], "dtype": "int16",
+                 "quantization_parameters": {"scales": [0.25], "zero_points": [0], "quantized_dimension": 0}},
+                {"name": "b", "index": 1, "shape": [1], "dtype": "int16",
+                 "quantization_parameters": {"scales": [0.25], "zero_points": [0], "quantized_dimension": 0}},
+            ],
+            [{"op_name": "ADD", "inputs": [0, 0], "outputs": [1]}],
+        )
+        strict = validator.audit_operator_graph(interpreter)
+        diagnostic = validator.audit_operator_graph(interpreter, allow_int16=True)
+        self.assertEqual(strict["status"], "REJECTED")
+        self.assertEqual(diagnostic["status"], "DIAGNOSTIC_GRAPH_PASS")
+        self.assertEqual(diagnostic["unsupported_dtype_operator_count"], 0)
+        self.assertTrue(diagnostic["diagnostic_allowances"]["int16"])
+
+    def test_diagnostic_float_allowance_does_not_allow_unknown_or_unsupported_dtypes(self):
+        interpreter = FakeInterpreter(
+            [self.make_tensor(0, "int16"), self.make_tensor(1, "int16")],
+            [{"op_name": "ADD", "inputs": [0, 0], "outputs": [1]}],
+        )
+        report = validator.audit_operator_graph(interpreter, allow_float_compute=True)
+        self.assertEqual(report["status"], "REJECTED")
+        self.assertGreater(report["unsupported_dtype_operator_count"], 0)
+
     def test_rejects_non_integer_compute_tensor_dtype(self):
         interpreter = FakeInterpreter(
             [self.make_tensor(0, "int16"), self.make_tensor(1, "int16")],

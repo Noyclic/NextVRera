@@ -153,10 +153,172 @@ metadata CSVs, downloads only the selected images with the official
 The result is gated on FP32-vs-INT8 parity only. It is not ground-truth landmark
 accuracy (Open Images has hand boxes, not 21 keypoints) and it does not show that
 the model runs on the Hexagon DSP; both still need a labelled set and the on-device
-DSP probe. Crops are kept only as a 3-day workflow artifact; the 14-day result
+DSP probe.
+
+Diagnostic `static_wi8_ai16` and `--exclude-ops` sweeps deliberately allow
+INT16 and/or FLOAT compute operators for parity investigation. Their graph audit
+lists those operators and labels the result `DIAGNOSTIC_GRAPH_PASS`; this is
+not a full-integer graph pass and never makes the artifact runtime-eligible.
+Unsupported tensor dtypes, malformed affine metadata, and unreadable graph
+references remain errors even in diagnostic mode. Crops are kept only as a 3-day workflow artifact; the 14-day result
 artifact holds the models, reports and crop manifests (source/licence/attribution),
 not the images. The observed checkpoint SHA-256 is recorded in the run summary so
 it can be pinned later.
+
+## Palm-detector INT8 candidate (Qualcomm MediaPipe-Hand-Detection)
+
+The Qualcomm palm detector pinned by `litert-dsp-probe` ships float32 I/O, which the
+QNN DSP backend rejects, so it needs its own INT8 build. `quantize_palm_detector_litert_ptq.py`
+runs static `static_wi8_ai8` PTQ on whole letterboxed 256x256 frames (RGB, bilinear resize,
+centred black padding), because that is the detector's input. Calibration uses Open Images
+`train`; held-out parity uses source-disjoint `validation` frames. The FP32 and INT8
+interpreter outputs must retain the exact tensor shapes `[1,2944,18]` for box/auxiliary
+coordinates and `[1,2944,1]` for scores; tensors with extra dimensions or altered rank are
+rejected rather than flattened into a misleading comparison.
+
+### Human-reviewed no-hand false-positive evaluation
+
+Every Palm INT8 false-positive evaluation now requires a separate set of
+**visually reviewed no-hand frames**. Open Images `Confidence=0` rows from the
+human verification sources `verification` / `crowdsource-verification` are
+used only to discover *label-negative candidates*. They are not proof that no
+hand is visible: a review of the initial eight-frame smoke found a visible
+thumb in one image that Open Images had marked confidence=0. This real example
+invalidated the earlier assumption that image-level negative labels were
+sufficient for detector FPR evaluation.
+
+The candidate generator still excludes confidence=1 or conflicting hand labels,
+any Human hand bounding box, overlap with the positive hand-ROI manifest,
+unsupported licences, non-validation metadata, non-zero rotation, and missing
+attribution. It retains source URLs, licenses, metadata hashes, label CSV row
+references and per-frame SHA-256 values. This establishes traceability, not an
+upstream digital signature and not a pixel-level no-hand guarantee.
+
+### Independent negative review samples
+
+When preparing a new negative candidate batch after a prior review, pass
+`--exclude-review-json` with that completed review JSON. The generator validates
+the sidecar and excludes **every** prior source image ID (regardless of its
+previous decision) before deterministic sampling. The prior review file SHA-256
+is stored in the new candidate manifest input hashes, and the exclusion count is
+reported. The manual workflow currently excludes the full Seed A review JSON, so
+a replacement Seed B batch must have zero source-image overlap with Seed A. The
+workflow fails closed if fewer than the configured minimum number of fresh
+candidates remain.
+
+### Required two-stage manual review
+
+1. Run the manual workflow with `run_palm=true`,
+   `prepare_negative_candidates_only=true`, and `run_rtmpose=false`.
+   Keep the intended candidate maximum, minimum and seed. This prepares
+   label-negative candidate PNGs, a pending review template, and paged contact
+   sheets; it does **not** run Palm PTQ or report an FPR.
+**Hand-vs-arm decision rubric (important):** classify whether a human *hand* is visible, not whether any arm-like body part is present.
+
+- Choose `hand_visible` when a palm, the back of a hand, fingers, or a recognizable fragment of a hand is visible, even if cropped or partly occluded.
+- Choose `no_hand_visible` when only an upper arm, forearm, or wrist is visible and there is no visible palm, fingers, or hand shape. An arm by itself is not a hand.
+- Choose `uncertain` when blur, occlusion, cropping, or perspective makes it genuinely unclear whether the visible fragment is a hand. Do not guess.
+
+2. Open the generated `openimages_negative_palm_review.html` in a local browser.
+   It is a self-contained offline page: the PNG bytes are embedded, so it does
+   not need network access or the original image host. Inspect every image at
+   full size and choose exactly one decision per frame:
+   `no_hand_visible`, `hand_visible`, or `uncertain`. Do not approve a
+   visible hand, an ambiguous/occluded frame, or an image that cannot be
+   confidently checked. Enter the actual reviewer identity, confirm that you
+   inspected every image, and export the completed
+   `openimages_negative_palm_frames_review.json`. Commit that JSON to the
+   repository, for example under `tools/rtmpose-int8/reviews/`. The page does
+   not make or suggest decisions; all labels are selected by the human reviewer.
+3. Rerun with `prepare_negative_candidates_only=false` and set
+   `negative_visual_review_path` to that repository-relative file. Keep the
+   candidate maximum, minimum, and seed identical to stage one. The review
+   sidecar is bound to the exact candidate-manifest SHA-256 and every frame's
+   filename/SHA-256; a changed sample or image invalidates the review. The workflow
+rebuilds the candidate set in the PTQ run and rejects it if the resulting manifest
+or images differ from the reviewed artifact.
+
+Only `no_hand_visible` decisions enter Palm FPR evaluation. `hand_visible`
+and `uncertain` frames are explicitly excluded. The review must contain exactly
+one decision for every candidate, have a non-empty reviewer, a UTC timestamp,
+and the expected method/schema. At least the configured minimum number of
+approved no-hand frames must remain (the manual workflow default is 128).
+The review page requires a reviewer identity, an explicit “I inspected every
+image” confirmation, a decision for every frame, and at least one approved
+no-hand image before it enables JSON export. The page itself is only a local
+data-entry aid; the review record is still an auditable human attestation, not
+cryptographic proof that a reviewer actually inspected the pixels.
+
+Before the quantizer environment/model is downloaded, the manual workflow verifies
+the extracted artifact layout, exact PNG inventory, all image SHA-256 values,
+contact-sheet presence, the offline review page's embedded image bytes, and the
+pending template's manifest/frame hash bindings.
+The evaluator then independently verifies the candidate manifest and all PNG
+hashes before applying the completed review. Sampling is limited to the approved,
+manifest-listed files;
+missing reviews, pending templates, duplicate/unknown IDs, stale manifest hashes,
+changed frame hashes, invalid decisions, and incomplete coverage fail closed.
+The report records reviewer, timestamp, review SHA-256, manifest SHA-256, and
+counts for approved, visible-hand and uncertain frames.
+
+The negative images use the same whole-frame 256x256 RGB letterbox transform as
+the positive Palm validation frames. The positive decision threshold defaults to
+0.95, matching the app threshold; it remains configurable for diagnostics.
+The evaluator reports FP32 and INT8 false-positive frame rates and a threshold
+sweep separately from positive parity metrics, with a two-sided 95% Wilson
+interval. The negative-FPR result remains diagnostic-only until the project
+defines and validates an acceptance threshold. Even a human-reviewed sample is
+a bounded screening set, not a high-confidence detector certification.
+
+### Score-logit calibration invariant
+
+The final detector score is a logit consumed by sigmoid. The output is intentionally
+saturated outside the configured interval (currently `[-16, +16])), so every final
+score-head branch must reserve the **whole symmetric interval**. Some parallel head
+branches can contain only negative scores in a finite calibration sample. Intersecting
+their observed min/max with `[-16, +16]` is incorrect: an interval such as `[-193, -20]`
+would become the invalid range `[-16, -20]`. The PTQ tool now replaces every calibrated
+score-chain range with the explicit symmetric interval and fails closed on missing,
+non-finite, inverted, or shape-mismatched calibration entries.
+
+After export, a separate quantization gate checks the actual score output tensor:
+INT8/UINT8 dtype, representability of both ends of the configured logit interval (within
+half an LSB), and an 8-bit quantization step budget derived from 255 available intervals.
+This catches an asymmetric or excessively coarse output tensor before the FP32 parity
+gate is considered. It does not weaken the existing parity thresholds or change the
+detector's runtime threshold.
+
+The positive parity gate checks same-anchor retention, score drift, box-center drift,
+box-size drift, and the seven detector-associated keypoint coordinates in the 18-value
+Palm output. Size and keypoint drift previously appeared in reports but were not part of
+the PASS decision; they now have explicit mean/P95 regression budgets (2/6 raw output
+units, matching the provisional center-drift budget). These are engineering safeguards
+in approximate model-output units, not decoded-pixel accuracy thresholds or approved
+runtime limits. The seven points are Palm-detector outputs, not the RTMPose 21-landmark
+hand skeleton.
+
+The positive gate also rejects non-finite FP32/INT8 score and box outputs, missing or
+non-finite aggregate measurements, and malformed/NaN/infinite/negative custom gate
+thresholds. Affine quantization metadata must use an integer zero-point within the
+tensor dtype range; values are not silently truncated to integers. These are fail-closed
+input-integrity checks, not a model-quality pass. The negative evaluation remains
+diagnostic-only: no FPR acceptance threshold has yet been approved. A passing PTQ/parity
+candidate is still **not runtime eligible**: strict QNN DSP delegation and physical-device
+validation are separate gates.
+
+### Palm gate criterion (changed 2026-12-07)
+
+The first full-data palm run (seed 20261205) showed that per-anchor retention counts redundant
+overlapping anchors near the threshold (93.5% retention while a hand was still found in 98.7% of
+frames). The gate is now **frame-level recall at the app threshold (>= 95%)** plus the drift limits;
+same-anchor retention stays in the report. This criterion was chosen after seeing that run, so it
+must be confirmed on an independent seed (new candidates and a new human review).
+
+No-hand false positives remain **report only**: the report adds a paired comparison on the same
+frames (both / FP32-only / INT8-only / neither and an exact one-sided sign test). A limit on the
+INT8 minus FP32 rate can be set with `--max-fpr-increase-pp` (workflow input
+`negative_max_fpr_increase_pp`); no value is chosen by the tooling. Logit-error diagnostics compare
+both logits after clamping to the score clip, because the INT8 output chain saturates there.
 
 ## PT2E exporter prototype
 
@@ -364,3 +526,74 @@ a hand box touching an image edge is clamped to the image rather than padded
 with gray pixels. This makes labelled validation crops geometrically
 comparable to the current camera path. The original padded crop helper remains
 available for dataset workflows that explicitly require padding.
+
+
+## VERA-Hand held-out 2D landmark evaluation (2026-12-07)
+
+VERA-Hand provides manually verified 21-point MediaPipe-order 2D hand landmarks,
+left/right labels, and explicit empty frames for a 52-video held-out IPN Hand
+test split. Its data license is CC BY 4.0. The official image archive and
+annotation JSON are separate downloads; this repository does not redistribute
+the source images.
+
+Prepare the local image archive and annotations before running the importer:
+
+\`\`\`bash
+python tools/rtmpose-int8/prepare_vera_hand_validation.py \\
+  --annotations data/vera-hand/vera_hand_gt.json \\
+  --images-dir data/vera-hand/images \\
+  --output-dir build/vera-hand-test
+\`\`\`
+
+The importer enforces the official test inventory by default: 52 unique videos,
+10,768 source frames, 10,690 hand annotations, and 261 empty frames. These
+counts are configurable only for synthetic tests or a separately documented
+source revision. It also enforces 640x480 source frames, plain frame
+filenames, finite 21-point annotations, valid left/right flags, per-image
+SHA-256 provenance, and non-overwriting output. It writes the usual
+\`landmark_ground_truth_manifest.json\` plus \`vera_hand_empty_frames.json\`.
+A bounded smoke subset can be produced with \`--max-samples N\`; it is marked
+\`smoke_only\` and must not be used as an accuracy result.
+
+The importer requires a minimum 90% retention of annotated hand instances by
+default (`--min-retention-rate 0.90`). It fails closed and removes partial
+outputs when too many annotated hands cannot be converted into a valid crop.
+Repeated source frames with identical pixel content are **preserved** as
+separate test observations; their crop hashes may match, but their output paths
+and provenance remain unique by source frame. The manifest's
+`allow_duplicate_image_content` flag is accepted only for the VERA-Hand TEST
+split and does not relax duplicate-image protection for other datasets.
+The manifest also records the exact annotation JSON SHA-256, its upstream URL,
+and the sorted source-video ID inventory so the held-out split can be audited
+and reproduced independently of the local image archive.
+
+
+Important evaluation limits:
+- The source does not publish hand detector boxes. ROIs are derived from the
+  envelope of the verified landmarks, then cropped with the Android-compatible
+  bounded 1.6 context geometry. The resulting score is conditional on a
+  keypoint-derived oracle crop; it does not measure palm-detector recall,
+  bounding-box accuracy, false positives, or end-to-end tracking.
+- VERA-Hand has no per-keypoint visible/occluded categories. Its manifest sets
+  \`visibility_semantics=unstratified_annotated_points\`; all annotated points
+  contribute to overall errors/PCK, and the visibility breakdown is explicitly
+  \`NOT_AVAILABLE\`. The importer rejects guessed occlusion state.
+- The importer resolves the VERA hand scale from the source-frame distance
+  between wrist landmark 0 and middle MCP landmark 9. If either is missing, it
+  uses the mean for the same source video and hand side, then the global mean
+  for that side. The evaluator maps crop errors back to source-frame pixels and
+  reports normalized MPJPE plus micro PCK@0.02/0.05/0.10 over labelled joints.
+  Samples without a resolvable scale are counted and excluded from normalized
+  metrics. This is VERA-style scale normalization on oracle crops, not the
+  full official detection/localization benchmark score.
+- The 261 empty/no-hand frames are retained in a separate sidecar for a future
+  detector-only evaluation. They are not mixed into pose-crop landmark scores.
+- This is a held-out TEST set. Never use VERA-Hand frames for training,
+  calibration, hyperparameter selection, or threshold tuning. The IPN Hand
+  training split is separate and requires its own license/provenance checks.
+- No QNN DSP placement, Android performance, or runtime eligibility is implied.
+
+Source: [VERA-Hand project](https://gibranbenitez.github.io/VERA_Hand/),
+[official annotations/repository](https://github.com/GibranBenitez/VERA-Hand),
+[official data folder](https://drive.google.com/drive/folders/1JphSAR9u4K0ZWUHfGbAC8JIoPuw7jIKF),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

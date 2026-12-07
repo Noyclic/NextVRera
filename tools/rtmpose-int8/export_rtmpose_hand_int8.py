@@ -872,11 +872,27 @@ def collect_div_operator_diagnostics(interpreter, include_runtime_values: bool =
     }
 
 
+# Diagnostic runs of non-default PTQ recipes (for example 16-bit activations) set this
+# flag so parity can be measured. It is False for every runtime-eligible path.
+DIAGNOSTIC_ALLOW_INT16 = False
+
+
+def _affine_integer_dtypes():
+    import numpy as np
+    return (np.int8, np.uint8) + ((np.int16,) if DIAGNOSTIC_ALLOW_INT16 else ())
+
+
 def quantize_input(value, detail):
     import numpy as np
-    dtype = detail["dtype"]
-    if dtype not in (np.int8, np.uint8):
-        return value.astype(dtype)
+    dtype = np.dtype(detail["dtype"])
+    supported_integer_dtypes = _affine_integer_dtypes()
+    if np.issubdtype(dtype, np.integer) and dtype.type not in supported_integer_dtypes:
+        raise RuntimeError(
+            f"RTMPose input integer dtype {dtype.name} is not supported; "
+            "only affine INT8/UINT8 are allowed, with INT16 reserved for diagnostic runs."
+        )
+    if dtype.type not in supported_integer_dtypes:
+        return np.asarray(value).astype(dtype)
     qp = detail.get("quantization_parameters") or {}
     scales = np.asarray(qp.get("scales", []), dtype=np.float32)
     zero_points = np.asarray(qp.get("zero_points", []), dtype=np.float32)
@@ -894,7 +910,7 @@ def dequantize_output(value, detail):
     dtype = np.dtype(detail["dtype"])
     if dtype in (np.float16, np.float32):
         return value.astype(np.float32)
-    if dtype not in (np.int8, np.uint8) or not np.issubdtype(value.dtype, np.integer):
+    if dtype not in _affine_integer_dtypes() or not np.issubdtype(value.dtype, np.integer):
         raise RuntimeError(
             f"RTMPose output dtype {dtype.name} is neither float nor supported quantized INT8/UINT8."
         )
@@ -1005,7 +1021,12 @@ def tensor_record(detail: dict) -> dict:
     scales = [float(x) for x in qp.get("scales", [])]
     zero_points = [int(x) for x in qp.get("zero_points", [])]
     dtype = np.dtype(detail["dtype"])
-    valid_range = (-128, 127) if dtype == np.int8 else (0, 255) if dtype == np.uint8 else None
+    valid_range = (
+        (-128, 127) if dtype == np.int8 else
+        (0, 255) if dtype == np.uint8 else
+        (-32768, 32767) if dtype == np.int16 and DIAGNOSTIC_ALLOW_INT16 else
+        None
+    )
     valid = (
         valid_range is not None and bool(scales) and len(scales) == len(zero_points)
         and all(math.isfinite(x) and x > 0 for x in scales)

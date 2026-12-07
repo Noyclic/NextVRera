@@ -1,4 +1,4 @@
-name: RTMPose-M Hand INT8 real-crop candidate (manual)
+name: RTMPose-M Hand INT8 real-crop candidate (manual)  # also builds the palm-detector INT8 candidate
 
 # Manual only. Prepares licensed Open Images "Human hand" ROI crops
 # (calibration = train split, held-out = validation split, as required by the
@@ -21,9 +21,54 @@ on:
       heldout_min:
         description: "Minimum held-out crops required"
         default: "32"
+      negative_heldout_max:
+        description: "Maximum Open Images label-negative candidate frames requiring visual review"
+        default: "256"
+      negative_heldout_min:
+        description: "Minimum candidate frames required before manual visual review"
+        default: "128"
+      prepare_negative_candidates_only:
+        description: "Prepare candidate images, contact sheets and review template; skip Palm PTQ"
+        type: boolean
+        default: false
+      negative_visual_review_path:
+        description: "Repository-relative path to a completed manual review JSON (required for Palm PTQ)"
+        type: string
+        default: ""
       seed:
         description: "Deterministic sampling seed"
         default: "20261205"
+      run_rtmpose:
+        description: "Run the RTMPose-M Hand export and PTQ job"
+        type: boolean
+        default: true
+      palm_detect_threshold:
+        description: "Palm parity detection probability threshold (the app's decision threshold is 0.95)"
+        default: "0.95"
+      palm_score_clip:
+        description: "Symmetric score-head logit range. 16 is the decision-preserving default and enables the output quantization gate; 0 is diagnostic-only."
+        default: "16"
+      negative_detect_threshold:
+        description: "Probability threshold used for the visually reviewed no-hand false-positive report"
+        default: "0.95"
+      negative_max_fpr_increase_pp:
+        description: "Optional limit (percentage points) on INT8 minus FP32 no-hand false-positive rate. Empty = report only (no acceptance threshold chosen)."
+        default: ""
+      run_palm:
+        description: "Prepare Palm candidates and, unless candidate-only mode is selected, run INT8 PTQ"
+        type: boolean
+        default: true
+      sweep:
+        description: "Also run the diagnostic sensitivity sweep (op types left in float; never runtime-eligible)"
+        type: boolean
+        default: false
+      recipe:
+        description: "Quantization recipe (anything but static_wi8_ai8 is diagnostic only, never runtime-eligible)"
+        type: choice
+        default: static_wi8_ai8
+        options:
+          - static_wi8_ai8
+          - static_wi8_ai16
 
 permissions:
   contents: read
@@ -33,6 +78,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # Qualcomm MediaPipe-Hand-Detection float model, pinned like litert-dsp-probe's ModelStore.
+  PALM_DETECTOR_REVISION: 5699e8b7740034d58235fe95ae61a1606ea448e2
+  PALM_DETECTOR_SHA256: 7fed965f73757224de6c7f9251781b924f242e753b1246c708525b015c6dc371
   # Official Open Images downloader, pinned to an immutable commit and file hash.
   OPENIMAGES_DOWNLOADER_COMMIT: 077282972acd0ad8628f1526760ad239a38a8a97
   OPENIMAGES_DOWNLOADER_SHA256: 614947a4f8d8063292a5e5583c30b29e8b636de283949014b7a13ea5535cdb0b
@@ -46,6 +94,8 @@ jobs:
       CAL_MIN: ${{ inputs.calibration_min }}
       HELD_MAX: ${{ inputs.heldout_max }}
       HELD_MIN: ${{ inputs.heldout_min }}
+      NEG_MAX: ${{ inputs.negative_heldout_max }}
+      NEG_MIN: ${{ inputs.negative_heldout_min }}
       SEED: ${{ inputs.seed }}
     steps:
       - name: Checkout
@@ -59,14 +109,14 @@ jobs:
       - name: Validate numeric inputs
         run: |
           set -euo pipefail
-          for name in CAL_MAX CAL_MIN HELD_MAX HELD_MIN SEED; do
+          for name in CAL_MAX CAL_MIN HELD_MAX HELD_MIN NEG_MAX NEG_MIN SEED; do
             value="${!name}"
             if ! [[ "$value" =~ ^[0-9]+$ ]] || [ "$value" -lt 1 ]; then
               echo "::error::Input $name must be a positive integer, got '$value'"
               exit 1
             fi
           done
-          if [ "$CAL_MIN" -gt "$CAL_MAX" ] || [ "$HELD_MIN" -gt "$HELD_MAX" ]; then
+          if [ "$CAL_MIN" -gt "$CAL_MAX" ] || [ "$HELD_MIN" -gt "$HELD_MAX" ] || [ "$NEG_MIN" -gt "$NEG_MAX" ]; then
             echo "::error::A minimum exceeds its maximum"
             exit 1
           fi
@@ -90,6 +140,7 @@ jobs:
           fetch "$BASE/v6/oidv6-train-annotations-bbox.csv" data/openimages/train-annotations-bbox.csv
           fetch "$BASE/2018_04/train/train-images-boxable-with-rotation.csv" data/openimages/train-images-with-rotation.csv
           fetch "$BASE/v5/validation-annotations-bbox.csv" data/openimages/validation-annotations-bbox.csv
+          fetch "$BASE/v5/validation-annotations-human-imagelabels.csv" data/openimages/validation-human-imagelabels.csv
           fetch "$BASE/2018_04/validation/validation-images-with-rotation.csv" data/openimages/validation-images-with-rotation.csv
 
       - name: Fetch the pinned official Open Images downloader
@@ -134,6 +185,48 @@ jobs:
           python "$T" "${COMMON[@]}" --images-dir data/openimages/images-validation \
             --output-dir build/crops-heldout
 
+      - name: Select explicit human image-level confidence=0 Palm candidates
+        if: ${{ inputs.run_palm }}
+        run: |
+          set -euo pipefail
+          T=tools/rtmpose-int8/prepare_openimages_negative_palm_frames.py
+          COMMON=(--labels-csv data/openimages/validation-human-imagelabels.csv
+            --boxes-csv data/openimages/validation-annotations-bbox.csv
+            --class-descriptions-csv data/openimages/class-descriptions-boxable.csv
+            --image-metadata-csv data/openimages/validation-images-with-rotation.csv
+            --positive-hand-manifest build/crops-heldout/openimages_hand_rois_manifest.json
+            --exclude-review-json tools/rtmpose-int8/reviews/openimages_negative_palm_frames_review.json
+            --max-samples "$NEG_MAX" --min-samples "$NEG_MIN" --seed "$SEED")
+          python "$T" "${COMMON[@]}" --image-list-output build/oi-validation-negative-list.txt --image-list-only
+          test -s build/oi-validation-negative-list.txt || { echo "::error::No eligible label-negative candidate frames"; exit 1; }
+          echo "label-negative candidate images to download: $(wc -l < build/oi-validation-negative-list.txt)"
+          python build/downloader.py build/oi-validation-negative-list.txt \
+            --download_folder=data/openimages/images-validation-negative --num_processes=8
+          python "$T" "${COMMON[@]}" --images-dir data/openimages/images-validation-negative \
+            --output-dir build/frames-heldout-negative
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          manifest = json.loads(Path("build/frames-heldout-negative/openimages_negative_palm_frames_manifest.json").read_text())
+          print("## Open Images label-negative Palm review candidates")
+          print(f"- **Candidate frames:** {manifest['frame_count']}")
+          print(f"- **Visual review:** {manifest['visual_review']['status']} (required before FPR evaluation)")
+          print(f"- **Review template:** {manifest['visual_review']['template']}")
+          print(f"- **Contact sheets:** {', '.join(manifest['visual_review']['contact_sheets'])}")
+          print(f"- **License filter:** {manifest['source_summary']['allowed_license']}")
+          print()
+          print("> Image-level confidence=0 labels do not prove that no hand is visible. Only a completed per-frame human review can approve no_hand_visible frames for FPR evaluation.")
+          PY
+
+      - name: Prepare letterboxed palm-detector frames from the same source photos
+        run: |
+          set -euo pipefail
+          T=tools/rtmpose-int8/prepare_openimages_palm_frames.py
+          python "$T" --manifest build/crops-calibration/openimages_hand_rois_manifest.json \
+            --images-dir data/openimages/images-train --output-dir build/frames-calibration
+          python "$T" --manifest build/crops-heldout/openimages_hand_rois_manifest.json \
+            --images-dir data/openimages/images-validation --output-dir build/frames-heldout
+
       - name: Verify disjoint splits and summarize
         run: |
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
@@ -158,24 +251,39 @@ jobs:
           print("> " + str(cal.get("license_warning", "")))
           PY
 
-      - name: Upload prepared crops and manifests (short retention)
+      - name: Upload prepared crops and positive Palm frames (short retention)
         uses: actions/upload-artifact@v4
         with:
           name: rtmpose-openimages-crops
           path: |
             build/crops-calibration
             build/crops-heldout
+            build/frames-calibration
+            build/frames-heldout
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload label-negative Palm review candidates (short retention)
+        if: ${{ inputs.run_palm }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: palm-negative-candidate-openimages-frames
+          path: build/frames-heldout-negative
           if-no-files-found: error
           retention-days: 3
 
   export-and-quantize:
     needs: prepare-data
+    if: ${{ inputs.run_rtmpose }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
       CAL_MAX: ${{ inputs.calibration_max }}
       HELD_MAX: ${{ inputs.heldout_max }}
+      NEG_MAX: ${{ inputs.negative_heldout_max }}
       SEED: ${{ inputs.seed }}
+      RECIPE: ${{ inputs.recipe }}
+      SWEEP: ${{ inputs.sweep }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -274,8 +382,59 @@ jobs:
             --validation-dir build/crops-heldout \
             --calibration-limit "$CAL_MAX" --validation-limit "$HELD_MAX" \
             --seed "$SEED" --num-threads 4 \
+            --recipe "$RECIPE" \
             --output build/rtmpose-hand-int8-litert-ptq.tflite \
             --report build/rtmpose-hand-int8-litert-ptq.report.json
+
+      - name: Diagnostic sensitivity sweep (op types left in float)
+        if: ${{ always() && inputs.sweep }}
+        timeout-minutes: 80
+        run: |
+          mkdir -p build/sweep
+          .venv-litert-quantizer/bin/python - <<'PY'
+          import collections
+          from ai_edge_litert.interpreter import Interpreter
+
+          ops = Interpreter(model_path="build/rtmpose-hand-fp32.tflite")._get_ops_details()
+          counts = collections.Counter(op["op_name"] for op in ops)
+          print("::notice title=FP32 graph op histogram::" + ", ".join(f"{k}={v}" for k, v in counts.most_common(24)))
+          PY
+          run_config() {
+            name="$1"; ops="$2"
+            .venv-litert-quantizer/bin/python tools/rtmpose-int8/quantize_rtmpose_hand_litert_ptq.py \
+              --fp32-model build/rtmpose-hand-fp32.tflite \
+              --fp32-report build/rtmpose-hand-fp32.report.json \
+              --calibration-dir build/crops-calibration --validation-dir build/crops-heldout \
+              --calibration-limit "$CAL_MAX" --validation-limit "$HELD_MAX" \
+              --seed "$SEED" --num-threads 4 --exclude-ops "$ops" \
+              --output "build/sweep/$name.tflite" --report "build/sweep/$name.report.json" \
+              > "build/sweep/$name.log" 2>&1 || true
+            rm -f "build/sweep/$name.tflite"
+            python - "$name" "$ops" <<'PY'
+          import json, sys
+          from pathlib import Path
+          name, ops = sys.argv[1], sys.argv[2]
+          path = Path(f"build/sweep/{name}.report.json")
+          if not path.is_file():
+              print(f"::warning title=sweep {name}::no report written")
+          else:
+              report = json.loads(path.read_text(encoding="utf-8"))
+              parity = report.get("parity_vs_fp32") or {}
+              errors = report.get("errors") or []
+              hint = "; ".join(str(e)[:90] for e in errors if "Exception" in str(e) or "Error:" in str(e))[:260]
+              print(
+                  f"::notice title=sweep {name} (float: {ops})::mean_px={parity.get('mean_error_px')} "
+                  f"p95_px={parity.get('p95_error_px')} within4px_pct={parity.get('joints_within_4px_percent')} "
+                  f"status={report.get('status')} {hint}"
+              )
+          PY
+          }
+          run_config softmax          SOFTMAX
+          run_config attention        SOFTMAX,BATCH_MATMUL
+          run_config fully_connected  FULLY_CONNECTED
+          run_config attention_fc     SOFTMAX,BATCH_MATMUL,FULLY_CONNECTED
+          run_config silu             LOGISTIC,MUL
+          run_config norm             MEAN,RSQRT,SQUARED_DIFFERENCE,DIV
 
       - name: Publish candidate report
         if: always() && hashFiles('build/rtmpose-hand-int8-litert-ptq.report.json') != ''
@@ -332,7 +491,7 @@ jobs:
                   parity = report.get("parity_vs_fp32") or report.get("parity") or {}
                   graph = report.get("operator_graph_audit") or {}
                   print(
-                      f"::notice title={label}::status={report.get('status')} "
+                      f"::notice title={label}::recipe={report.get('recipe')} status={report.get('status')} "
                       f"runtime_eligible={report.get('runtime_eligible')} "
                       f"parity_mean_px={parity.get('mean_error_px')} p95_px={parity.get('p95_error_px')} "
                       f"within4px_pct={parity.get('joints_within_4px_percent')} "
@@ -359,6 +518,383 @@ jobs:
             build/crops-calibration/openimages_hand_rois_manifest.json
             build/crops-heldout/openimages_hand_rois_manifest.json
             build/quantizer-install.log
+            build/sweep/*.report.json
+            build/sweep/*.log
             build-checkpoint.sha256
+          if-no-files-found: warn
+          retention-days: 14
+
+  palm-detector-int8:
+    needs: prepare-data
+    if: ${{ inputs.run_palm && !inputs.prepare_negative_candidates_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PALM_THRESHOLD: ${{ inputs.palm_detect_threshold }}
+      PALM_SCORE_CLIP: ${{ inputs.palm_score_clip }}
+      CAL_MAX: ${{ inputs.calibration_max }}
+      HELD_MAX: ${{ inputs.heldout_max }}
+      NEG_MAX: ${{ inputs.negative_heldout_max }}
+      NEG_MIN: ${{ inputs.negative_heldout_min }}
+      NEG_THRESHOLD: ${{ inputs.negative_detect_threshold }}
+      NEGATIVE_VISUAL_REVIEW_PATH: ${{ inputs.negative_visual_review_path }}
+      PALM_MAX_FPR_INCREASE_PP: ${{ inputs.negative_max_fpr_increase_pp }}
+      SEED: ${{ inputs.seed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download prepared Open Images frames
+        uses: actions/download-artifact@v4
+        with:
+          name: rtmpose-openimages-crops
+          path: build
+
+      - name: Download Palm label-negative review candidates
+        uses: actions/download-artifact@v4
+        with:
+          name: palm-negative-candidate-openimages-frames
+          # The uploaded artifact contains the directory contents as its root.
+          # Extract straight into the path expected by the PTQ tool.
+          path: build/frames-heldout-negative
+
+      - name: Verify downloaded Palm candidate artifact layout and hashes
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import base64
+          import hashlib
+          import json
+          from pathlib import Path
+
+          root = Path("build/frames-heldout-negative")
+          manifest_path = root / "openimages_negative_palm_frames_manifest.json"
+          template_path = root / "openimages_negative_palm_frames_review.template.json"
+          if root.is_symlink() or not root.is_dir():
+              raise SystemExit(f"Palm candidate artifact directory is missing or unsafe: {root}")
+          for candidate_path in (manifest_path, template_path):
+              if candidate_path.is_symlink() or not candidate_path.is_file():
+                  raise SystemExit(f"Palm candidate artifact is missing required file: {candidate_path}")
+
+          manifest_bytes = manifest_path.read_bytes()
+          manifest = json.loads(manifest_bytes)
+          frames = manifest.get("frames")
+          if (
+              manifest.get("format") != "NextVRera Open Images label-negative candidate palm-detector frames"
+              or not isinstance(frames, list)
+              or manifest.get("frame_count") != len(frames)
+              or not frames
+          ):
+              raise SystemExit("Palm candidate artifact manifest format/count is invalid.")
+
+          expected_pngs = set()
+          expected_decisions = {}
+          for frame in frames:
+              image_id = frame.get("source_image_id")
+              filename = frame.get("file")
+              digest = frame.get("sha256")
+              if (
+                  not isinstance(image_id, str) or not image_id
+                  or not isinstance(filename, str) or Path(filename).name != filename
+                  or not filename.endswith(".png") or filename in expected_pngs
+                  or not isinstance(digest, str) or len(digest) != 64
+                  or any(character not in "0123456789abcdef" for character in digest.lower())
+                  or image_id in expected_decisions
+              ):
+                  raise SystemExit("Palm candidate artifact contains an unsafe or duplicate frame record.")
+              image_path = root / filename
+              if image_path.is_symlink() or not image_path.is_file():
+                  raise SystemExit(f"Palm candidate PNG is missing or unsafe: {filename}")
+              actual_digest = hashlib.sha256(image_path.read_bytes()).hexdigest()
+              if actual_digest != digest.lower():
+                  raise SystemExit(f"Palm candidate PNG SHA-256 mismatch: {filename}")
+              expected_pngs.add(filename)
+              expected_decisions[image_id] = (filename, digest.lower())
+
+          png_entries = list(root.glob("*.png"))
+          if any(item.is_symlink() or not item.is_file() for item in png_entries):
+              raise SystemExit("Palm candidate artifact contains an unsafe PNG entry.")
+          actual_pngs = {item.name for item in png_entries}
+          if actual_pngs != expected_pngs:
+              raise SystemExit("Palm candidate PNG inventory does not exactly match the manifest.")
+
+          review = json.loads(template_path.read_text(encoding="utf-8"))
+          expected_manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+          if (
+              not isinstance(review, dict)
+              or review.get("format") != "NextVRera Palm negative-candidate visual review"
+              or review.get("status") != "pending"
+              or review.get("method") != "human_visual_inspection"
+              or review.get("candidate_manifest_sha256") != expected_manifest_digest
+          ):
+              raise SystemExit("Palm candidate review template does not match the extracted manifest.")
+          review_records = review.get("frame_decisions")
+          if not isinstance(review_records, list) or len(review_records) != len(expected_decisions):
+              raise SystemExit("Palm candidate review template has an incomplete decision list.")
+          observed_decisions = {}
+          for record in review_records:
+              if not isinstance(record, dict):
+                  raise SystemExit("Palm candidate review template contains a malformed decision record.")
+              image_id = record.get("source_image_id")
+              if not isinstance(image_id, str) or image_id not in expected_decisions or image_id in observed_decisions:
+                  raise SystemExit("Palm candidate review template has unknown/duplicate frame IDs.")
+              if (
+                  record.get("file") != expected_decisions[image_id][0]
+                  or record.get("sha256") != expected_decisions[image_id][1]
+                  or record.get("decision") != "pending"
+              ):
+                  raise SystemExit(f"Palm candidate review template does not match frame {image_id}.")
+              observed_decisions[image_id] = True
+          if set(observed_decisions) != set(expected_decisions):
+              raise SystemExit("Palm candidate review template is missing frame decisions.")
+
+          sheets = manifest.get("visual_review", {}).get("contact_sheets", [])
+          if not isinstance(sheets, list) or not sheets:
+              raise SystemExit("Palm candidate artifact has no review contact sheets.")
+          for sheet_name in sheets:
+              if not isinstance(sheet_name, str) or Path(sheet_name).name != sheet_name:
+                  raise SystemExit("Palm candidate contact sheet path is unsafe.")
+              sheet_path = root / sheet_name
+              if sheet_path.is_symlink() or not sheet_path.is_file():
+                  raise SystemExit(f"Palm candidate contact sheet is missing: {sheet_name}")
+
+          review_page_name = manifest.get("visual_review", {}).get("review_page")
+          if not isinstance(review_page_name, str) or Path(review_page_name).name != review_page_name:
+              raise SystemExit("Palm candidate artifact has no safe offline review page path.")
+          review_page_path = root / review_page_name
+          if review_page_path.is_symlink() or not review_page_path.is_file():
+              raise SystemExit("Palm candidate artifact is missing its offline review page.")
+          page_text = review_page_path.read_text(encoding="utf-8")
+          marker = '<script id="review-data" type="application/json">'
+          if marker not in page_text or "</script>" not in page_text.split(marker, 1)[1]:
+              raise SystemExit("Palm candidate offline review page has no embedded review payload.")
+          page_payload_json = page_text.split(marker, 1)[1].split("</script>", 1)[0]
+          page_payload = json.loads(page_payload_json)
+          if page_payload.get("template") != review:
+              raise SystemExit("Palm candidate offline review page is bound to a different review template.")
+          embedded_frames = page_payload.get("frames")
+          if not isinstance(embedded_frames, list) or len(embedded_frames) != len(expected_decisions):
+              raise SystemExit("Palm candidate offline review page has an incomplete embedded frame list.")
+          embedded_ids = set()
+          for embedded in embedded_frames:
+              image_id = embedded.get("source_image_id")
+              if not isinstance(image_id, str) or image_id not in expected_decisions or image_id in embedded_ids:
+                  raise SystemExit("Palm candidate offline review page has unknown/duplicate frame IDs.")
+              if (
+                  embedded.get("file") != expected_decisions[image_id][0]
+                  or embedded.get("sha256") != expected_decisions[image_id][1]
+              ):
+                  raise SystemExit(f"Palm candidate offline review page metadata mismatch for {image_id}.")
+              try:
+                  embedded_bytes = base64.b64decode(embedded.get("image_base64", ""), validate=True)
+              except (ValueError, TypeError) as error:
+                  raise SystemExit(f"Palm candidate offline review page contains invalid image data: {image_id}.") from error
+              if hashlib.sha256(embedded_bytes).hexdigest() != expected_decisions[image_id][1]:
+                  raise SystemExit(f"Palm candidate offline review page image hash mismatch for {image_id}.")
+              embedded_ids.add(image_id)
+          if embedded_ids != set(expected_decisions):
+              raise SystemExit("Palm candidate offline review page is missing embedded candidate images.")
+
+          print(
+              f"Palm candidate artifact layout PASS: {len(frames)} PNG(s), "
+              f"{len(sheets)} contact sheet(s), offline review page and manifest SHA-256 {expected_manifest_digest}"
+          )
+          PY
+
+      - name: Require completed per-frame human visual review
+        run: |
+          set -euo pipefail
+          if [[ -z "$NEGATIVE_VISUAL_REVIEW_PATH" ]]; then
+            echo "::error::Palm PTQ requires a completed visual review JSON. Run candidate-only preparation first, review every contact sheet/frame, commit the completed JSON to this branch, then rerun with negative_visual_review_path."
+            exit 1
+          fi
+          case "$NEGATIVE_VISUAL_REVIEW_PATH" in
+            /*|..|../*|*/../*|*/..)
+              echo "::error::negative_visual_review_path must be a repository-relative path without parent traversal."
+              exit 1
+              ;;
+          esac
+          test -f "$NEGATIVE_VISUAL_REVIEW_PATH" || {
+            echo "::error::Visual review file does not exist in this checkout: $NEGATIVE_VISUAL_REVIEW_PATH"
+            exit 1
+          }
+          REVIEW_REAL="$(realpath -e -- "$NEGATIVE_VISUAL_REVIEW_PATH")"
+          WORKSPACE_REAL="$(realpath -e -- "$GITHUB_WORKSPACE")"
+          case "$REVIEW_REAL" in
+            "$WORKSPACE_REAL"/*) ;;
+            *)
+              echo "::error::Visual review file resolves outside the repository checkout."
+              exit 1
+              ;;
+          esac
+          cp -- "$REVIEW_REAL" build/frames-heldout-negative/openimages_negative_palm_frames_review.json
+          echo "Visual review file SHA-256: $(sha256sum build/frames-heldout-negative/openimages_negative_palm_frames_review.json | cut -d' ' -f1)"
+
+      - name: Download the pinned Qualcomm palm-detector model
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          curl --fail --location --retry 4 --retry-all-errors --silent --show-error \
+            "https://huggingface.co/qualcomm/MediaPipe-Hand-Detection/resolve/${PALM_DETECTOR_REVISION}/HandDetector.tflite" \
+            --output build/HandDetector-fp32.tflite
+          echo "${PALM_DETECTOR_SHA256}  build/HandDetector-fp32.tflite" | sha256sum --check -
+          echo "model bytes: $(stat -c%s build/HandDetector-fp32.tflite)"
+
+      - name: Install isolated LiteRT Quantizer environment
+        timeout-minutes: 25
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+          PIP_DEFAULT_TIMEOUT: "45"
+        run: |
+          set -euo pipefail
+          python -m venv .venv-litert-quantizer
+          {
+            .venv-litert-quantizer/bin/python -m pip install --upgrade pip --retries 4 --timeout 45
+            .venv-litert-quantizer/bin/python -m pip install --prefer-binary --retries 4 --timeout 45 \
+              -r tools/rtmpose-int8/requirements-quantizer.txt
+            .venv-litert-quantizer/bin/python -m pip check
+          } 2>&1 | tee build/palm-quantizer-install.log
+
+      - name: Run palm-detector tooling tests in the quantizer environment
+        run: |
+          .venv-litert-quantizer/bin/python -m unittest discover -s tools/rtmpose-int8 -p 'test_palm_detector_ptq.py' -v
+
+      - name: Run static INT8 PTQ, positive parity and visually reviewed no-hand FPR evaluation
+        run: |
+          if ! [[ "$PALM_THRESHOLD" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]]; then
+            echo "::error::palm_detect_threshold must be a number in [0, 1], got '$PALM_THRESHOLD'"
+            exit 1
+          fi
+          if ! [[ "$PALM_SCORE_CLIP" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::palm_score_clip must be a non-negative number, got '$PALM_SCORE_CLIP'"
+            exit 1
+          fi
+          EXTRA_ARGS=()
+          if [[ -n "$PALM_MAX_FPR_INCREASE_PP" ]]; then
+            if ! [[ "$PALM_MAX_FPR_INCREASE_PP" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+              echo "::error::negative_max_fpr_increase_pp must be empty or a non-negative number, got '$PALM_MAX_FPR_INCREASE_PP'"
+              exit 1
+            fi
+            EXTRA_ARGS+=(--max-fpr-increase-pp "$PALM_MAX_FPR_INCREASE_PP")
+          fi
+          .venv-litert-quantizer/bin/python tools/rtmpose-int8/quantize_palm_detector_litert_ptq.py \
+            --fp32-model build/HandDetector-fp32.tflite \
+            --expected-sha256 "$PALM_DETECTOR_SHA256" \
+            --calibration-dir build/frames-calibration \
+            --validation-dir build/frames-heldout \
+            --calibration-limit "$CAL_MAX" --validation-limit "$HELD_MAX" \
+            --negative-dir build/frames-heldout-negative --negative-limit "$NEG_MAX" --min-negative-frames "$NEG_MIN" \
+            --negative-threshold "$NEG_THRESHOLD" \
+            --seed "$SEED" --num-threads 4 --detect-threshold "$PALM_THRESHOLD" \
+            --score-logit-clip "$PALM_SCORE_CLIP" \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+            --output build/HandDetector-int8-litert-ptq.tflite \
+            --report build/HandDetector-int8-litert-ptq.report.json
+
+      - name: Expose palm-detector metrics as annotations
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          def esc(text):
+              return str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")[:600]
+
+          path = Path("build/HandDetector-int8-litert-ptq.report.json")
+          if not path.is_file():
+              print("::warning title=Palm detector INT8::report missing")
+          else:
+              report = json.loads(path.read_text(encoding="utf-8"))
+              parity = report.get("parity_vs_fp32") or {}
+              negative = report.get("negative_validation") or {}
+              paired = negative.get("paired_comparison") or {}
+              if paired:
+                  print(
+                      "::notice title=Palm detector paired no-hand comparison::"
+                      f"both={paired.get('both_false_positive_frames')} fp32_only={paired.get('fp32_only_false_positive_frames')} "
+                      f"int8_only={paired.get('int8_only_false_positive_frames')} neither={paired.get('neither_false_positive_frames')} "
+                      f"fpr_increase_pp={paired.get('fpr_increase_percentage_points')} "
+                      f"p_int8_more={paired.get('one_sided_p_int8_more_false_positives')} gate_policy={negative.get('gate_policy')}"
+                  )
+              graph = report.get("operator_graph_audit") or {}
+              print(
+                  "::notice title=Palm detector negative-frame false-positive report::"
+                  f"status={negative.get('status')} candidates={report.get('negative_validation_manifest', {}).get('candidate_frame_count')} "
+                  f"review={report.get('negative_validation_manifest', {}).get('visual_review', {}).get('reviewer')} "
+                  f"frames={negative.get('frame_count')} "
+                  f"threshold={negative.get('threshold')} fp32_fp_pct={negative.get('fp32_false_positive_percent')} "
+                  f"int8_fp_pct={negative.get('int8_false_positive_percent')} "
+                  f"fp32_95ci={negative.get('fp32_false_positive_95ci_percent')} "
+                  f"int8_95ci={negative.get('int8_false_positive_95ci_percent')} "
+                  f"int8_only_frames={negative.get('int8_only_false_positive_frames')}"
+              )
+              print(
+                  "::notice title=Palm detector INT8::"
+                  f"status={report.get('status')} thr={report.get('detect_threshold')} clip={report.get('score_logit_clip')} "
+                  f"cal_frames={report.get('calibration_frames')} frames={parity.get('frame_count')} "
+                  f"with_fp32_detection={parity.get('frames_with_fp32_detection')} "
+                  f"frame_recall_pct={parity.get('frame_recall_percent')} "
+                  f"fp32_frames_at_thr={parity.get('frames_fp32_at_or_above_threshold')} "
+                  f"int8_only_frames={parity.get('frames_int8_only_above_threshold')} "
+                  f"retention_pct={parity.get('same_anchor_retention_percent')} "
+                  f"score_drift_mean={parity.get('score_drift_mean')} p95={parity.get('score_drift_p95')} "
+                  f"center_drift_mean={parity.get('center_drift_mean')} p95={parity.get('center_drift_p95')} "
+                  f"size_drift_mean={parity.get('size_drift_mean')} p95={parity.get('size_drift_p95')} "
+                  f"detector_keypoint_drift_mean={parity.get('keypoint_drift_mean')} p95={parity.get('keypoint_drift_p95')} "
+                  f"false_alarm_frames={parity.get('int8_false_alarm_frames')} "
+                  f"graph={graph.get('status')} float_ops={graph.get('float_compute_operator_count')} "
+                  f"size_bytes={report.get('model_size_bytes')}"
+              )
+              for error in (report.get("errors") or [])[:8]:
+                  print(f"::error title=Palm detector INT8 gate::{esc(error)}")
+              err = parity.get("logit_error") or {}
+              if err:
+                  print(
+                      "::notice title=Palm detector logit error::"
+                      f"anchors={err.get('anchor_count')} mean={err.get('error_mean')} std={err.get('error_std')} "
+                      f"p5={err.get('error_p5')} p50={err.get('error_p50')} p95={err.get('error_p95')} "
+                      f"below_m1={err.get('fraction_below_minus_1')} below_m2={err.get('fraction_below_minus_2')} "
+                      f"slope={err.get('fit_slope')} intercept={err.get('fit_intercept')} corr={err.get('correlation')} "
+                      f"fp32_logit_mean={err.get('fp32_logit_mean')} worst={[(round(w['fp32_logit'], 1), round(w['int8_logit'], 1)) for w in err.get('worst', [])]}"
+                  )
+              sweep = parity.get("int8_threshold_sweep") or []
+              if sweep:
+                  print(
+                      "::notice title=Palm detector INT8 threshold sweep::"
+                      + " | ".join(
+                          f"tau={row['int8_threshold']}: recall={row['frame_recall_percent']:.1f}% extra={row['int8_only_frames']}"
+                          for row in sweep if row.get("frame_recall_percent") is not None
+                      )
+                  )
+              quant = (report.get("int8_output_quantization") or {}).get("box_scores") or {}
+              logits = report.get("fp32_score_logit_stats") or {}
+              print(
+                  "::notice title=Palm detector score output::"
+                  f"int8_scale={quant.get('scale')} zero_point={quant.get('zero_point')} "
+                  f"representable=[{quant.get('representable_min')}, {quant.get('representable_max')}] "
+                  f"fp32_logits min={logits.get('min')} max={logits.get('max')} "
+                  f"p1={logits.get('p1')} p50={logits.get('p50')} p99={logits.get('p99')} p99_9={logits.get('p99_9')} "
+                  f"abs_gt16={logits.get('fraction_abs_above_16')} below_m30={logits.get('fraction_below_minus_30')}"
+              )
+          PY
+
+      - name: Upload palm-detector candidate and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: palm-detector-int8-real-frames-${{ github.sha }}
+          path: |
+            build/HandDetector-int8-litert-ptq.tflite
+            build/HandDetector-int8-litert-ptq.report.json
+            build/frames-calibration/openimages_palm_frames_manifest.json
+            build/frames-heldout/openimages_palm_frames_manifest.json
+            build/frames-heldout-negative/openimages_negative_palm_frames_manifest.json
+            build/palm-quantizer-install.log
           if-no-files-found: warn
           retention-days: 14

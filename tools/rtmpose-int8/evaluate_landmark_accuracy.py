@@ -2,10 +2,11 @@
 """Measure RTMPose-M Hand predictions against a separately labelled 21-point set.
 
 Images must already be prepared as 256x256 square hand ROIs with the exact
-crop transform used by the evaluated model. Ground-truth points use that crop's
-pixel coordinates, with COCO visibility values: 0=unlabelled, 1=labelled but
-occluded, 2=visible. This tool measures ground-truth accuracy; it is distinct
-from FP32-vs-INT8 parity and does not declare a model runtime-eligible.
+crop transform used by the evaluated model. Ground-truth points use that crop's pixel coordinates. COCO visibility values
+are 0=unlabelled, 1=labelled but occluded, and 2=visible. Datasets without
+visibility labels may explicitly select unstratified scoring; the evaluator
+never invents occlusion classes. This measures landmark accuracy, not model
+parity or runtime eligibility.
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ KEYPOINT_NAMES = (
     "pinky_finger1", "pinky_finger2", "pinky_finger3", "pinky_finger4",
 )
 IMAGE_SIZE = 256
+VERA_PCK_ALPHAS = (0.02, 0.05, 0.10)
 
 
 def sha256_file(path: Path) -> str:
@@ -50,6 +52,13 @@ def validate_manifest(document: Any) -> list[dict]:
             raise ValueError(f"Dataset metadata field {field!r} must be a non-empty string.")
     if document.get("split") not in {"validation", "test"}:
         raise ValueError("Ground-truth evaluation requires a validation or test split.")
+    allow_duplicate_content = document.get("allow_duplicate_image_content", False)
+    if not isinstance(allow_duplicate_content, bool):
+        raise ValueError("allow_duplicate_image_content must be a boolean when present.")
+    if allow_duplicate_content and not (
+        document.get("split") == "test" and dataset.get("source_dataset") == "VERA-Hand"
+    ):
+        raise ValueError("Duplicate crop content is only permitted for the held-out VERA-Hand test split.")
     if document.get("coordinate_space") != "crop_256_pixels":
         raise ValueError("coordinate_space must be 'crop_256_pixels'.")
     if document.get("keypoint_names") != list(KEYPOINT_NAMES):
@@ -58,6 +67,9 @@ def validate_manifest(document: Any) -> list[dict]:
     smoke_only = document.get("smoke_only", False)
     if not isinstance(smoke_only, bool):
         raise ValueError("smoke_only must be a boolean when present.")
+    visibility_semantics = document.get("visibility_semantics", "coco_visibility")
+    if visibility_semantics not in {"coco_visibility", "unstratified_annotated_points"}:
+        raise ValueError("visibility_semantics must be coco_visibility or unstratified_annotated_points.")
     samples = document.get("samples")
     if not isinstance(samples, list) or not samples:
         raise ValueError("Manifest must contain at least one labelled sample.")
@@ -84,7 +96,7 @@ def validate_manifest(document: Any) -> list[dict]:
         ):
             raise ValueError(f"Sample {index} needs a 64-character SHA-256.")
         digest = digest.casefold()
-        if digest in seen_hashes:
+        if digest in seen_hashes and not allow_duplicate_content:
             raise ValueError(f"Duplicate image SHA-256 in manifest: {normalized_path}")
         seen_hashes.add(digest)
 
@@ -108,10 +120,31 @@ def validate_manifest(document: Any) -> list[dict]:
             if isinstance(visibility, bool) or not isinstance(visibility, int) or visibility not in (0, 1, 2):
                 raise ValueError(f"Sample {index} keypoint {point_index} visibility must be 0, 1, or 2.")
             visibility = int(visibility)
+            if visibility_semantics == "unstratified_annotated_points" and visibility == 1:
+                raise ValueError(
+                    f"Sample {index} keypoint {point_index}: unstratified datasets must use visibility 0 or 2; "
+                    "do not invent an occluded class."
+                )
             visible_count += int(visibility > 0)
             clean_points.append([x, y, visibility])
         if visible_count == 0:
             raise ValueError(f"Sample {index} has no labelled keypoints.")
+        hand_size_px = sample.get("hand_size_px")
+        crop_side_px = sample.get("crop_side_px")
+        if hand_size_px is not None:
+            if isinstance(hand_size_px, bool):
+                raise ValueError(f"Sample {index} hand_size_px cannot be boolean.")
+            try:
+                hand_size_px = float(hand_size_px)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Sample {index} hand_size_px must be numeric.") from exc
+            if not math.isfinite(hand_size_px) or hand_size_px <= 0:
+                raise ValueError(f"Sample {index} hand_size_px must be finite and positive.")
+        if crop_side_px is not None:
+            if isinstance(crop_side_px, bool) or not isinstance(crop_side_px, int) or crop_side_px <= 0:
+                raise ValueError(f"Sample {index} crop_side_px must be a positive JSON integer.")
+        if hand_size_px is not None and crop_side_px is None:
+            raise ValueError(f"Sample {index} has hand_size_px but no crop_side_px.")
         if dataset.get("source_dataset") == "COCO-WholeBody":
             provenance_fields = (
                 "source_image_id", "source_annotation_id", "source_image_url",
@@ -141,7 +174,10 @@ def validate_manifest(document: Any) -> list[dict]:
         for field in (
             "source_image_id", "source_annotation_id", "source_image_url",
             "image_license_id", "image_license_name", "image_license_url",
-            "hand_side",
+            "hand_side", "source_video_id", "source_frame", "source_frame_sha256",
+            "source_hand_index", "bbox_source", "bbox_xyxy_pixels",
+            "in_frame_keypoint_count", "labelled_keypoint_count", "dropped_keypoint_count",
+            "hand_size_px", "hand_size_source", "crop_side_px",
         ):
             if field in sample:
                 normalized_sample[field] = sample[field]
@@ -225,6 +261,110 @@ def score_sample(predicted: Sequence[Sequence[float]], keypoints: Sequence[Seque
     }
 
 
+def summarize_vera_hand_scale_metrics(scored: dict, sample: dict) -> dict | None:
+    """Compute VERA-scale PCK/MPJPE from crop errors without inventing scale.
+
+    Crop-space errors are mapped back to source-frame pixels using the exact
+    square crop side, then normalized by the VERA hand scale (distance from
+    source wrist 0 to middle MCP 9, with official per-video/side fallbacks).
+    Aggregation across a hand is over its annotated keypoints.
+    """
+    hand_size = sample.get("hand_size_px")
+    crop_side = sample.get("crop_side_px")
+    if hand_size is None or crop_side is None:
+        return None
+    hand_size = float(hand_size)
+    crop_side = int(crop_side)
+    if not math.isfinite(hand_size) or hand_size <= 0 or crop_side <= 0:
+        raise ValueError("VERA hand size and crop side must be finite and positive.")
+    original_scale = crop_side / float(IMAGE_SIZE)
+    normalized_errors = [
+        (float(error) * original_scale) / hand_size
+        for error in scored["_joint_errors_by_index"].values()
+    ]
+    if not normalized_errors:
+        return None
+    return {
+        "hand_size_px": hand_size,
+        "hand_size_source": sample.get("hand_size_source", "provided"),
+        "crop_side_px": crop_side,
+        "labelled_joint_count": len(normalized_errors),
+        "normalized_mpjpe": statistics.fmean(normalized_errors),
+        "pck": {
+            f"{alpha:.2f}": {
+                "correct": sum(error <= alpha for error in normalized_errors),
+                "eligible": len(normalized_errors),
+                "percent": sum(error <= alpha for error in normalized_errors) / len(normalized_errors) * 100.0,
+            }
+            for alpha in VERA_PCK_ALPHAS
+        },
+        "interpretation": (
+            "PCK thresholds are fractions of the canonical source-frame hand size; "
+            "crop-space errors were scaled back to source-frame pixels first."
+        ),
+    }
+
+
+def aggregate_vera_hand_scale_metrics(scored_samples: list[dict], samples: list[dict]) -> dict:
+    if len(scored_samples) != len(samples):
+        raise ValueError("Scored samples and source samples must have identical lengths.")
+    normalized_errors: list[float] = []
+    normalized_pck_hits = {alpha: 0 for alpha in VERA_PCK_ALPHAS}
+    eligible_count = 0
+    hands_with_scale = 0
+    hands_without_scale = 0
+    for scored, sample in zip(scored_samples, samples):
+        detail = summarize_vera_hand_scale_metrics(scored, sample)
+        if detail is None:
+            hands_without_scale += 1
+            continue
+        hands_with_scale += 1
+        hand_size = detail["hand_size_px"]
+        scale = detail["crop_side_px"] / float(IMAGE_SIZE)
+        errors = [
+            (float(error) * scale) / hand_size
+            for error in scored["_joint_errors_by_index"].values()
+        ]
+        normalized_errors.extend(errors)
+        eligible_count += len(errors)
+        for alpha in VERA_PCK_ALPHAS:
+            normalized_pck_hits[alpha] += sum(error <= alpha for error in errors)
+
+    if not normalized_errors:
+        return {
+            "status": "NO_HAND_SCALE",
+            "hands_with_scale": hands_with_scale,
+            "hands_without_scale": hands_without_scale,
+            "labelled_joint_count": 0,
+            "normalized_mpjpe": None,
+            "pck": {},
+        }
+    return {
+        "status": "MEASURED",
+        "aggregation": "micro_over_all_labelled_keypoints_with_resolved_hand_scale",
+        "hands_with_scale": hands_with_scale,
+        "hands_without_scale": hands_without_scale,
+        "labelled_joint_count": eligible_count,
+        "normalized_mpjpe": statistics.fmean(normalized_errors),
+        "pck": {
+            f"{alpha:.2f}": {
+                "correct": normalized_pck_hits[alpha],
+                "eligible": eligible_count,
+                "percent": normalized_pck_hits[alpha] / eligible_count * 100.0,
+            }
+            for alpha in VERA_PCK_ALPHAS
+        },
+        "hand_size_definition": (
+            "Euclidean distance between source-frame wrist landmark 0 and middle MCP landmark 9; "
+            "when unavailable, mean for the same video and side, then global mean for the same side."
+        ),
+        "interpretation": (
+            "This is normalized landmark accuracy conditional on keypoint-derived oracle crops. "
+            "It is not full-frame detector recall, detector box accuracy, or end-to-end tracking."
+        ),
+    }
+
+
 def summarize_errors(errors: Sequence[float]) -> dict:
     """Return stable pixel/PCK metrics for a non-empty error population."""
     if not errors:
@@ -243,7 +383,10 @@ def summarize_errors(errors: Sequence[float]) -> dict:
     }
 
 
-def aggregate_scores(per_sample: list[dict]) -> dict:
+def aggregate_scores(
+    per_sample: list[dict],
+    visibility_semantics: str = "coco_visibility",
+) -> dict:
     errors = [value for sample in per_sample for value in sample["_joint_errors_px"]]
     if not errors:
         raise ValueError("No labelled joints were available for evaluation.")
@@ -256,25 +399,41 @@ def aggregate_scores(per_sample: list[dict]) -> dict:
         ]
         per_joint[name] = summarize_errors(joint_values)
 
-    by_visibility = {}
-    for visibility, label in ((1, "labelled_occluded"), (2, "visible")):
-        values = [
-            error
-            for sample in per_sample
-            for error in sample.get("_visibility_errors", {}).get(visibility, [])
-        ]
-        by_visibility[label] = summarize_errors(values)
+    if visibility_semantics == "unstratified_annotated_points":
+        by_visibility = {
+            "status": "NOT_AVAILABLE",
+            "reason": (
+                "The source dataset does not provide per-keypoint visible/occluded categories; "
+                "all non-null coordinates are scored together."
+            ),
+        }
+        interpretation = {
+            "visibility_0": "Unlabelled joints; excluded from all error and PCK metrics.",
+            "visibility_2": "Annotated point included in the unstratified score; this is not an upstream visibility label.",
+            "visibility_strata": "NOT_AVAILABLE: the source dataset has no visibility/occlusion classes.",
+        }
+    elif visibility_semantics == "coco_visibility":
+        by_visibility = {}
+        for visibility, label in ((1, "labelled_occluded"), (2, "visible")):
+            values = [
+                error for sample in per_sample
+                for error in sample.get("_visibility_errors", {}).get(visibility, [])
+            ]
+            by_visibility[label] = summarize_errors(values)
+        interpretation = {
+            "visibility_1": "Labelled but occluded joints; reported separately and included in overall metrics.",
+            "visibility_2": "Visible joints; reported separately and included in overall metrics.",
+            "visibility_0": "Unlabelled joints; excluded from all error and PCK metrics.",
+        }
+    else:
+        raise ValueError(f"Unsupported visibility semantics: {visibility_semantics!r}")
 
     return {
         "sample_count": len(per_sample),
         **summarize_errors(errors),
         "per_joint": per_joint,
         "by_visibility": by_visibility,
-        "interpretation": {
-            "visibility_1": "Labelled but occluded joints; reported separately and included in overall metrics.",
-            "visibility_2": "Visible joints; reported separately and included in overall metrics.",
-            "visibility_0": "Unlabelled joints; excluded from all error and PCK metrics.",
-        },
+        "interpretation": interpretation,
     }
 
 
@@ -336,11 +495,15 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
             "mean_error_px": scored["mean_error_px"],
             "pck_4px_percent": scored["pck_4px_percent"],
             "max_error_px": scored["max_error_px"],
+            "vera_hand_scale_metrics": summarize_vera_hand_scale_metrics(scored, sample),
         }
         for field in (
             "source_image_id", "source_annotation_id", "source_image_url",
             "image_license_id", "image_license_name", "image_license_url",
-            "hand_side",
+            "hand_side", "source_video_id", "source_frame", "source_frame_sha256",
+            "source_hand_index", "bbox_source", "bbox_xyxy_pixels",
+            "in_frame_keypoint_count", "labelled_keypoint_count", "dropped_keypoint_count",
+            "hand_size_px", "hand_size_source", "crop_side_px",
         ):
             if field in sample:
                 sample_summary[field] = sample[field]
@@ -356,6 +519,7 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
         "dataset": document["dataset"],
         "split": document["split"],
         "coordinate_space": document["coordinate_space"],
+        "visibility_semantics": document.get("visibility_semantics", "coco_visibility"),
         "keypoint_names": list(KEYPOINT_NAMES),
         "model": str(model_path.resolve()),
         "model_sha256": sha256_file(model_path),
@@ -365,13 +529,20 @@ def run_evaluation(model_path: Path, images_dir: Path, manifest_path: Path, repo
             "operator_count": graph_audit["operator_count"],
             "float_compute_operator_count": graph_audit["float_compute_operator_count"],
         },
-        "metrics": aggregate_scores(per_sample),
+        "metrics": aggregate_scores(
+            per_sample,
+            visibility_semantics=document.get("visibility_semantics", "coco_visibility"),
+        ),
+        "vera_hand_scale_metrics": aggregate_vera_hand_scale_metrics(per_sample, samples),
         "samples": sample_summaries,
         "limitations": ([
             "This is a synthetic CI plumbing fixture with arbitrary dummy landmarks. Its error/PCK values are meaningless and MUST NOT be used as an accuracy result."
         ] if document.get("smoke_only", False) else []) + [
             "The input images must already be exact 256x256 hand crops with ground-truth points transformed into the same crop coordinate space.",
-            "Only keypoints with visibility 1 or 2 contribute to metrics.",
+            ("The source dataset does not define per-keypoint visibility/occlusion classes; visibility-stratified metrics are unavailable."
+             if document.get("visibility_semantics") == "unstratified_annotated_points"
+             else "Only keypoints with visibility 1 or 2 contribute to metrics."),
+            "VERA hand-scale PCK thresholds use wrist-to-middle-MCP source-frame distance with per-video/side and global/side fallbacks; scale-less hands are explicitly excluded from normalized metrics.",
             "No acceptance threshold is implied by this report; thresholds must be justified for the intended application.",
             "This CPU measurement does not prove QNN HTP/DSP placement, sustained FPS, thermals, or Android device compatibility.",
             "A declared dataset license is recorded, not legally adjudicated by this tool.",
