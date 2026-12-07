@@ -195,6 +195,7 @@ jobs:
             --class-descriptions-csv data/openimages/class-descriptions-boxable.csv
             --image-metadata-csv data/openimages/validation-images-with-rotation.csv
             --positive-hand-manifest build/crops-heldout/openimages_hand_rois_manifest.json
+            --exclude-review-json tools/rtmpose-int8/reviews/openimages_negative_palm_frames_review.json
             --max-samples "$NEG_MAX" --min-samples "$NEG_MIN" --seed "$SEED")
           python "$T" "${COMMON[@]}" --image-list-output build/oi-validation-negative-list.txt --image-list-only
           test -s build/oi-validation-negative-list.txt || { echo "::error::No eligible label-negative candidate frames"; exit 1; }

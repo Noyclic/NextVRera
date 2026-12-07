@@ -114,6 +114,52 @@ def read_positive_manifest_ids(path: Path) -> set[str]:
     }
 
 
+def read_previous_review_image_ids(path: Path) -> tuple[set[str], str]:
+    """Load every source ID from a completed review so a new sample is disjoint."""
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("Previous review must be a JSON object.")
+    if payload.get("format") != "NextVRera Palm negative-candidate visual review":
+        raise ValueError("Previous review has an unknown format.")
+    if payload.get("version") != 1 or payload.get("status") != "complete":
+        raise ValueError("Previous review must use version 1 and status=complete.")
+    if payload.get("method") != "human_visual_inspection" or not str(payload.get("reviewer", "")).strip():
+        raise ValueError("Previous review must identify a human reviewer and method.")
+    manifest_hash = payload.get("candidate_manifest_sha256")
+    if not isinstance(manifest_hash, str) or len(manifest_hash) != 64 or any(
+        char not in "0123456789abcdef" for char in manifest_hash.lower()
+    ):
+        raise ValueError("Previous review has an invalid candidate manifest SHA-256.")
+    decisions = payload.get("frame_decisions")
+    if not isinstance(decisions, list) or not decisions:
+        raise ValueError("Previous review must contain a non-empty frame_decisions array.")
+    ids: set[str] = set()
+    allowed_decisions = {"no_hand_visible", "hand_visible", "uncertain"}
+    for index, item in enumerate(decisions):
+        if not isinstance(item, dict):
+            raise ValueError(f"Previous review frame_decisions[{index}] must be an object.")
+        image_id = item.get("source_image_id")
+        if not isinstance(image_id, str) or not image_id or any(
+            char not in "0123456789abcdef" for char in image_id.lower()
+        ):
+            raise ValueError(f"Previous review frame_decisions[{index}] has an invalid source_image_id.")
+        if image_id in ids:
+            raise ValueError(f"Previous review contains duplicate source_image_id: {image_id}")
+        if item.get("file") != f"{image_id}.png":
+            raise ValueError(f"Previous review frame filename does not match source_image_id: {image_id}")
+        frame_hash = item.get("sha256")
+        if not isinstance(frame_hash, str) or len(frame_hash) != 64 or any(
+            char not in "0123456789abcdef" for char in frame_hash.lower()
+        ):
+            raise ValueError(f"Previous review frame has an invalid SHA-256: {image_id}")
+        if item.get("decision") not in allowed_decisions:
+            raise ValueError(f"Previous review contains an invalid decision for {image_id}.")
+        ids.add(image_id)
+    return ids, roi_tool.sha256_file(path)
+
+
 def collect_negative_candidates(
     labels_csv: Path,
     boxes_csv: Path,
@@ -122,6 +168,8 @@ def collect_negative_candidates(
     positive_hand_manifest: Path,
     split: str = "validation",
     allowed_license: str = roi_tool.DEFAULT_LICENSE,
+    exclude_previous_image_ids: set[str] | None = None,
+    previous_review_sha256: str | None = None,
 ) -> tuple[str, list[dict], dict]:
     if split != "validation":
         raise ValueError("Verified negative Palm frames are restricted to the validation split.")
@@ -142,6 +190,7 @@ def collect_negative_candidates(
         "conflicting_positive_and_negative_evidence": len(conflicting),
         "has_human_hand_box": 0,
         "overlaps_positive_hand_manifest": 0,
+        "overlaps_previous_negative_review": 0,
         "missing_metadata": 0,
         "wrong_subset": 0,
         "license_mismatch": 0,
@@ -156,6 +205,11 @@ def collect_negative_candidates(
     positive_overlap = candidate_ids & positive_ids
     rejected["overlaps_positive_hand_manifest"] = len(positive_overlap)
     candidate_ids -= positive_overlap
+
+    previous_ids = exclude_previous_image_ids or set()
+    previous_overlap = candidate_ids & previous_ids
+    rejected["overlaps_previous_negative_review"] = len(previous_overlap)
+    candidate_ids -= previous_overlap
 
     metadata_by_id: dict[str, dict] = {}
     with roi_tool.open_csv_text(image_metadata_csv) as handle:
@@ -232,7 +286,9 @@ def collect_negative_candidates(
             "class_descriptions_csv": roi_tool.sha256_file(class_descriptions_csv),
             "image_metadata_csv": roi_tool.sha256_file(image_metadata_csv),
             "positive_hand_manifest": roi_tool.sha256_file(positive_hand_manifest),
+            **({"previous_negative_review_json": previous_review_sha256} if previous_review_sha256 else {}),
         },
+        "excluded_previous_review_image_count": len(previous_ids),
         "rejected_counts": rejected,
     }
     return hand_mid, eligible, summary
@@ -611,6 +667,10 @@ def main() -> int:
     parser.add_argument("--class-descriptions-csv", type=Path, required=True)
     parser.add_argument("--image-metadata-csv", type=Path, required=True)
     parser.add_argument("--positive-hand-manifest", type=Path, required=True)
+    parser.add_argument(
+        "--exclude-review-json", type=Path,
+        help="Completed prior visual review whose source image IDs must not be sampled again.",
+    )
     parser.add_argument("--split", choices=("validation",), default="validation")
     parser.add_argument("--allowed-license", default=roi_tool.DEFAULT_LICENSE)
     parser.add_argument("--max-samples", type=int, default=128)
@@ -628,9 +688,14 @@ def main() -> int:
     if not args.image_list_only and (args.images_dir is None or args.output_dir is None):
         parser.error("frame preparation requires --images-dir and --output-dir.")
     try:
+        excluded_ids: set[str] | None = None
+        previous_review_sha256: str | None = None
+        if args.exclude_review_json is not None:
+            excluded_ids, previous_review_sha256 = read_previous_review_image_ids(args.exclude_review_json)
         hand_mid, eligible, summary = collect_negative_candidates(
             args.labels_csv, args.boxes_csv, args.class_descriptions_csv,
             args.image_metadata_csv, args.positive_hand_manifest, args.split, args.allowed_license,
+            excluded_ids, previous_review_sha256,
         )
         candidates = roi_tool.select_candidates(eligible, args.max_samples, args.seed)
         if args.image_list_only:

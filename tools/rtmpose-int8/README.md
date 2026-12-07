@@ -194,6 +194,18 @@ attribution. It retains source URLs, licenses, metadata hashes, label CSV row
 references and per-frame SHA-256 values. This establishes traceability, not an
 upstream digital signature and not a pixel-level no-hand guarantee.
 
+### Independent negative review samples
+
+When preparing a new negative candidate batch after a prior review, pass
+`--exclude-review-json` with that completed review JSON. The generator validates
+the sidecar and excludes **every** prior source image ID (regardless of its
+previous decision) before deterministic sampling. The prior review file SHA-256
+is stored in the new candidate manifest input hashes, and the exclusion count is
+reported. The manual workflow currently excludes the full Seed A review JSON, so
+a replacement Seed B batch must have zero source-image overlap with Seed A. The
+workflow fails closed if fewer than the configured minimum number of fresh
+candidates remain.
+
 ### Required two-stage manual review
 
 1. Run the manual workflow with `run_palm=true`,

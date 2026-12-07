@@ -91,6 +91,53 @@ class NegativePalmFramePreparationTests(unittest.TestCase):
             self.assertEqual(summary["rejected_counts"]["overlaps_positive_hand_manifest"], 0)
             self.assertEqual(summary["rejected_counts"]["conflicting_positive_and_negative_evidence"], 1)
 
+    def test_previous_review_ids_are_excluded_and_hash_is_recorded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = self.set_up_dataset(root)
+            previous_review = root / "previous-review.json"
+            previous_review.write_text(json.dumps({
+                "format": "NextVRera Palm negative-candidate visual review",
+                "version": 1,
+                "status": "complete",
+                "reviewer": "test-reviewer",
+                "reviewed_at_utc": "2026-12-07T00:00:00Z",
+                "method": "human_visual_inspection",
+                "candidate_manifest_sha256": "a" * 64,
+                "frame_decisions": [{
+                    "source_image_id": "6f" * 8,
+                    "file": f'{"6f" * 8}.png',
+                    "sha256": "b" * 64,
+                    "decision": "no_hand_visible",
+                }],
+            }), encoding="utf-8")
+            # Map one previously reviewed source ID onto an otherwise-eligible candidate.
+            review = json.loads(previous_review.read_text(encoding="utf-8"))
+            review["frame_decisions"][0]["source_image_id"] = "6e" * 8
+            review["frame_decisions"][0]["file"] = f'{"6e" * 8}.png'
+            previous_review.write_text(json.dumps(review), encoding="utf-8")
+            ids, review_hash = negative.read_previous_review_image_ids(previous_review)
+            args = list(args)
+            _, eligible, summary = negative.collect_negative_candidates(
+                *args, exclude_previous_image_ids={"neg-a"}, previous_review_sha256=review_hash
+            )
+            self.assertEqual({item["source_image_id"] for item in eligible}, {"neg-b"})
+            self.assertEqual(summary["rejected_counts"]["overlaps_previous_negative_review"], 1)
+            self.assertEqual(summary["input_sha256"]["previous_negative_review_json"], review_hash)
+            self.assertEqual(ids, {"6e" * 8})
+
+    def test_previous_review_validation_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad-review.json"
+            path.write_text(json.dumps({
+                "format": "NextVRera Palm negative-candidate visual review",
+                "version": 1,
+                "status": "pending",
+                "frame_decisions": [],
+            }), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "status=complete"):
+                negative.read_previous_review_image_ids(path)
+
     def test_positive_hand_manifest_overlap_is_excluded(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
