@@ -31,13 +31,33 @@ class VeraImporterTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def prepare_fixture(self, annotations=None, images=None, output=None, **kwargs):
+        annotations = annotations or self.ann
+        images = images or self.images
+        if output is None:
+            output = self.root / "out"
+        payload = json.loads(annotations.read_text(encoding="utf-8"))
+        defaults = {
+            "expected_frame_count": len(payload),
+            "expected_hand_count": sum(len(hands) for hands in payload.values()),
+            "expected_empty_frame_count": sum(1 for hands in payload.values() if not hands),
+        }
+        for key, value in defaults.items():
+            kwargs.setdefault(key, value)
+        return prepare(annotations, images, output, **kwargs)
+
     def test_import_crop_and_no_hand_sidecar(self):
         out = self.root / "out"
-        m = prepare(self.ann, self.images, out, expected_videos=1)
+        m = self.prepare_fixture(self.ann, self.images, out, expected_videos=1)
         self.assertEqual(m["source_hand_count"], 1)
         self.assertEqual(m["empty_frame_count"], 1)
         self.assertEqual(m["visibility_semantics"], "unstratified_annotated_points")
         self.assertEqual(m["source_video_ids"], ["clip_A"])
+        self.assertEqual(m["source_frame_count"], 2)
+        self.assertEqual(m["expected_frame_count"], 2)
+        self.assertEqual(m["source_hand_count"], 1)
+        self.assertEqual(m["expected_hand_count"], 1)
+        self.assertEqual(m["expected_empty_frame_count"], 1)
         self.assertEqual(m["source_annotations"]["file_name"], "vera_hand_gt.json")
         self.assertEqual(len(m["source_annotations"]["sha256"]), 64)
         self.assertIn("GibranBenitez/VERA-Hand", m["source_annotations"]["source_url"])
@@ -54,14 +74,21 @@ class VeraImporterTests(unittest.TestCase):
 
     def test_held_out_video_count_is_enforced(self):
         with self.assertRaisesRegex(ValueError, "held-out test videos"):
-            prepare(self.ann, self.images, self.root / "out")
+            self.prepare_fixture(self.ann, self.images, self.root / "out")
+
+    def test_official_source_frame_inventory_is_enforced(self):
+        with self.assertRaisesRegex(ValueError, "Expected 3 source frames"):
+            self.prepare_fixture(
+                self.ann, self.images, self.root / "out",
+                expected_videos=1, expected_frame_count=3,
+            )
 
     def test_output_is_not_overwritten(self):
         out = self.root / "out"
         out.mkdir()
         (out / "keep.txt").write_text("keep")
         with self.assertRaises(FileExistsError):
-            prepare(self.ann, self.images, out, expected_videos=1)
+            self.prepare_fixture(self.ann, self.images, out, expected_videos=1)
 
     def test_smoke_subset_is_marked(self):
         self.ann.write_text(json.dumps({
@@ -69,7 +96,7 @@ class VeraImporterTests(unittest.TestCase):
             "clip_A_000002.jpg": [hand(1, 120)],
             "clip_A_000003.jpg": [],
         }))
-        m = prepare(self.ann, self.images, self.root / "out", expected_videos=1, max_samples=1)
+        m = self.prepare_fixture(self.ann, self.images, self.root / "out", expected_videos=1, max_samples=1)
         self.assertTrue(m["smoke_only"])
         self.assertEqual(m["source_hand_count"], 2)
 
@@ -78,7 +105,7 @@ class VeraImporterTests(unittest.TestCase):
         bad["hand_pts"][0] = [True, 1]
         self.ann.write_text(json.dumps({"clip_A_000001.jpg": [bad]}))
         with self.assertRaises(RuntimeError):
-            prepare(self.ann, self.images, self.root / "out", expected_videos=1)
+            self.prepare_fixture(self.ann, self.images, self.root / "out", expected_videos=1)
         with self.assertRaises(ValueError):
             parse_frame_name("../clip_A_000001.jpg")
 

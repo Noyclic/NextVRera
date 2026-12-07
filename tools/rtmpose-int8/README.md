@@ -545,7 +545,10 @@ python tools/rtmpose-int8/prepare_vera_hand_validation.py \\
   --output-dir build/vera-hand-test
 \`\`\`
 
-The importer enforces 52 unique test videos, 640x480 source frames, plain frame
+The importer enforces the official test inventory by default: 52 unique videos,
+10,768 source frames, 10,690 hand annotations, and 261 empty frames. These
+counts are configurable only for synthetic tests or a separately documented
+source revision. It also enforces 640x480 source frames, plain frame
 filenames, finite 21-point annotations, valid left/right flags, per-image
 SHA-256 provenance, and non-overwriting output. It writes the usual
 \`landmark_ground_truth_manifest.json\` plus \`vera_hand_empty_frames.json\`.

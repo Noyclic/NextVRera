@@ -145,7 +145,9 @@ def transform_points(points, left: int, top: int, side: int, minimum: int):
     return out, labelled, dropped
 
 def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52,
-            min_box_points=3, min_labelled_points=1, min_samples=1, max_samples=0,
+            expected_frame_count=10768, expected_hand_count=10690,
+            expected_empty_frame_count=261, min_box_points=3,
+            min_labelled_points=1, min_samples=1, max_samples=0,
             min_retention_rate=0.90, seed=20261207, context_scale=1.6):
     if not annotations.is_file():
         raise FileNotFoundError(annotations)
@@ -153,8 +155,10 @@ def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52
         raise NotADirectoryError(images)
     if output.exists() and any(output.iterdir()):
         raise FileExistsError(f"Refusing to overwrite non-empty output: {output}")
-    if expected_videos < 1 or min_samples < 1 or max_samples < 0:
-        raise ValueError("Video/sample counts must be positive (max_samples may be zero).")
+    if expected_videos < 1 or expected_frame_count < 1 or expected_hand_count < 1:
+        raise ValueError("Expected video, frame, and hand counts must be positive.")
+    if expected_empty_frame_count < 0 or min_samples < 1 or max_samples < 0:
+        raise ValueError("Empty-frame count must be non-negative; sample counts must be valid.")
     if not math.isfinite(min_retention_rate) or not 0.0 <= min_retention_rate <= 1.0:
         raise ValueError("min_retention_rate must be finite and in [0,1].")
     if not 2 <= min_box_points <= 21 or not 1 <= min_labelled_points <= 21:
@@ -175,8 +179,15 @@ def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52
         if not hands:
             empty.append(name)
         parsed.append((name, video, frame, hands))
+    actual_hand_count = sum(len(hands) for _name, _video, _frame, hands in parsed)
     if len(videos) != expected_videos:
         raise ValueError(f"Expected {expected_videos} held-out test videos, found {len(videos)}.")
+    if len(parsed) != expected_frame_count:
+        raise ValueError(f"Expected {expected_frame_count} source frames, found {len(parsed)}.")
+    if actual_hand_count != expected_hand_count:
+        raise ValueError(f"Expected {expected_hand_count} hand annotations, found {actual_hand_count}.")
+    if len(empty) != expected_empty_frame_count:
+        raise ValueError(f"Expected {expected_empty_frame_count} empty frames, found {len(empty)}.")
     per_video_hand_sizes, global_hand_sizes = build_hand_size_fallbacks(parsed)
 
     output.mkdir(parents=True, exist_ok=True)
@@ -280,7 +291,10 @@ def prepare(annotations: Path, images: Path, output: Path, *, expected_videos=52
         },
         "source_video_ids": sorted(videos),
         "source_video_count": len(videos), "source_frame_count": len(parsed),
+        "expected_frame_count": expected_frame_count,
         "source_hand_count": source_hand_count,
+        "expected_hand_count": expected_hand_count,
+        "expected_empty_frame_count": expected_empty_frame_count,
         "prepared_hand_count": len(ordered),
         "retention_rate": retention_rate,
         "min_retention_rate": min_retention_rate,
@@ -319,6 +333,9 @@ def main() -> int:
     p.add_argument("--images-dir", type=Path, required=True)
     p.add_argument("--output-dir", type=Path, required=True)
     p.add_argument("--expected-video-count", type=int, default=52)
+    p.add_argument("--expected-frame-count", type=int, default=10768)
+    p.add_argument("--expected-hand-count", type=int, default=10690)
+    p.add_argument("--expected-empty-frame-count", type=int, default=261)
     p.add_argument("--min-box-points", type=int, default=3)
     p.add_argument("--min-labelled-points", type=int, default=1)
     p.add_argument("--min-samples", type=int, default=1)
@@ -330,7 +347,11 @@ def main() -> int:
     a = p.parse_args()
     try:
         result = prepare(a.annotations, a.images_dir, a.output_dir,
-                         expected_videos=a.expected_video_count, min_box_points=a.min_box_points,
+                         expected_videos=a.expected_video_count,
+                         expected_frame_count=a.expected_frame_count,
+                         expected_hand_count=a.expected_hand_count,
+                         expected_empty_frame_count=a.expected_empty_frame_count,
+                         min_box_points=a.min_box_points,
                          min_labelled_points=a.min_labelled_points, min_samples=a.min_samples,
                          max_samples=a.max_samples, min_retention_rate=a.min_retention_rate,
                          seed=a.seed, context_scale=a.context_scale)
