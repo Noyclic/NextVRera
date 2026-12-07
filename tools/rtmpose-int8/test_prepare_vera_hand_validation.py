@@ -1,4 +1,5 @@
 from __future__ import annotations
+import hashlib
 import json
 import tempfile
 import unittest
@@ -59,7 +60,10 @@ class VeraImporterTests(unittest.TestCase):
         self.assertEqual(m["expected_hand_count"], 1)
         self.assertEqual(m["expected_empty_frame_count"], 1)
         self.assertEqual(m["source_annotations"]["file_name"], "vera_hand_gt.json")
-        self.assertEqual(len(m["source_annotations"]["sha256"]), 64)
+        self.assertEqual(
+            m["source_annotations"]["sha256"],
+            hashlib.sha256(self.ann.read_bytes()).hexdigest(),
+        )
         self.assertIn("GibranBenitez/VERA-Hand", m["source_annotations"]["source_url"])
         s = m["samples"][0]
         self.assertEqual(s["hand_side"], "right")
@@ -81,6 +85,18 @@ class VeraImporterTests(unittest.TestCase):
             self.prepare_fixture(
                 self.ann, self.images, self.root / "out",
                 expected_videos=1, expected_frame_count=3,
+            )
+
+    def test_official_source_hand_and_empty_frame_counts_are_enforced(self):
+        with self.assertRaisesRegex(ValueError, "Expected 2 hand annotations"):
+            self.prepare_fixture(
+                self.ann, self.images, self.root / "out",
+                expected_videos=1, expected_hand_count=2,
+            )
+        with self.assertRaisesRegex(ValueError, "Expected 2 empty frames"):
+            self.prepare_fixture(
+                self.ann, self.images, self.root / "out",
+                expected_videos=1, expected_empty_frame_count=2,
             )
 
     def test_output_is_not_overwritten(self):
