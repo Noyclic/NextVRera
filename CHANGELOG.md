@@ -1,5 +1,13 @@
 ## 2026-12-08
 
+### NextVRera / VIDGES IMU and HID diagnostics hardening
+- Extend Android gamepad diagnostics with full KeyEvent metadata: keyCode, scanCode, action, repeat count, meta state, flags, source and device ID; this makes KEYCODE_UNKNOWN events more useful without treating scanCode as a raw HID usage.
+- Distinguish candidate motion axes that Android does not declare from axes declared but not yet observed in a MotionEvent; stop presenting an unobserved axis as a measured zero.
+- Record per-device MotionEvent source, action, history size and latest-event age, keeping two controllers' observations isolated by Android device ID.
+- Clarify that X/Y/Z and RX/RY/RZ are candidate Android axes, not confirmed accelerometer/gyroscope channels; physical movement is required to establish semantics.
+- Document the next boundary: vendor-specific HID reports require a separate capture/protocol-analysis path; this Activity is not a Bluetooth/HCI sniffer and makes no raw-packet or chip-identification claim.
+
+
 ### NextVRera / VIDGES gamepad diagnostics
 - Add a dedicated “Тест джойстика” screen reachable from the game library.
 - Enumerate Android gamepad/joystick input devices with device ID, name, descriptor, vendor/product IDs, source flags and declared motion ranges.
