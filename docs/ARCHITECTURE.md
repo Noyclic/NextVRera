@@ -52,6 +52,12 @@ The current implementation includes:
 
 The Sandbox has exercised its own stereo projection path. That proves the in-process diagnostic path, not that a separate game can render through GVXRS Mobile.
 
+### Shared EndXR session/frame core
+
+The loader-facing OpenXR session frontend and the in-app JNI lifecycle bridge use the same platform-independent `RuntimeCore` implementation. Each OpenXR session owns an independent core instance; the JNI bridge retains its legacy single-session facade. The core owns session lifecycle, frame identity, wait/begin/end phase validation and prediction arithmetic. OpenXR still owns Khronos handles, event delivery, extension semantics, graphics resources and GLES composition. This is staged convergence, not yet a complete runtime-wide Core or a system compositor.
+
+The core is built as a position-independent static target and linked into both Android shared libraries. Host tests compile the same core source into the OpenXR runtime test so session/frame behavior is exercised without Android or EGL. Keep OpenXR-specific validation at the frontend boundary and never allow the core to fabricate graphics or tracking capabilities.
+
 ### External OpenXR client probe
 
 The `runtime-client-probe` module is a separate Android package. It uses the official Khronos Android OpenXR loader to test the boundary between an external app and GVXRS Mobile.
