@@ -6,16 +6,15 @@ package com.noyclic.questphonexr.tracking
  * The tracker mirrors the existing HandTrackManager output-hold window. It never keeps or
  * republishes a pose and never changes controller input; it only classifies the freshness
  * of samples that already reached the shared EndXR frame path.
+ *
+ * Frame ordering and watchdog time are deliberately tracked independently: a MediaPipe
+ * callback can arrive after the watchdog has ticked past its capture timestamp.
  */
 internal class PerHandTrackingDiagnostics(
-    private val graceWindowMs: Long = HAND_TRACK_OUTPUT_HOLD_MS
+    private val graceWindowMs: Long = HAND_TRACK_OUTPUT_HOLD_MS,
+    private val freshSampleWindowMs: Long = minOf(100L, graceWindowMs)
 ) {
-    enum class State {
-        NEVER_SEEN,
-        TRACKING,
-        GRACE,
-        LOST
-    }
+    enum class State { NEVER_SEEN, TRACKING, GRACE, LOST }
 
     data class SideSnapshot(
         val state: State,
@@ -60,7 +59,7 @@ internal class PerHandTrackingDiagnostics(
         var pinchActive = false
         var pinchStrength = 0f
 
-        fun snapshot(nowMs: Long): SideSnapshot = SideSnapshot(
+        fun snapshot(nowMs: Long) = SideSnapshot(
             state = state,
             trackingId = trackingId,
             hasSample = hasSample,
@@ -101,21 +100,30 @@ internal class PerHandTrackingDiagnostics(
     private var frameCount = 0L
     private var unknownSideFrames = 0L
     private var outOfOrderFrames = 0L
-    private var lastAdvancedAtMs = -1L
+    private var lastFrameTimestampMs = -1L
+    private var lastTickAtMs = -1L
 
     init {
         require(graceWindowMs > 0L) { "graceWindowMs must be positive." }
+        require(freshSampleWindowMs in 0L..graceWindowMs) {
+            "freshSampleWindowMs must be between zero and graceWindowMs."
+        }
     }
 
+    /**
+     * Frame timestamp orders source frames; receipt time measures callback freshness.
+     * Watchdog ticks must never make an otherwise ordered frame look out of order.
+     */
     @Synchronized
-    fun onFrame(frame: HandTrackingFrame) {
-        val timestampMs = frame.timestampMs
-        if (timestampMs < 0L || timestampMs <= lastAdvancedAtMs) {
+    fun onFrame(frame: HandTrackingFrame, receivedAtMs: Long = frame.timestampMs) {
+        val frameTimestampMs = frame.timestampMs
+        if (frameTimestampMs < 0L || frameTimestampMs <= lastFrameTimestampMs) {
             outOfOrderFrames++
             return
         }
-        lastAdvancedAtMs = timestampMs
+        lastFrameTimestampMs = frameTimestampMs
         frameCount++
+        val nowMs = receivedAtMs.coerceAtLeast(frameTimestampMs)
 
         var leftHand: TrackedHand? = null
         var rightHand: TrackedHand? = null
@@ -123,39 +131,32 @@ internal class PerHandTrackingDiagnostics(
         var rightCount = 0
         for (hand in frame.hands) {
             when (hand.side) {
-                HandSide.LEFT -> {
-                    leftHand = hand
-                    leftCount++
-                }
-                HandSide.RIGHT -> {
-                    rightHand = hand
-                    rightCount++
-                }
+                HandSide.LEFT -> { leftHand = hand; leftCount++ }
+                HandSide.RIGHT -> { rightHand = hand; rightCount++ }
                 HandSide.UNKNOWN -> unknownSideFrames++
             }
         }
-
-        updateSide(left, leftHand, leftCount, timestampMs)
-        updateSide(right, rightHand, rightCount, timestampMs)
+        updateSide(left, leftHand, leftCount, frameTimestampMs, nowMs)
+        updateSide(right, rightHand, rightCount, frameTimestampMs, nowMs)
     }
 
     /** Advance freshness even when the camera/provider has stopped producing frames. */
     @Synchronized
     fun tick(nowMs: Long) {
-        if (nowMs < 0L || nowMs <= lastAdvancedAtMs) return
-        lastAdvancedAtMs = nowMs
+        if (nowMs < 0L || nowMs <= lastTickAtMs) return
+        lastTickAtMs = nowMs
         advanceMissing(left, nowMs)
         advanceMissing(right, nowMs)
     }
 
     @Synchronized
-    fun snapshot(nowMs: Long): Snapshot = Snapshot(
+    fun snapshot(nowMs: Long) = Snapshot(
         left = left.snapshot(nowMs),
         right = right.snapshot(nowMs),
         frameCount = frameCount,
         unknownSideFrames = unknownSideFrames,
         outOfOrderFrames = outOfOrderFrames,
-        lastAdvancedAtMs = lastAdvancedAtMs
+        lastAdvancedAtMs = maxOf(lastFrameTimestampMs, lastTickAtMs)
     )
 
     @Synchronized
@@ -165,7 +166,8 @@ internal class PerHandTrackingDiagnostics(
         frameCount = 0L
         unknownSideFrames = 0L
         outOfOrderFrames = 0L
-        lastAdvancedAtMs = -1L
+        lastFrameTimestampMs = -1L
+        lastTickAtMs = -1L
     }
 
     fun format(nowMs: Long): String {
@@ -177,6 +179,8 @@ internal class PerHandTrackingDiagnostics(
             appendLine("service_per_hand_unknown_side_frames=${snapshot.unknownSideFrames}")
             appendLine("service_per_hand_out_of_order_frames=${snapshot.outOfOrderFrames}")
             appendLine("service_per_hand_grace_window_ms=${graceWindowMs}")
+            appendLine("service_per_hand_fresh_sample_window_ms=${freshSampleWindowMs}")
+            appendLine("service_per_hand_last_advanced_at_ms=${snapshot.lastAdvancedAtMs}")
         }
     }
 
@@ -201,15 +205,16 @@ internal class PerHandTrackingDiagnostics(
         side: MutableSide,
         hand: TrackedHand?,
         candidateCount: Int,
-        frameTimestampMs: Long
+        frameTimestampMs: Long,
+        receivedAtMs: Long
     ) {
         if (candidateCount > 1) {
             side.ambiguousFrames++
-            advanceMissing(side, frameTimestampMs)
+            advanceMissing(side, receivedAtMs)
             return
         }
         if (hand == null) {
-            advanceMissing(side, frameTimestampMs)
+            advanceMissing(side, receivedAtMs)
             return
         }
 
@@ -219,32 +224,35 @@ internal class PerHandTrackingDiagnostics(
             else -> -1L
         }
         val pointsValid = hand.rawPoints.size >= LANDMARK_COUNT &&
-            hand.rawPoints.take(LANDMARK_COUNT).all { point ->
-                point.x.isFinite() && point.y.isFinite() && point.z.isFinite()
-            } && hand.points.size >= LANDMARK_COUNT
-        if (rawTimestampMs < 0L || rawTimestampMs > frameTimestampMs || !pointsValid) {
+            hand.rawPoints.take(LANDMARK_COUNT).all { it.x.isFinite() && it.y.isFinite() && it.z.isFinite() } &&
+            hand.points.size >= LANDMARK_COUNT &&
+            hand.points.take(LANDMARK_COUNT).all { it.x.isFinite() && it.y.isFinite() && it.z.isFinite() }
+        if (rawTimestampMs < 0L || rawTimestampMs > frameTimestampMs ||
+            rawTimestampMs > receivedAtMs || !pointsValid
+        ) {
             side.invalidSamples++
-            advanceMissing(side, frameTimestampMs)
+            advanceMissing(side, receivedAtMs)
             return
         }
 
-        val ageMs = frameTimestampMs - rawTimestampMs
-        if (ageMs == 0L) {
-            acceptFresh(side, hand, rawTimestampMs)
-        } else if (ageMs <= graceWindowMs && side.state != State.LOST) {
-            if (!side.hasSample || rawTimestampMs > side.lastSeenAtMs) {
-                side.hasSample = true
-                side.lastSeenAtMs = rawTimestampMs
+        val ageMs = receivedAtMs - rawTimestampMs
+        val isNewerSample = !side.hasSample || rawTimestampMs > side.lastSeenAtMs
+        when {
+            ageMs > graceWindowMs -> {
+                if (isNewerSample) {
+                    side.hasSample = true
+                    side.lastSeenAtMs = rawTimestampMs
+                }
+                markLost(side)
             }
-            enterGrace(side)
-            side.pinchActive = hand.isPinching
-            side.pinchStrength = hand.pinchStrength.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
-        } else {
-            if (!side.hasSample || rawTimestampMs > side.lastSeenAtMs) {
-                side.hasSample = true
-                side.lastSeenAtMs = rawTimestampMs
+            ageMs <= freshSampleWindowMs && isNewerSample -> acceptFresh(side, hand, rawTimestampMs)
+            else -> {
+                if (isNewerSample) {
+                    side.hasSample = true
+                    side.lastSeenAtMs = rawTimestampMs
+                }
+                if (side.state == State.LOST) markLost(side) else enterGrace(side)
             }
-            markLost(side)
         }
     }
 
@@ -256,9 +264,7 @@ internal class PerHandTrackingDiagnostics(
         }
         if (side.hasSample && side.trackingId != 0L &&
             hand.trackingId != 0L && side.trackingId != hand.trackingId
-        ) {
-            side.identityChanges++
-        }
+        ) side.identityChanges++
         if (hand.trackingId != 0L) side.trackingId = hand.trackingId
         side.hasSample = true
         side.lastSeenAtMs = timestampMs
@@ -271,13 +277,7 @@ internal class PerHandTrackingDiagnostics(
     private fun advanceMissing(side: MutableSide, nowMs: Long) {
         if (!side.hasSample) return
         val ageMs = (nowMs - side.lastSeenAtMs).coerceAtLeast(0L)
-        if (ageMs > graceWindowMs) {
-            markLost(side)
-        } else {
-            enterGrace(side)
-            side.pinchActive = false
-            side.pinchStrength = 0f
-        }
+        if (ageMs > graceWindowMs) markLost(side) else enterGrace(side)
     }
 
     private fun enterGrace(side: MutableSide) {
@@ -295,7 +295,5 @@ internal class PerHandTrackingDiagnostics(
         side.pinchStrength = 0f
     }
 
-    private companion object {
-        const val LANDMARK_COUNT = 21
-    }
+    private companion object { const val LANDMARK_COUNT = 21 }
 }

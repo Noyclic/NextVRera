@@ -1,3 +1,10 @@
+## 2026-12-09
+
+### Per-hand diagnostics clock and test hardening
+- Separate source-frame ordering from watchdog ticks so delayed MediaPipe callbacks are not discarded after a newer watchdog timestamp.
+- Measure sample age at callback receipt time, preventing queued stale observations from appearing as live tracking.
+- Correct the grace-state regression expectations and cover watchdog/frame interleaving plus delayed callbacks.
+
 ## Unreleased
 
 ### EndXR per-hand tracking diagnostics

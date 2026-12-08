@@ -195,7 +195,7 @@ internal object EndXrHandTrackingDiagnostics {
     }
 
     fun onFrame(frame: HandTrackingFrame, providerId: String) {
-        perHandTrackingDiagnostics.onFrame(frame)
+        perHandTrackingDiagnostics.onFrame(frame, SystemClock.uptimeMillis())
         val previous = lastResultTimestampMs
         if (previous > 0L && frame.timestampMs > previous) {
             resultFps = (1000f / (frame.timestampMs - previous)).coerceAtMost(240f)
