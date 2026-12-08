@@ -194,8 +194,12 @@ internal object EndXrHandTrackingDiagnostics {
         lastRightNaturalGesture = right
     }
 
-    fun onFrame(frame: HandTrackingFrame, providerId: String) {
-        perHandTrackingDiagnostics.onFrame(frame, SystemClock.uptimeMillis())
+    fun onFrame(
+        frame: HandTrackingFrame,
+        providerId: String,
+        receivedAtMs: Long = SystemClock.uptimeMillis()
+    ) {
+        perHandTrackingDiagnostics.onFrame(frame, receivedAtMs)
         val previous = lastResultTimestampMs
         if (previous > 0L && frame.timestampMs > previous) {
             resultFps = (1000f / (frame.timestampMs - previous)).coerceAtMost(240f)
