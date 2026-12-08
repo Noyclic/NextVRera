@@ -25,8 +25,8 @@ import java.util.Locale
 /**
  * Read-only diagnostic for Android's public input event surface.
  *
- * It intentionally does not claim access to controller-internal IMU data: Android's
- * SensorManager normally exposes phone sensors, not arbitrary HID controller sensors.
+ * This records Android KeyEvent/MotionEvent metadata. It is not a Bluetooth HCI
+ * sniffer and cannot see HID reports that Android's input stack does not expose.
  */
 class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListener {
     private lateinit var reportView: TextView
@@ -35,7 +35,9 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
     private val handler = Handler(Looper.getMainLooper())
     private val recentEvents = ArrayDeque<String>()
     private val latestAxes = linkedMapOf<Int, Map<Int, Float>>()
+    private val axisEventAtMs = linkedMapOf<Int, Long>()
     private val pressedKeys = linkedMapOf<Int, MutableSet<Int>>()
+    private val lastKeyDetails = linkedMapOf<Int, String>()
     private var lastRenderMs = 0L
 
     private val refreshTask = object : Runnable {
@@ -56,12 +58,12 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
             setBackgroundColor(0xFF101722.toInt())
         }
         root.addView(TextView(this).apply {
-            text = "ТЕСТ ДЖОЙСТИКА"
+            text = "ТЕСТ ДЖОЙСТИКА / IMU"
             textSize = 22f
             setTextColor(0xFF8FE0B5.toInt())
         })
         root.addView(TextView(this).apply {
-            text = "Подключи оба VIDGES YZC-05. Нажимай кнопки и двигай стики по очереди. Экран должен оставаться открытым."
+            text = "Подключи оба VIDGES YZC-05. Проверяй по одному: кнопки, стики, затем наклоны и вращения. Экран оставь открытым."
             textSize = 13f
             setTextColor(0xFFD0D7E2.toInt())
             setPadding(0, dp(6), 0, dp(10))
@@ -69,18 +71,20 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
         root.addView(Button(this).apply {
             text = "Скопировать диагностику"
             setOnClickListener {
-                val text = buildReport()
+                val report = buildReport()
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("NextVRera gamepad diagnostics", text))
+                clipboard.setPrimaryClip(ClipData.newPlainText("NextVRera gamepad diagnostics", report))
                 Toast.makeText(this@GamepadTestActivity, "Отчёт скопирован", Toast.LENGTH_SHORT).show()
             }
         })
         root.addView(Button(this).apply {
-            text = "Очистить журнал"
+            text = "Очистить журнал и измерения"
             setOnClickListener {
                 recentEvents.clear()
                 pressedKeys.clear()
                 latestAxes.clear()
+                axisEventAtMs.clear()
+                lastKeyDetails.clear()
                 renderReport()
             }
         })
@@ -97,7 +101,7 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
         }
         root.addView(reportView)
         root.addView(TextView(this).apply {
-            text = "ПОСЛЕДНИЕ СОБЫТИЯ"
+            text = "ПОСЛЕДНИЕ ANDROID INPUT EVENTS"
             textSize = 14f
             setTextColor(0xFF8FE0B5.toInt())
             setPadding(0, dp(10), 0, dp(4))
@@ -123,11 +127,15 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
     }
 
     override fun onInputDeviceAdded(deviceId: Int) = record("DEVICE_ADDED id=$deviceId")
+
     override fun onInputDeviceRemoved(deviceId: Int) {
         latestAxes.remove(deviceId)
+        axisEventAtMs.remove(deviceId)
         pressedKeys.remove(deviceId)
+        lastKeyDetails.remove(deviceId)
         record("DEVICE_REMOVED id=$deviceId")
     }
+
     override fun onInputDeviceChanged(deviceId: Int) = record("DEVICE_CHANGED id=$deviceId")
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -136,8 +144,17 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
             val keys = pressedKeys.getOrPut(device.id) { linkedSetOf() }
             if (event.action == KeyEvent.ACTION_DOWN) keys.add(event.keyCode)
             if (event.action == KeyEvent.ACTION_UP) keys.remove(event.keyCode)
-            record("${device.name} key ${KeyEvent.keyCodeToString(event.keyCode)} ${if (event.action == KeyEvent.ACTION_DOWN) "DOWN" else "UP"}")
-            renderReport()
+            val action = when (event.action) {
+                KeyEvent.ACTION_DOWN -> "DOWN"
+                KeyEvent.ACTION_UP -> "UP"
+                else -> "ACTION_${event.action}"
+            }
+            val details = "keyCode=${event.keyCode}(${KeyEvent.keyCodeToString(event.keyCode)}) " +
+                "scanCode=${event.scanCode} action=$action repeat=${event.repeatCount} " +
+                "meta=0x${event.metaState.toString(16)} flags=0x${event.flags.toString(16)} " +
+                "source=0x${event.source.toString(16)} deviceId=${event.deviceId}"
+            lastKeyDetails[device.id] = details
+            record("${device.name} $details")
         }
         return super.dispatchKeyEvent(event)
     }
@@ -148,13 +165,14 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
             val axes = linkedMapOf<Int, Float>()
             device.motionRanges.forEach { range ->
                 val value = event.getAxisValue(range.axis)
-                axes[range.axis] = if (value.isFinite()) value else 0f
+                if (value.isFinite()) axes[range.axis] = value
             }
             latestAxes[device.id] = axes
+            axisEventAtMs[device.id] = SystemClock.uptimeMillis()
             val moving = axes.filterValues { abs(it) > 0.015f }
-            if (moving.isNotEmpty()) {
-                record("${device.name} axes " + moving.entries.joinToString { "${MotionEvent.axisToString(it.key)}=${"%.3f".format(Locale.US, it.value)}" })
-            }
+            val changedText = moving.entries.joinToString { "${MotionEvent.axisToString(it.key)}=${"%.3f".format(Locale.US, it.value)}" }
+            record("${device.name} MOTION action=${event.action} source=0x${event.source.toString(16)} " +
+                "deviceId=${event.deviceId} history=${event.historySize} axes={$changedText}")
             renderReport()
             return true
         }
@@ -166,10 +184,10 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
             .mapNotNull { deviceId -> InputDevice.getDevice(deviceId) }
             .filter { device -> isController(device.sources) }
         return buildString {
-            appendLine("NextVRera — gamepad diagnostics")
+            appendLine("NextVRera — gamepad / IMU diagnostics")
             appendLine("Captured: " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
             appendLine("Android SDK: ${android.os.Build.VERSION.SDK_INT}")
-            appendLine("Note: Android InputDevice reports standard HID keys/axes; this is not raw Bluetooth HCI capture.")
+            appendLine("API scope: Android KeyEvent + MotionEvent only; no raw Bluetooth/HCI capture.")
             appendLine("Controller devices: ${devices.size}")
             devices.forEach { device ->
                 appendLine()
@@ -180,9 +198,10 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
                 appendLine("sources=0x${device.sources.toString(16)} virtual=${device.isVirtual}")
                 appendLine("keyboardType=${device.keyboardType}")
                 appendLine("keysDown=${pressedKeys[device.id].orEmpty().joinToString { KeyEvent.keyCodeToString(it) }}")
-                appendLine("Six-axis IMU candidate axes (Android MotionEvent mapping; semantics must be verified):")
+                appendLine("lastKeyEvent=${lastKeyDetails[device.id] ?: "NO_KEY_EVENT_YET"}")
+                appendLine("Six candidate axes (not proof of physical IMU semantics):")
                 val declaredAxes = device.motionRanges.map { it.axis }.toSet()
-                val current = latestAxes[device.id].orEmpty()
+                val current = latestAxes[device.id]
                 listOf(
                     MotionEvent.AXIS_X to "X",
                     MotionEvent.AXIS_Y to "Y",
@@ -191,22 +210,27 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
                     MotionEvent.AXIS_RY to "RY",
                     MotionEvent.AXIS_RZ to "RZ"
                 ).forEach { (axis, label) ->
-                    val state = if (axis in declaredAxes) {
-                        "%.4f".format(Locale.US, current[axis] ?: 0f)
-                    } else {
-                        "NOT_EXPOSED"
+                    val state = when {
+                        axis !in declaredAxes -> "NOT_DECLARED_BY_ANDROID"
+                        current == null || axis !in current -> "DECLARED_NO_EVENT_YET"
+                        else -> "%.4f".format(Locale.US, current[axis])
                     }
                     appendLine("  $label (${MotionEvent.axisToString(axis)}): $state")
                 }
+                appendLine("lastMotionEventAgeMs=" + (axisEventAtMs[device.id]?.let { SystemClock.uptimeMillis() - it } ?: "NO_MOTION_EVENT_YET"))
                 device.motionRanges.forEach { range ->
-                    appendLine("axis ${MotionEvent.axisToString(range.axis)} min=${range.min} max=${range.max} flat=${range.flat} fuzz=${range.fuzz} current=${latestAxes[device.id]?.get(range.axis) ?: 0f}")
+                    val value = current?.get(range.axis)
+                    val valueText = value?.let { "%.4f".format(Locale.US, it) } ?: "NO_EVENT_YET"
+                    appendLine("axis ${MotionEvent.axisToString(range.axis)} min=${range.min} max=${range.max} flat=${range.flat} fuzz=${range.fuzz} current=$valueText")
                 }
             }
             appendLine()
-            appendLine("Recent events:")
+            appendLine("Recent Android input events:")
             recentEvents.forEach(::appendLine)
             appendLine()
-            appendLine("IMU: This report cannot prove controller gyro/accelerometer availability. SensorManager lists phone sensors, not necessarily sensors inside Bluetooth HID pads. A proprietary VIDGES protocol may need separate reverse engineering.")
+            appendLine("Interpretation: NOT_DECLARED_BY_ANDROID means the public InputDevice descriptor does not list that axis. It does not prove the physical controller has no IMU.")
+            appendLine("If the controller sends motion in vendor-specific HID reports that Android does not map to KeyEvent/MotionEvent, this screen cannot observe those packets. Next step then requires a separately authorized Bluetooth/HID capture or descriptor/protocol analysis.")
+            appendLine("Axis X/Y/Z and RX/RY/RZ are candidates only. Their physical meaning must be established by controlled movement; some axes can be used by sticks/triggers.")
         }
     }
 
