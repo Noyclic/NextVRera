@@ -190,6 +190,28 @@ void testShutdownResetsTheRuntime() {
            "shutdown restores default target frame rate");
 }
 
+
+void testSharedSessionCoreFramePhases() {
+    endxr::RuntimeCore runtime; std::string error; endxr::FrameTiming frame;
+    expect(runtime.initialize(endxr::RuntimeConfig{960,1080,30},&error),"initialize shared session core");
+    expect(runtime.createSession(&error),"create shared session");
+    expect(runtime.beginSession(&error),"begin shared session");
+    expect(runtime.isRunning()&&runtime.isActive(),"running state comes from shared core");
+    expect(runtime.waitFrame(1000000000LL,&frame,&error,true),"predict one period ahead for OpenXR");
+    expect(frame.predicted_display_time_ns==1033333333LL,"OpenXR prediction retains one-period lead");
+    expect(runtime.hasActiveFrame()&&!runtime.hasBegunFrame(),"waitFrame owns an unbegun active frame");
+    expect(!runtime.beginFrame(frame.frame_index+1,&error),"reject mismatched frame identity");
+    expect(runtime.beginFrame(frame.frame_index,&error),"begin the exact waited frame");
+    expect(runtime.hasBegunFrame(),"core records the begun frame phase");
+    expect(!runtime.beginFrame(frame.frame_index,&error),"reject duplicate beginFrame");
+    expect(runtime.requestStop(&error),"request stop with an in-flight frame");
+    expect(runtime.isStopping()&&runtime.hasActiveFrame(),"stopping preserves in-flight frame");
+    expect(runtime.endFrame(frame,true,&error),"allow in-flight frame to end while stopping");
+    expect(!runtime.hasActiveFrame()&&!runtime.hasBegunFrame(),"endFrame clears active phase");
+    expect(runtime.destroySession(&error),"destroy stopped session");
+    expect(!runtime.isActive(),"destroyed session is no longer active");
+}
+
 } // namespace
 
 int main() {
@@ -199,6 +221,7 @@ int main() {
     testLateFrameAndDeadlineTelemetry();
     testLostStateCanBeRecovered();
     testShutdownResetsTheRuntime();
+    testSharedSessionCoreFramePhases();
 
     std::cout << "EndXR RuntimeCore: all native tests passed.\n";
     return 0;
