@@ -31,6 +31,7 @@ import java.util.Locale
 class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListener {
     private lateinit var reportView: TextView
     private lateinit var eventView: TextView
+    private lateinit var orientationPreview: ControllerOrientationPreview
     private lateinit var inputManager: InputManager
     private val handler = Handler(Looper.getMainLooper())
     private val recentEvents = ArrayDeque<String>()
@@ -68,6 +69,23 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
             setTextColor(0xFFD0D7E2.toInt())
             setPadding(0, dp(6), 0, dp(10))
         })
+        root.addView(TextView(this).apply {
+            text = "3D-НАПРАВЛЕНИЕ КОНТРОЛЛЕРОВ"
+            textSize = 14f
+            setTextColor(0xFF8FE0B5.toInt())
+            setPadding(0, dp(8), 0, dp(4))
+        })
+        root.addView(TextView(this).apply {
+            text = "Прямоугольники показывают предварительный поворот по RX/RY/RZ. Это пока не откалиброванная IMU-ориентация."
+            textSize = 11f
+            setTextColor(0xFFFFD18A.toInt())
+        })
+        orientationPreview = ControllerOrientationPreview(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(220)
+            ).apply { bottomMargin = dp(10) }
+        }
+        root.addView(orientationPreview)
         root.addView(Button(this).apply {
             text = "Скопировать диагностику"
             setOnClickListener {
@@ -240,6 +258,12 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
         if (now - lastRenderMs < 100L) return
         lastRenderMs = now
         reportView.text = buildReport()
+        orientationPreview.setControllerAxes(
+            latestAxes.entries.map { (deviceId, axes) ->
+                val name = InputDevice.getDevice(deviceId)?.name ?: "Controller $deviceId"
+                name to axes
+            }
+        )
         eventView.text = recentEvents.toList().asReversed().take(35).joinToString("\n")
     }
 
