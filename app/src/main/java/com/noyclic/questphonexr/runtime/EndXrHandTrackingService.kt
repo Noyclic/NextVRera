@@ -208,7 +208,7 @@ internal object EndXrHandTrackingDiagnostics {
         lastResultHands = frame.handCount
         resultCount += 1L
         latestFrame = frame
-        latestFrameReceivedAtMs = android.os.SystemClock.uptimeMillis()
+        latestFrameReceivedAtMs = receivedAtMs.coerceAtLeast(0L)
         latestProviderId = providerId
     }
 
