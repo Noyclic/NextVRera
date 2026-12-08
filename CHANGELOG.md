@@ -1,6 +1,11 @@
 ## 2026-12-08
 
 ### NextVRera / VIDGES IMU and HID diagnostics hardening
+### 3D controller direction preview
+- Add a lightweight 3D cuboid preview for up to two independently observed controllers in the VIDGES diagnostics screen.
+- Rotate the cuboid provisionally from Android RX/RY/RZ candidate axes and display their live numeric values.
+- Explicitly label the visualization as uncalibrated; RX/RY/RZ may be stick or other axes and are not confirmed gyroscope channels until physical tests establish their meaning.
+
 - Extend Android gamepad diagnostics with full KeyEvent metadata: keyCode, scanCode, action, repeat count, meta state, flags, source and device ID; this makes KEYCODE_UNKNOWN events more useful without treating scanCode as a raw HID usage.
 - Distinguish candidate motion axes that Android does not declare from axes declared but not yet observed in a MotionEvent; stop presenting an unobserved axis as a measured zero.
 - Record per-device MotionEvent source, action, history size and latest-event age, keeping two controllers' observations isolated by Android device ID.
