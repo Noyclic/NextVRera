@@ -179,6 +179,24 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
                 appendLine("sources=0x${device.sources.toString(16)} virtual=${device.isVirtual}")
                 appendLine("keyboardType=${device.keyboardType}")
                 appendLine("keysDown=${pressedKeys[device.id].orEmpty().joinToString { KeyEvent.keyCodeToString(it) }}")
+                appendLine("Six-axis IMU candidate axes (Android MotionEvent mapping; semantics must be verified):")
+                val declaredAxes = device.motionRanges.map { it.axis }.toSet()
+                val current = latestAxes[device.id].orEmpty()
+                listOf(
+                    MotionEvent.AXIS_X to "X",
+                    MotionEvent.AXIS_Y to "Y",
+                    MotionEvent.AXIS_Z to "Z",
+                    MotionEvent.AXIS_RX to "RX",
+                    MotionEvent.AXIS_RY to "RY",
+                    MotionEvent.AXIS_RZ to "RZ"
+                ).forEach { (axis, label) ->
+                    val state = if (axis in declaredAxes) {
+                        "%.4f".format(Locale.US, current[axis] ?: 0f)
+                    } else {
+                        "NOT_EXPOSED"
+                    }
+                    appendLine("  $label (${MotionEvent.axisToString(axis)}): $state")
+                }
                 device.motionRanges.forEach { range ->
                     appendLine("axis ${MotionEvent.axisToString(range.axis)} min=${range.min} max=${range.max} flat=${range.flat} fuzz=${range.fuzz} current=${latestAxes[device.id]?.get(range.axis) ?: 0f}")
                 }
