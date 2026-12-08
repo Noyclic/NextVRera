@@ -99,7 +99,8 @@ class EndXrHandTrackingDiagnosticsTest {
                     )
                 )
             ),
-            "mediapipe"
+            providerId = "mediapipe",
+            receivedAtMs = 1_000L
         )
         EndXrHandTrackingDiagnostics.tick(1_141L)
 
