@@ -258,10 +258,13 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
         if (now - lastRenderMs < 100L) return
         lastRenderMs = now
         reportView.text = buildReport()
+        val connectedControllers = InputDevice.getDeviceIds().toList()
+            .mapNotNull { deviceId -> InputDevice.getDevice(deviceId) }
+            .filter { device -> isController(device.sources) }
+            .take(2)
         orientationPreview.setControllerAxes(
-            latestAxes.entries.map { (deviceId, axes) ->
-                val name = InputDevice.getDevice(deviceId)?.name ?: "Controller $deviceId"
-                name to axes
+            connectedControllers.map { device ->
+                device.name to (latestAxes[device.id] ?: emptyMap())
             }
         )
         eventView.text = recentEvents.toList().asReversed().take(35).joinToString("\n")
