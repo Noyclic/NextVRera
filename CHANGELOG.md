@@ -3,6 +3,7 @@
 ### EndXR per-hand freshness JVM clock isolation
 - Make the persistent tracking diagnostics accept the frame callback receipt timestamp explicitly, while preserving Android uptime as the production default.
 - Inject a deterministic receipt timestamp in the JVM regression test so it validates freshness state rather than invoking an unmocked Android clock.
+- Reuse that same receipt timestamp for the latest-frame diagnostic field, removing the second hidden Android clock call from the callback.
 - Keep source-frame ordering and watchdog time independent; no pose, provider-selection, or controller-input behavior changes.
 
 ## 2026-12-09
