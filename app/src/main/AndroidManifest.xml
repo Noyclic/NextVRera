@@ -102,6 +102,11 @@
             android:exported="false"
             android:screenOrientation="landscape" />
         <activity
+            android:name=".input.GamepadTestActivity"
+            android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|uiMode|density"
+            android:exported="false"
+            android:screenOrientation="landscape" />
+        <activity
             android:name=".input.ControllerBindingsActivity"
             android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|uiMode|density"
             android:exported="false"

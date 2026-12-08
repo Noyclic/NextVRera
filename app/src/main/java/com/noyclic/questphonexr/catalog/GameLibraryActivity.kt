@@ -718,6 +718,15 @@ class GameLibraryActivity : ComponentActivity() {
         ).apply { topMargin = dp(6) }
         root.addView(sandboxButton, sandboxParams)
 
+        val gamepadTestButton = button("Тест джойстика · VIDGES / Bluetooth")
+        gamepadTestButton.setOnClickListener {
+            startActivity(Intent(this, com.noyclic.questphonexr.input.GamepadTestActivity::class.java))
+        }
+        root.addView(gamepadTestButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+
         val trackingButton = button("Открыть тест отслеживания рук")
         trackingButton.setOnClickListener {
             startActivity(Intent(this, MainActivity::class.java))

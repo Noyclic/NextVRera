@@ -1,3 +1,28 @@
+## 2026-12-08
+
+### NextVRera / VIDGES IMU and HID diagnostics hardening
+### 3D controller direction preview
+- Keep both connected controllers visible in the preview before their first motion event; initialize the view with empty per-device axis maps rather than hiding devices until movement arrives.
+- Draw a geometric forward-face arrow on each cuboid to make controlled direction tests easier; explicitly treat it as a visual reference, not a calibrated controller-forward vector.
+- Add a lightweight 3D cuboid preview for up to two independently observed controllers in the VIDGES diagnostics screen.
+- Rotate the cuboid provisionally from Android RX/RY/RZ candidate axes and display their live numeric values.
+- Explicitly label the visualization as uncalibrated; RX/RY/RZ may be stick or other axes and are not confirmed gyroscope channels until physical tests establish their meaning.
+
+- Extend Android gamepad diagnostics with full KeyEvent metadata: keyCode, scanCode, action, repeat count, meta state, flags, source and device ID; this makes KEYCODE_UNKNOWN events more useful without treating scanCode as a raw HID usage.
+- Distinguish candidate motion axes that Android does not declare from axes declared but not yet observed in a MotionEvent; stop presenting an unobserved axis as a measured zero.
+- Record per-device MotionEvent source, action, history size and latest-event age, keeping two controllers' observations isolated by Android device ID.
+- Clarify that X/Y/Z and RX/RY/RZ are candidate Android axes, not confirmed accelerometer/gyroscope channels; physical movement is required to establish semantics.
+- Document the next boundary: vendor-specific HID reports require a separate capture/protocol-analysis path; this Activity is not a Bluetooth/HCI sniffer and makes no raw-packet or chip-identification claim.
+
+
+### NextVRera / VIDGES gamepad diagnostics
+- Add a dedicated “Тест джойстика” screen reachable from the game library.
+- Enumerate Android gamepad/joystick input devices with device ID, name, descriptor, vendor/product IDs, source flags and declared motion ranges.
+- Display live key down/up events and normalized raw Android axis values for each connected controller; retain a bounded recent-event journal and provide one-tap report copying.
+- Listen for input-device add/remove/change events and refresh the connected-device inventory while the diagnostic screen is open.
+- Explicitly distinguish Android's public InputDevice event surface from raw Bluetooth/HCI access. The screen does not claim that controller-internal gyro/accelerometer data is exposed; proprietary VIDGES motion reports require separate protocol investigation.
+- No Bluetooth permissions, pairing changes, camera activation, or automatic controller remapping are introduced.
+
 ## 2026-12-05
 
 ### RTMPose camera crop parity
