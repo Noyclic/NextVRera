@@ -87,6 +87,7 @@ jobs:
             -I app/src/main/cpp/third_party/openxr/include \
             app/src/test/cpp/endxr_openxr_runtime_test.cpp \
             app/src/main/cpp/endxr_openxr_runtime.cpp \
+            app/src/main/cpp/endxr_runtime_core.cpp \
             -o ci-results/endxr-openxr-runtime-tests
           ci-results/endxr-openxr-runtime-tests
 
