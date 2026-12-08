@@ -42,6 +42,7 @@ import com.noyclic.questphonexr.tracking.RtmposeModelStore
 import com.noyclic.questphonexr.tracking.RtmposeHandRefinementCoordinator
 import com.noyclic.questphonexr.tracking.RtmposeRefinementOutcome
 import com.noyclic.questphonexr.tracking.NaturalGestureResult
+import com.noyclic.questphonexr.tracking.PerHandTrackingDiagnostics
 import com.google.mediapipe.tasks.core.Delegate
 import java.util.concurrent.Executors
 
@@ -51,6 +52,7 @@ import java.util.concurrent.Executors
  * The Sandbox Activity can read this while the foreground service owns CameraX.
  */
 internal object EndXrHandTrackingDiagnostics {
+    private val perHandTrackingDiagnostics = PerHandTrackingDiagnostics()
     @Volatile private var cameraState = "stopped"
     @Volatile private var cameraLens = "unknown"
     @Volatile private var cameraWidthPx = 0
@@ -90,6 +92,7 @@ internal object EndXrHandTrackingDiagnostics {
         preferGpuDelegate: Boolean = true
     ) {
         cameraState = "starting"
+        perHandTrackingDiagnostics.reset()
         cameraLens = "unknown"
         cameraWidthPx = widthPx
         cameraHeightPx = heightPx
@@ -191,7 +194,12 @@ internal object EndXrHandTrackingDiagnostics {
         lastRightNaturalGesture = right
     }
 
-    fun onFrame(frame: HandTrackingFrame, providerId: String) {
+    fun onFrame(
+        frame: HandTrackingFrame,
+        providerId: String,
+        receivedAtMs: Long = SystemClock.uptimeMillis()
+    ) {
+        perHandTrackingDiagnostics.onFrame(frame, receivedAtMs)
         val previous = lastResultTimestampMs
         if (previous > 0L && frame.timestampMs > previous) {
             resultFps = (1000f / (frame.timestampMs - previous)).coerceAtMost(240f)
@@ -200,8 +208,12 @@ internal object EndXrHandTrackingDiagnostics {
         lastResultHands = frame.handCount
         resultCount += 1L
         latestFrame = frame
-        latestFrameReceivedAtMs = android.os.SystemClock.uptimeMillis()
+        latestFrameReceivedAtMs = receivedAtMs.coerceAtLeast(0L)
         latestProviderId = providerId
+    }
+
+    fun tick(nowUptimeMs: Long) {
+        perHandTrackingDiagnostics.tick(nowUptimeMs)
     }
 
     fun latestHandFrame(): HandTrackingFrame = latestFrame
@@ -262,6 +274,7 @@ internal object EndXrHandTrackingDiagnostics {
             append("service_last_result_age_ms=").append(resultAgeMs).append('\n')
             append("service_tracking_active_provider=").append(latestProviderId).append('\n')
             append(com.noyclic.questphonexr.tracking.TrackingHealthDiagnostics.format(trackingHealth))
+            append(perHandTrackingDiagnostics.format(nowUptimeMs))
             append("service_tracking_selection_mode=").append(providerSnapshot.mode.name).append('\n')
             append("service_tracking_requested_provider=").append(providerSnapshot.requestedProvider.wireId).append('\n')
             append("service_tracking_provider_reason=").append(providerSnapshot.reason).append('\n')
@@ -328,7 +341,9 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
     private val trackingWatchdog = object : Runnable {
         override fun run() {
             if (!activeOrPending) return
-            EndXrTrackingInputBridge.tick()
+            val nowUptimeMs = SystemClock.uptimeMillis()
+            EndXrTrackingInputBridge.tick(nowUptimeMs)
+            EndXrHandTrackingDiagnostics.tick(nowUptimeMs)
             checkTrackingHealth()
             mainHandler.postDelayed(this, WATCHDOG_POLL_INTERVAL_MS)
         }

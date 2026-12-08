@@ -1,3 +1,23 @@
+## 2026-12-09
+
+### EndXR per-hand freshness JVM clock isolation
+- Make the persistent tracking diagnostics accept the frame callback receipt timestamp explicitly, while preserving Android uptime as the production default.
+- Inject a deterministic receipt timestamp in the JVM regression test so it validates freshness state rather than invoking an unmocked Android clock.
+- Reuse that same receipt timestamp for the latest-frame diagnostic field, removing the second hidden Android clock call from the callback.
+- Keep source-frame ordering and watchdog time independent; no pose, provider-selection, or controller-input behavior changes.
+
+## 2026-12-09
+
+### Per-hand diagnostics clock and test hardening
+- Separate source-frame ordering from watchdog ticks so delayed MediaPipe callbacks are not discarded after a newer watchdog timestamp.
+- Measure sample age at callback receipt time, preventing queued stale observations from appearing as live tracking.
+- Correct the grace-state regression expectations and cover watchdog/frame interleaving plus delayed callbacks.
+
+## Unreleased
+
+### EndXR per-hand tracking diagnostics
+- Added read-only independent left/right hand freshness telemetry to the copyable service diagnostics: tracking/grace/lost state, last raw sample age, stable tracking ID, loss/reacquisition/identity-change counts, duplicate-side and invalid-sample counters. The diagnostics follow the existing 140 ms output-hold window and do not retain, publish or alter any hand input.
+
 ## 2026-12-05
 
 ### RTMPose camera crop parity
