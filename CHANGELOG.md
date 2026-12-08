@@ -1,3 +1,13 @@
+## 2026-12-08
+
+### NextVRera / VIDGES gamepad diagnostics
+- Add a dedicated “Тест джойстика” screen reachable from the game library.
+- Enumerate Android gamepad/joystick input devices with device ID, name, descriptor, vendor/product IDs, source flags and declared motion ranges.
+- Display live key down/up events and normalized raw Android axis values for each connected controller; retain a bounded recent-event journal and provide one-tap report copying.
+- Listen for input-device add/remove/change events and refresh the connected-device inventory while the diagnostic screen is open.
+- Explicitly distinguish Android's public InputDevice event surface from raw Bluetooth/HCI access. The screen does not claim that controller-internal gyro/accelerometer data is exposed; proprietary VIDGES motion reports require separate protocol investigation.
+- No Bluetooth permissions, pairing changes, camera activation, or automatic controller remapping are introduced.
+
 ## 2026-12-05
 
 ### RTMPose camera crop parity
