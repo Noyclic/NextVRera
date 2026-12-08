@@ -91,6 +91,42 @@ class ControllerOrientationPreview @JvmOverloads constructor(
             paint.color = 0xFFE0F2FE.toInt()
             canvas.drawPath(path, paint)
         }
+        // Mark the cuboid's forward (+Z) face so physical direction tests
+        // have a visible reference. This marker is geometric only; it is not
+        // a calibrated controller-forward vector.
+        val center = floatArrayOf(
+            projected.map { it[0] }.average().toFloat(),
+            projected.map { it[1] }.average().toFloat()
+        )
+        val frontCenter = floatArrayOf(
+            (projected[4][0] + projected[5][0] + projected[6][0] + projected[7][0]) / 4f,
+            (projected[4][1] + projected[5][1] + projected[6][1] + projected[7][1]) / 4f
+        )
+        val dx = frontCenter[0] - center[0]
+        val dy = frontCenter[1] - center[1]
+        val length = kotlin.math.sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
+        val ux = dx / length
+        val uy = dy / length
+        val tipX = center[0] + dx * 0.88f
+        val tipY = center[1] + dy * 0.88f
+        val baseX = tipX - ux * 10f
+        val baseY = tipY - uy * 10f
+        val perpX = -uy * 4.5f
+        val perpY = ux * 4.5f
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 3f
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.color = 0xFFFFD18A.toInt()
+        canvas.drawLine(center[0], center[1], tipX, tipY, paint)
+        paint.style = Paint.Style.FILL
+        val arrowHead = Path().apply {
+            moveTo(tipX, tipY)
+            lineTo(baseX + perpX, baseY + perpY)
+            lineTo(baseX - perpX, baseY - perpY)
+            close()
+        }
+        canvas.drawPath(arrowHead, paint)
+
         paint.style = Paint.Style.FILL
         paint.color = 0xFFE7EEF7.toInt()
         paint.textAlign = Paint.Align.CENTER
