@@ -1,3 +1,12 @@
+## 2026-12-09
+
+### EndXR shared authoritative session/frame core — Stage 1
+- Extract the platform-independent RuntimeCore implementation into a reusable position-independent target linked by both the JNI lifecycle bridge and loader-facing OpenXR runtime.
+- Give each OpenXR session its own core instance and route session lifecycle plus wait/begin/end frame transitions through the shared state machine.
+- Preserve the existing JNI frame-clock behavior while adding an explicit one-period-ahead prediction mode for the OpenXR frontend.
+- Keep Khronos event semantics, handles, GLES resources/composition and Android IPC in their respective frontends; this is staged core convergence, not a compositor rewrite.
+- Add native regression coverage for frame phase identity, one-period prediction, duplicate begin rejection, and in-flight frame completion while stopping.
+
 ## 2026-12-05
 
 ### RTMPose camera crop parity
