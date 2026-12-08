@@ -3,6 +3,7 @@
 #include <android/log.h>
 #endif
 #include "endxr_openxr_runtime.hpp"
+#include "endxr_runtime_core.hpp"
 
 #include <algorithm>
 #include <array>
@@ -186,13 +187,9 @@ struct XrSession_T {
     EGLConfig config = nullptr;
     EGLContext context = nullptr;
     XrSessionState state = XR_SESSION_STATE_IDLE;
-    bool running = false;
+    endxr::RuntimeCore runtimeCore;
+    endxr::FrameTiming activeFrameTiming{};
     bool exitRequested = false;
-    bool frameWaited = false;
-    bool frameBegun = false;
-    bool hasPredictedTime = false;
-    XrTime predictedDisplayTime = 0;
-    XrDuration predictedDisplayPeriod = 0;
     std::unordered_set<XrSwapchain> swapchains;
     std::unordered_set<XrSpace> spaces;
     std::unordered_set<XrHandTrackerEXT> handTrackers;
@@ -304,13 +301,6 @@ constexpr std::array<XrColorSpaceFB, 3> kSupportedColorSpacesFB{{
     XR_COLOR_SPACE_QUEST_FB,
     XR_COLOR_SPACE_REC2020_FB
 }};
-
-constexpr XrDuration kFramePeriod = 33333333;
-XrDuration sessionFramePeriodNs() {
-    // Until Android display-mode switching is wired to the host compositor,
-    // keep the runtime's prediction conservative and honest at 30 Hz.
-    return kFramePeriod;
-}
 
 bool isColorSwapchainFormat(std::int64_t format) {
     return format == static_cast<std::int64_t>(GL_RGBA8) ||
@@ -1261,6 +1251,14 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrCreateSessionImpl(
     created->display = reinterpret_cast<EGLDisplay>(binding->display);
     created->config = reinterpret_cast<EGLConfig>(binding->config);
     created->context = reinterpret_cast<EGLContext>(binding->context);
+    std::string coreError;
+    if (!created->runtimeCore.initialize(
+            endxr::RuntimeConfig{kRecommendedEyeWidth, kRecommendedEyeHeight, 30},
+            &coreError) ||
+        !created->runtimeCore.createSession(&coreError)) {
+        delete created;
+        return XR_ERROR_RUNTIME_FAILURE;
+    }
     const XrSession handle = makeSessionHandle(created);
     {
         std::lock_guard<std::mutex> lock(g_sessionMutex);
@@ -1281,7 +1279,8 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrDestroySessionImpl(XrSession session) {
         const auto found = g_sessions.find(session);
         if (found == g_sessions.end()) return XR_ERROR_HANDLE_INVALID;
         object = found->second;
-        if (object->running) return XR_ERROR_SESSION_RUNNING;
+        if (object->runtimeCore.isActive()) return XR_ERROR_SESSION_RUNNING;
+        if (object->runtimeCore.hasActiveFrame()) return XR_ERROR_CALL_ORDER_INVALID;
         if (!object->swapchains.empty() || !object->spaces.empty() ||
             !object->handTrackers.empty()) {
             return XR_ERROR_CALL_ORDER_INVALID;
@@ -1303,6 +1302,7 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrDestroySessionImpl(XrSession session) {
         }
     }
     destroySessionFramebuffer(object);
+    object->runtimeCore.shutdown();
     delete object;
     return XR_SUCCESS;
 }
@@ -1319,11 +1319,11 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrBeginSessionImpl(
     if (beginInfo->primaryViewConfigurationType != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO) {
         return XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
     }
-    object->running = true;
+    std::string coreError;
+    if (!object->runtimeCore.beginSession(&coreError))
+        return XR_ERROR_SESSION_NOT_READY;
     object->exitRequested = false;
-    object->frameWaited = false;
-    object->frameBegun = false;
-    object->hasPredictedTime = false;
+    object->activeFrameTiming = endxr::FrameTiming{};
     queueSessionState(object, XR_SESSION_STATE_SYNCHRONIZED);
     queueSessionState(object, XR_SESSION_STATE_VISIBLE);
     queueSessionState(object, XR_SESSION_STATE_FOCUSED);
@@ -1338,8 +1338,11 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrBeginSessionImpl(
 XRAPI_ATTR XrResult XRAPI_CALL endxrRequestExitSession(XrSession session) {
     XrSession_T* object = getSession(session);
     if (object == nullptr) return XR_ERROR_HANDLE_INVALID;
-    if (!object->running) return XR_ERROR_SESSION_NOT_RUNNING;
+    if (!object->runtimeCore.isRunning()) return XR_ERROR_SESSION_NOT_RUNNING;
     if (object->exitRequested) return XR_ERROR_CALL_ORDER_INVALID;
+    std::string coreError;
+    if (!object->runtimeCore.requestStop(&coreError))
+        return XR_ERROR_CALL_ORDER_INVALID;
     object->exitRequested = true;
     queueSessionState(object, XR_SESSION_STATE_STOPPING);
     return XR_SUCCESS;
@@ -1348,12 +1351,15 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrRequestExitSession(XrSession session) {
 XRAPI_ATTR XrResult XRAPI_CALL endxrEndSessionImpl(XrSession session) {
     XrSession_T* object = getSession(session);
     if (object == nullptr) return XR_ERROR_HANDLE_INVALID;
-    if (!object->running || !object->exitRequested ||
+    if (!object->runtimeCore.isStopping() || !object->exitRequested ||
         object->state != XR_SESSION_STATE_STOPPING) {
         return XR_ERROR_SESSION_NOT_STOPPING;
     }
-    if (object->frameWaited || object->frameBegun) return XR_ERROR_CALL_ORDER_INVALID;
-    object->running = false;
+    if (object->runtimeCore.hasActiveFrame()) return XR_ERROR_CALL_ORDER_INVALID;
+    std::string coreError;
+    if (!object->runtimeCore.destroySession(&coreError))
+        return XR_ERROR_CALL_ORDER_INVALID;
+    object->activeFrameTiming = endxr::FrameTiming{};
     object->exitRequested = false;
     queueSessionState(object, XR_SESSION_STATE_IDLE);
 #if defined(__ANDROID__)
@@ -1388,19 +1394,16 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrWaitFrameImpl(
         frameState == nullptr || frameState->type != XR_TYPE_FRAME_STATE) {
         return XR_ERROR_VALIDATION_FAILURE;
     }
-    if (!object->running) return XR_ERROR_SESSION_NOT_RUNNING;
-    if (object->frameWaited || object->frameBegun) return XR_ERROR_CALL_ORDER_INVALID;
+    if (!object->runtimeCore.isRunning()) return XR_ERROR_SESSION_NOT_RUNNING;
+    if (object->runtimeCore.hasActiveFrame()) return XR_ERROR_CALL_ORDER_INVALID;
     const XrTime now = monotonicTimeNow();
-    const XrDuration period = sessionFramePeriodNs();
-    const XrTime next = object->hasPredictedTime
-        ? std::max(now + period, object->predictedDisplayTime + 1)
-        : now + period;
-    object->predictedDisplayTime = next;
-    object->predictedDisplayPeriod = period;
-    object->hasPredictedTime = true;
-    object->frameWaited = true;
-    frameState->predictedDisplayTime = next;
-    frameState->predictedDisplayPeriod = period;
+    std::string coreError;
+    endxr::FrameTiming timing{};
+    if (!object->runtimeCore.waitFrame(now, &timing, &coreError, true))
+        return XR_ERROR_CALL_ORDER_INVALID;
+    object->activeFrameTiming = timing;
+    frameState->predictedDisplayTime = static_cast<XrTime>(timing.predicted_display_time_ns);
+    frameState->predictedDisplayPeriod = static_cast<XrDuration>(timing.predicted_display_period_ns);
     frameState->shouldRender =
         object->state == XR_SESSION_STATE_VISIBLE ||
         object->state == XR_SESSION_STATE_FOCUSED ? XR_TRUE : XR_FALSE;
@@ -1415,9 +1418,11 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrBeginFrameImpl(
     if (beginInfo != nullptr && beginInfo->type != XR_TYPE_FRAME_BEGIN_INFO) {
         return XR_ERROR_VALIDATION_FAILURE;
     }
-    if (!object->running) return XR_ERROR_SESSION_NOT_RUNNING;
-    if (!object->frameWaited || object->frameBegun) return XR_ERROR_CALL_ORDER_INVALID;
-    object->frameBegun = true;
+    if (!object->runtimeCore.isActive()) return XR_ERROR_SESSION_NOT_RUNNING;
+    if (!object->runtimeCore.hasActiveFrame() || object->runtimeCore.hasBegunFrame())
+        return XR_ERROR_CALL_ORDER_INVALID;
+    if (!object->runtimeCore.beginFrame(object->activeFrameTiming.frame_index))
+        return XR_ERROR_CALL_ORDER_INVALID;
     return XR_SUCCESS;
 }
 
@@ -1429,41 +1434,46 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrEndFrameImpl(
     if (endInfo == nullptr || endInfo->type != XR_TYPE_FRAME_END_INFO) {
         return XR_ERROR_VALIDATION_FAILURE;
     }
-    if (!object->running) return XR_ERROR_SESSION_NOT_RUNNING;
-    if (!object->frameWaited || !object->frameBegun) return XR_ERROR_CALL_ORDER_INVALID;
-    if (endInfo->displayTime != object->predictedDisplayTime) return XR_ERROR_TIME_INVALID;
+    if (!object->runtimeCore.isActive()) return XR_ERROR_SESSION_NOT_RUNNING;
+    if (!object->runtimeCore.hasActiveFrame() || !object->runtimeCore.hasBegunFrame())
+        return XR_ERROR_CALL_ORDER_INVALID;
+    if (endInfo->displayTime !=
+        static_cast<XrTime>(object->activeFrameTiming.predicted_display_time_ns))
+        return XR_ERROR_TIME_INVALID;
     if (endInfo->environmentBlendMode != XR_ENVIRONMENT_BLEND_MODE_OPAQUE) {
         return XR_ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED;
     }
-    const auto finishFrame = [object]() {
-        object->frameWaited = false;
-        object->frameBegun = false;
+    const auto finishFrame = [object](bool submitted) {
+        std::string coreError;
+        const bool ended = object->runtimeCore.endFrame(
+            object->activeFrameTiming, submitted, &coreError
+        );
+        object->activeFrameTiming = endxr::FrameTiming{};
+        return ended;
     };
     if (endInfo->layerCount > kMaxSupportedLayers) {
-        finishFrame();
+        if (!finishFrame(false)) return XR_ERROR_RUNTIME_FAILURE;
         return XR_ERROR_LAYER_LIMIT_EXCEEDED;
     }
     if (endInfo->layerCount > 0 && endInfo->layers == nullptr) {
-        finishFrame();
+        if (!finishFrame(false)) return XR_ERROR_RUNTIME_FAILURE;
         return XR_ERROR_LAYER_INVALID;
     }
     const XrCompositionLayerProjection* primaryProjection = nullptr;
     if (endInfo->layerCount == 1) {
         const XrCompositionLayerBaseHeader* layer = endInfo->layers[0];
         if (layer == nullptr || layer->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
-            finishFrame();
+            if (!finishFrame(false)) return XR_ERROR_RUNTIME_FAILURE;
             return XR_ERROR_LAYER_INVALID;
         }
         primaryProjection = reinterpret_cast<const XrCompositionLayerProjection*>(layer);
         XrResult composeError = XR_SUCCESS;
         if (!compositeProjectionLayer(object, primaryProjection, &composeError)) {
-            object->frameWaited = false;
-            object->frameBegun = false;
+            if (!finishFrame(false)) return XR_ERROR_RUNTIME_FAILURE;
             return composeError;
         }
     }
-    object->frameWaited = false;
-    object->frameBegun = false;
+    if (!finishFrame(primaryProjection != nullptr)) return XR_ERROR_RUNTIME_FAILURE;
 #if defined(__ANDROID__)
     if (primaryProjection != nullptr) {
         ++object->telemetryFrameCount;
@@ -1667,7 +1677,7 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrLocateViewsImpl(
         count == nullptr) {
         return XR_ERROR_VALIDATION_FAILURE;
     }
-    if (!owner->running) return XR_ERROR_SESSION_NOT_RUNNING;
+    if (!owner->runtimeCore.isActive()) return XR_ERROR_SESSION_NOT_RUNNING;
     if (locateInfo->viewConfigurationType != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO) {
         return XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
     }
@@ -2898,7 +2908,7 @@ XrResult validateActionForSession(
     }
     if (!validActionSubactionPath(action, info->subactionPath)) return XR_ERROR_PATH_INVALID;
     if (!session->actionSyncCompleted) return XR_ERROR_CALL_ORDER_INVALID;
-    if (!session->running || session->state != XR_SESSION_STATE_FOCUSED) {
+    if (!session->runtimeCore.isActive() || session->state != XR_SESSION_STATE_FOCUSED) {
         return XR_SESSION_NOT_FOCUSED;
     }
     if (actionOutput != nullptr) *actionOutput = action;
@@ -3603,7 +3613,7 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrSyncActions(
     if (syncInfo == nullptr || syncInfo->type != XR_TYPE_ACTIONS_SYNC_INFO) {
         return XR_ERROR_VALIDATION_FAILURE;
     }
-    if (!owner->running) return XR_ERROR_SESSION_NOT_RUNNING;
+    if (!owner->runtimeCore.isActive()) return XR_ERROR_SESSION_NOT_RUNNING;
     if (owner->state != XR_SESSION_STATE_FOCUSED) return XR_SESSION_NOT_FOCUSED;
     if (!owner->actionSetsAttached) return XR_ERROR_ACTIONSET_NOT_ATTACHED;
     if (syncInfo->countActiveActionSets > 0 && syncInfo->activeActionSets == nullptr) {
@@ -4323,7 +4333,7 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrBeginFrame(
         recordOpenXrTrace(owner, object == nullptr ? 0 : object->telemetryId,
             "FRAME", "xrBeginFrame", result, openXrTraceElapsedNs(startedAt),
             frameIndex, std::string("frame_waited=") +
-                (object != nullptr && object->frameWaited ? "true" : "false"));
+                (object != nullptr && object->runtimeCore.hasActiveFrame() ? "true" : "false"));
     }
     return result;
 }
