@@ -2,6 +2,7 @@
 
 ### NextVRera / VIDGES IMU and HID diagnostics hardening
 ### 3D controller direction preview
+- Keep both connected controllers visible in the preview before their first motion event; initialize the view with empty per-device axis maps rather than hiding devices until movement arrives.
 - Add a lightweight 3D cuboid preview for up to two independently observed controllers in the VIDGES diagnostics screen.
 - Rotate the cuboid provisionally from Android RX/RY/RZ candidate axes and display their live numeric values.
 - Explicitly label the visualization as uncalibrated; RX/RY/RZ may be stick or other axes and are not confirmed gyroscope channels until physical tests establish their meaning.
