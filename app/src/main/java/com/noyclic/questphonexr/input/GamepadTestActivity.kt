@@ -162,8 +162,9 @@ class GamepadTestActivity : ComponentActivity(), InputManager.InputDeviceListene
     }
 
     private fun buildReport(): String {
-        val devices = InputDevice.getDeviceIds().mapNotNull(InputDevice::getDevice)
-            .filter { isController(it.sources) }
+        val devices = InputDevice.getDeviceIds().toList()
+            .mapNotNull { deviceId -> InputDevice.getDevice(deviceId) }
+            .filter { device -> isController(device.sources) }
         return buildString {
             appendLine("NextVRera — gamepad diagnostics")
             appendLine("Captured: " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
