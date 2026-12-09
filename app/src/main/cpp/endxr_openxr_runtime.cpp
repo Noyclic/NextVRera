@@ -2026,9 +2026,43 @@ int handIndexFromPath(const std::string& path) {
     if (path.compare(0, 16, "/user/hand/right") == 0) return 1;
     return -1;
 }
-endxr::ControllerSnapshot readControllerInput(int hand) {
-    if (hand < 0 || hand > 1) return {};
-    return endxr::trackingHub().readController(static_cast<std::size_t>(hand));
+struct EndXrControllerInput {
+    bool active = false;
+    float trigger = 0.0f, grip = 0.0f, stickX = 0.0f, stickY = 0.0f;
+    std::uint32_t buttons = 0;
+    bool poseActive = false;
+    XrPosef gripPose{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
+    bool handJointsActive = false;
+    std::array<float, XR_HAND_JOINT_COUNT_EXT * 8> handJoints{};
+};
+
+EndXrControllerInput readControllerInput(int hand) {
+    EndXrControllerInput result{};
+    if (hand < 0 || hand > 1) return result;
+    const auto controller = endxr::trackingHub().readController(static_cast<std::size_t>(hand));
+    const auto tracking = endxr::trackingHub().readHandTracking(static_cast<std::size_t>(hand));
+    result.active = controller.active;
+    result.trigger = controller.trigger;
+    result.grip = controller.grip;
+    result.stickX = controller.stick_x;
+    result.stickY = controller.stick_y;
+    result.buttons = controller.buttons;
+    if (tracking.pose_fresh) {
+        result.poseActive = true;
+        result.gripPose.orientation = {
+            tracking.palm_orientation[0], tracking.palm_orientation[1],
+            tracking.palm_orientation[2], tracking.palm_orientation[3]
+        };
+        result.gripPose.position = {
+            tracking.palm_position[0], tracking.palm_position[1],
+            tracking.palm_position[2]
+        };
+    }
+    if (tracking.active) {
+        result.handJointsActive = true;
+        result.handJoints = tracking.joints;
+    }
+    return result;
 }
 
 struct EndXrHandTrackingSample {

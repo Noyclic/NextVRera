@@ -86,6 +86,7 @@ private:
         bool joints_active = false;
         std::array<float, kTrackingJointFloatCount> joints{};
         std::uint64_t sequence = 0;
+        std::uint64_t controller_sequence = 0;
         std::uint64_t pose_sequence = 0;
         std::uint64_t joints_sequence = 0;
         TrackingClock::time_point pose_updated_at{};

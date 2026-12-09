@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace endxr {
 namespace {
@@ -25,7 +26,7 @@ float finiteClamp(float value, float minimum, float maximum) {
 } // namespace
 
 void TrackingHub::advance(std::uint64_t& value) {
-    if (value != UINT64_MAX) ++value;
+    if (value != std::numeric_limits<std::uint64_t>::max()) ++value;
 }
 
 bool TrackingHub::publishController(
@@ -42,7 +43,8 @@ bool TrackingHub::publishController(
     state.controller.stick_y = active ? finiteClamp(stickY, -1.0f, 1.0f) : 0.0f;
     state.controller.buttons = active ? buttons : 0;
     advance(state.sequence);
-    state.controller.sequence = state.sequence;
+    advance(state.controller_sequence);
+    state.controller.sequence = state.controller_sequence;
     state.controller.updated_at = now;
     return true;
 }
@@ -53,7 +55,8 @@ void TrackingHub::clearController(std::size_t hand, TrackingClock::time_point no
     auto& state = hands_[hand];
     state.controller = ControllerSnapshot{};
     advance(state.sequence);
-    state.controller.sequence = state.sequence;
+    advance(state.controller_sequence);
+    state.controller.sequence = state.controller_sequence;
     state.controller.updated_at = now;
 }
 
@@ -62,7 +65,8 @@ void TrackingHub::clearControllers(TrackingClock::time_point now) {
     for (auto& state : hands_) {
         state.controller = ControllerSnapshot{};
         advance(state.sequence);
-        state.controller.sequence = state.sequence;
+        advance(state.controller_sequence);
+        state.controller.sequence = state.controller_sequence;
         state.controller.updated_at = now;
     }
 }
@@ -229,11 +233,11 @@ HandTrackingSnapshot TrackingHub::readHandTracking(
     result.pose_fresh = input.pose_active && fresh(now, input.pose_updated_at, timeout);
     result.joints_fresh = input.joints_active && fresh(now, input.joints_updated_at, timeout);
     result.active = result.pose_fresh && result.joints_fresh;
-    if (result.active) {
+    if (result.pose_fresh) {
         result.palm_position = input.palm_position;
         result.palm_orientation = input.palm_orientation;
-        result.joints = input.joints;
     }
+    if (result.pose_fresh && result.joints_fresh) result.joints = input.joints;
     return result;
 }
 

@@ -32,7 +32,7 @@ std::array<float, endxr::kTrackingJointFloatCount> validJoints() {
 }
 
 std::array<float, 7> validPose() {
-    return {0.1f, 0.2f, -1.0f, 0.0f, 0.0f, 0.0f, 2.0f};
+    return {0.1f, 0.2f, -1.0f, 0.0f, 0.0f, 0.0f, 1.2f};
 }
 
 void testControllerSanitizationAndPerHandFreshness() {
