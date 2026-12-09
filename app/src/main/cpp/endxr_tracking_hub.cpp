@@ -208,37 +208,46 @@ void TrackingHub::clearHandPoses(TrackingClock::time_point now) {
     }
 }
 
+TrackingSnapshot TrackingHub::readSnapshot(
+    std::size_t hand, TrackingClock::time_point now, std::chrono::milliseconds timeout
+) const {
+    TrackingSnapshot snapshot{};
+    if (hand >= hands_.size()) return snapshot;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto& input = hands_[hand];
+    snapshot.sequence = input.sequence;
+
+    if (input.controller.active && fresh(now, input.controller.updated_at, timeout)) {
+        snapshot.controller = input.controller;
+    }
+
+    auto& tracking = snapshot.hand;
+    tracking.sequence = input.sequence;
+    tracking.pose_sequence = input.pose_sequence;
+    tracking.joints_sequence = input.joints_sequence;
+    tracking.pose_updated_at = input.pose_updated_at;
+    tracking.joints_updated_at = input.joints_updated_at;
+    tracking.pose_fresh = input.pose_active && fresh(now, input.pose_updated_at, timeout);
+    tracking.joints_fresh = input.joints_active && fresh(now, input.joints_updated_at, timeout);
+    tracking.active = tracking.pose_fresh && tracking.joints_fresh;
+    if (tracking.pose_fresh) {
+        tracking.palm_position = input.palm_position;
+        tracking.palm_orientation = input.palm_orientation;
+    }
+    if (tracking.pose_fresh && tracking.joints_fresh) tracking.joints = input.joints;
+    return snapshot;
+}
+
 ControllerSnapshot TrackingHub::readController(
     std::size_t hand, TrackingClock::time_point now, std::chrono::milliseconds timeout
 ) const {
-    if (hand >= hands_.size()) return {};
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto& input = hands_[hand].controller;
-    if (!input.active || !fresh(now, input.updated_at, timeout)) return {};
-    return input;
+    return readSnapshot(hand, now, timeout).controller;
 }
 
 HandTrackingSnapshot TrackingHub::readHandTracking(
     std::size_t hand, TrackingClock::time_point now, std::chrono::milliseconds timeout
 ) const {
-    if (hand >= hands_.size()) return {};
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto& input = hands_[hand];
-    HandTrackingSnapshot result{};
-    result.sequence = input.sequence;
-    result.pose_sequence = input.pose_sequence;
-    result.joints_sequence = input.joints_sequence;
-    result.pose_updated_at = input.pose_updated_at;
-    result.joints_updated_at = input.joints_updated_at;
-    result.pose_fresh = input.pose_active && fresh(now, input.pose_updated_at, timeout);
-    result.joints_fresh = input.joints_active && fresh(now, input.joints_updated_at, timeout);
-    result.active = result.pose_fresh && result.joints_fresh;
-    if (result.pose_fresh) {
-        result.palm_position = input.palm_position;
-        result.palm_orientation = input.palm_orientation;
-    }
-    if (result.pose_fresh && result.joints_fresh) result.joints = input.joints;
-    return result;
+    return readSnapshot(hand, now, timeout).hand;
 }
 
 TrackingHub& trackingHub() {

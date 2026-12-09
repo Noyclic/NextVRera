@@ -46,6 +46,12 @@ struct HandTrackingSnapshot {
  * update to one channel can never extend the lifetime of stale data in another.
  * The hub deliberately knows nothing about Android, JNI, Binder or OpenXR types.
  */
+struct TrackingSnapshot {
+    std::uint64_t sequence = 0;
+    ControllerSnapshot controller{};
+    HandTrackingSnapshot hand{};
+};
+
 class TrackingHub final {
 public:
     bool publishController(
@@ -73,6 +79,10 @@ public:
         std::chrono::milliseconds timeout = kTrackingStaleTimeout
     ) const;
     HandTrackingSnapshot readHandTracking(
+        std::size_t hand, TrackingClock::time_point now = TrackingClock::now(),
+        std::chrono::milliseconds timeout = kTrackingStaleTimeout
+    ) const;
+    TrackingSnapshot readSnapshot(
         std::size_t hand, TrackingClock::time_point now = TrackingClock::now(),
         std::chrono::milliseconds timeout = kTrackingStaleTimeout
     ) const;

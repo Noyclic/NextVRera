@@ -2039,8 +2039,9 @@ struct EndXrControllerInput {
 EndXrControllerInput readControllerInput(int hand) {
     EndXrControllerInput result{};
     if (hand < 0 || hand > 1) return result;
-    const auto controller = endxr::trackingHub().readController(static_cast<std::size_t>(hand));
-    const auto tracking = endxr::trackingHub().readHandTracking(static_cast<std::size_t>(hand));
+    const auto snapshot = endxr::trackingHub().readSnapshot(static_cast<std::size_t>(hand));
+    const auto& controller = snapshot.controller;
+    const auto& tracking = snapshot.hand;
     result.active = controller.active;
     result.trigger = controller.trigger;
     result.grip = controller.grip;

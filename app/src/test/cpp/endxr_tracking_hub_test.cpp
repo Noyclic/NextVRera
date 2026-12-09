@@ -154,6 +154,26 @@ void testInvalidPoseClearsOnlyHandTracking() {
            "invalid hand tracking does not erase controller channels");
 }
 
+void testCombinedSnapshotSharesOneSequenceBoundary() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 65s;
+    const auto pose = validPose();
+    auto joints = validJoints();
+    expect(hub.publishController(0, true, 0.6f, 0.3f, 0.1f, 0.2f, 5, now),
+           "publish controller before combined snapshot");
+    expect(hub.publishHandPose(0, true, pose, now + 1ms),
+           "publish pose before combined snapshot");
+    expect(hub.publishHandJoints(0, true, joints.data(), joints.size(), now + 2ms),
+           "publish joints before combined snapshot");
+    const auto snapshot = hub.readSnapshot(0, now + 3ms);
+    expect(snapshot.controller.active && snapshot.hand.active,
+           "combined snapshot contains both independently fresh channels");
+    expect(snapshot.sequence == snapshot.hand.sequence,
+           "combined snapshot exposes one aggregate sequence boundary");
+    expect(snapshot.controller.sequence < snapshot.sequence,
+           "aggregate sequence includes hand-channel publication after controller input");
+}
+
 void testConcurrentLeftAndRightPublication() {
     endxr::TrackingHub hub;
     const auto now = Clock::time_point{} + 70s;
@@ -189,6 +209,7 @@ int main() {
     testInvalidJointPayloadCannotPublishPartialData();
     testClearingControllerAndHandChannelsIsIndependent();
     testInvalidPoseClearsOnlyHandTracking();
+    testCombinedSnapshotSharesOneSequenceBoundary();
     testConcurrentLeftAndRightPublication();
     std::cout << "EndXR TrackingHub: all native tests passed.\n";
     return 0;
