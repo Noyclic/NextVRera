@@ -129,6 +129,14 @@ bool TrackingHub::publishHandPose(
         return false;
     }
 
+    // Joints are spatially coupled to this palm sample. Do not combine a new
+    // pose with the previous poll's joint buffer, even while that buffer is
+    // technically inside its time window.
+    state.joints_active = false;
+    state.joints.fill(0.0f);
+    state.joints_updated_at = now;
+    advance(state.sequence);
+    advance(state.joints_sequence);
     state.pose_active = true;
     state.palm_position = {x, y, z};
     state.palm_orientation = {

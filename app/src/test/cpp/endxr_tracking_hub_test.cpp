@@ -113,6 +113,30 @@ void testInvalidJointPayloadCannotPublishPartialData() {
            "truncated joint payload cannot publish a partial snapshot");
 }
 
+void testNewPalmPoseInvalidatesPreviousJointSnapshot() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 45s;
+    const auto firstPose = validPose();
+    auto secondPose = validPose();
+    secondPose[0] += 0.02f;
+    auto joints = validJoints();
+    expect(hub.publishHandPose(0, true, firstPose, now), "publish initial palm pose");
+    expect(hub.publishHandJoints(0, true, joints.data(), joints.size(), now + 1ms),
+           "publish joints matching initial pose");
+    expect(hub.readHandTracking(0, now + 2ms).active,
+           "matching pose and joint channels form active hand");
+
+    expect(hub.publishHandPose(0, true, secondPose, now + 3ms),
+           "publish a newer palm pose");
+    const auto betweenPolls = hub.readHandTracking(0, now + 4ms);
+    expect(betweenPolls.pose_fresh && !betweenPolls.joints_fresh && !betweenPolls.active,
+           "new palm pose cannot be combined with previous joint poll");
+    expect(hub.publishHandJoints(0, true, joints.data(), joints.size(), now + 5ms),
+           "publish joints paired with the newer palm pose");
+    expect(hub.readHandTracking(0, now + 6ms).active,
+           "paired fresh pose and joint channels restore active hand");
+}
+
 void testClearingControllerAndHandChannelsIsIndependent() {
     endxr::TrackingHub hub;
     const auto now = Clock::time_point{} + 50s;
@@ -211,6 +235,7 @@ int main() {
     testHandPoseAndJointNormalization();
     testChannelsExpireIndependently();
     testInvalidJointPayloadCannotPublishPartialData();
+    testNewPalmPoseInvalidatesPreviousJointSnapshot();
     testClearingControllerAndHandChannelsIsIndependent();
     testInvalidPoseClearsOnlyHandTracking();
     testCombinedSnapshotSharesOneSequenceBoundary();
