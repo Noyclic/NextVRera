@@ -39,6 +39,12 @@ struct HandTrackingSnapshot {
     TrackingClock::time_point joints_updated_at{};
 };
 
+struct TrackingSnapshot {
+    std::uint64_t sequence = 0;
+    ControllerSnapshot controller{};
+    HandTrackingSnapshot hand{};
+};
+
 /**
  * Thread-safe, platform-independent source of truth for left/right XR input.
  *
@@ -46,12 +52,6 @@ struct HandTrackingSnapshot {
  * update to one channel can never extend the lifetime of stale data in another.
  * The hub deliberately knows nothing about Android, JNI, Binder or OpenXR types.
  */
-struct TrackingSnapshot {
-    std::uint64_t sequence = 0;
-    ControllerSnapshot controller{};
-    HandTrackingSnapshot hand{};
-};
-
 class TrackingHub final {
 public:
     bool publishController(

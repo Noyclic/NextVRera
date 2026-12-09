@@ -107,6 +107,10 @@ void testInvalidJointPayloadCannotPublishPartialData() {
            "invalid joint data clears the previously published joint snapshot");
     expect(hub.readHandTracking(0, now + 3ms).pose_fresh,
            "invalid joint data does not corrupt the independent palm channel");
+    expect(!hub.publishHandJoints(0, true, joints.data(), joints.size() - 1, now + 4ms),
+           "reject a truncated 26-joint payload");
+    expect(!hub.readHandTracking(0, now + 5ms).active,
+           "truncated joint payload cannot publish a partial snapshot");
 }
 
 void testClearingControllerAndHandChannelsIsIndependent() {
