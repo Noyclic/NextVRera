@@ -1,5 +1,12 @@
 ## 2026-12-09
 
+### EndXR SpaceSystem — Stage 4
+- Extract rigid-pose validation, quaternion normalization, composition/inversion and LOCAL/VIEW/STAGE reference-frame conversion into a platform-independent shared SpaceSystem.
+- Validate and normalize reference-space and action-space offsets at creation; reject non-finite positions and degenerate quaternions instead of allowing malformed transforms into later locate calls.
+- Route `xrLocateSpace` reference-frame conversion through the shared transform system and require fresh head orientation for cross-frame VIEW transforms.
+- Keep the existing estimated stage-floor offset explicitly separate from calibrated floor tracking; no SLAM, metric 6DoF or room-boundary capability is claimed.
+- Add host-native SpaceSystem regression coverage and run it in CI with strict compiler warnings.
+
 ### EndXR InputRouter — Stage 3
 - Extract controller, hand-only and hybrid interaction routing into a platform-independent native InputRouter shared by the JNI/OpenXR runtime build and host tests.
 - Select an interaction profile only when its required input source is fresh: hand-interaction accepts a complete fresh hand sample, or a fresh palm pose paired with an active controller-style channel for joint-stream dropouts; controller-style profiles accept an active controller or a complete fresh hand sample for virtual emulation.

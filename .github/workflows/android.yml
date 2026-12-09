@@ -99,6 +99,16 @@ jobs:
             -o ci-results/endxr-input-router-tests
           ci-results/endxr-input-router-tests
 
+      - name: Run native EndXR SpaceSystem tests
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -pthread -Wall -Wextra -Werror \
+            -I app/src/main/cpp \
+            app/src/test/cpp/endxr_space_system_test.cpp \
+            app/src/main/cpp/endxr_space_system.cpp \
+            -o ci-results/endxr-space-system-tests
+          ci-results/endxr-space-system-tests
+
       - name: Run native OpenXR bootstrap tests
         run: |
           set -euo pipefail
@@ -110,6 +120,7 @@ jobs:
             app/src/main/cpp/endxr_runtime_core.cpp \
             app/src/main/cpp/endxr_tracking_hub.cpp \
             app/src/main/cpp/endxr_input_router.cpp \
+            app/src/main/cpp/endxr_space_system.cpp \
             -o ci-results/endxr-openxr-runtime-tests
           ci-results/endxr-openxr-runtime-tests
 

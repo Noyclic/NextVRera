@@ -151,3 +151,11 @@ Use separate checkpoints so a passing test cannot be mistaken for a later stage:
 - Preserve the working Sandbox, MediaPipe and CI paths.
 - Report runtime discovery, active-runtime selection, instance creation, session creation and frame rendering as distinct milestones.
 - Prefer test evidence over percentage-based completion estimates.
+
+
+### EndXR SpaceSystem — Stage 4
+- Keep pose math and reference-frame transforms in the platform-independent shared core; OpenXR frontend remains responsible for handles, session ownership, extension rules and Khronos result codes.
+- Validate finite positions and non-degenerate quaternions at reference/action-space creation, normalize accepted offsets once, and reject malformed poses with `XR_ERROR_POSE_INVALID`.
+- Resolve LOCAL, VIEW and STAGE/LOCAL_FLOOR reference frames through one shared transform path. Cross-frame VIEW conversion requires a fresh head orientation; same-frame LOCAL/VIEW/STAGE offset conversion does not fabricate tracking.
+- Stage origin remains a documented estimated floor offset from the runtime's configured eye-height constant. It is not physical floor calibration, room-scale tracking or metric 6DoF.
+- Add a strict host-native SpaceSystem test suite for quaternion normalization, invalid values, composition/inversion, cross-frame freshness and stage-origin policy.

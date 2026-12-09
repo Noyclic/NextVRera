@@ -6,6 +6,7 @@
 #include "endxr_runtime_core.hpp"
 #include "endxr_tracking_hub.hpp"
 #include "endxr_input_router.hpp"
+#include "endxr_space_system.hpp"
 
 #include <algorithm>
 #include <array>
@@ -271,6 +272,7 @@ const char* openXrTraceResultName(XrResult result);
 bool locateEstimatedHandPose(XrSpace_T* object, XrSpace_T* base, XrPosef* pose);
 XrPosef composePose(const XrPosef& parent, const XrPosef& child);
 XrPosef inversePose(const XrPosef& value);
+bool isValidRuntimePose(const XrPosef& value);
 constexpr XrSystemId kEndXrSystemId = 1;
 constexpr std::uint32_t kRecommendedEyeWidth = 960;
 constexpr std::uint32_t kRecommendedEyeHeight = 1080;
@@ -1533,8 +1535,13 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrCreateReferenceSpace(
     XrSpace_T* created = new (std::nothrow) XrSpace_T();
     if (created == nullptr) return XR_ERROR_OUT_OF_MEMORY;
     created->owner = session;
+    if (!isValidRuntimePose(createInfo->poseInReferenceSpace))
+        return XR_ERROR_POSE_INVALID;
     created->type = createInfo->referenceSpaceType;
-    created->poseInReferenceSpace = createInfo->poseInReferenceSpace;
+    endxr::SpacePose normalizedOffset{};
+    if (!endxr::normalizeSpacePose(toSpacePose(createInfo->poseInReferenceSpace), &normalizedOffset))
+        return XR_ERROR_POSE_INVALID;
+    created->poseInReferenceSpace = fromSpacePose(normalizedOffset);
     const XrSpace handle = makeSpaceHandle(created);
     {
         std::lock_guard<std::mutex> lock(g_spaceMutex);
@@ -1608,29 +1615,28 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrLocateSpace(
         return XR_ERROR_REFERENCE_SPACE_UNSUPPORTED;
     }
 
-    const bool involvesView =
-        object->type == XR_REFERENCE_SPACE_TYPE_VIEW ||
-        base->type == XR_REFERENCE_SPACE_TYPE_VIEW;
     const bool sameReferenceType = object->type == base->type;
-    XrPosef viewInLocal = identity;
-    if (involvesView && !sameReferenceType &&
-        !readFreshHeadOrientation(&viewInLocal.orientation)) {
+    XrQuaternionf viewOrientation{};
+    const bool viewOrientationValid = !(
+        (object->type == XR_REFERENCE_SPACE_TYPE_VIEW ||
+         base->type == XR_REFERENCE_SPACE_TYPE_VIEW) &&
+        !sameReferenceType
+    ) || readFreshHeadOrientation(&viewOrientation);
+    if (!viewOrientationValid) return XR_SUCCESS;
+    const auto toKind = [&](XrReferenceSpaceType type) {
+        if (type == XR_REFERENCE_SPACE_TYPE_VIEW) return endxr::SpaceReferenceKind::View;
+        if (isFloorSpace(type)) return endxr::SpaceReferenceKind::Stage;
+        return endxr::SpaceReferenceKind::Local;
+    };
+    endxr::SpacePose located{};
+    if (!endxr::locateReferenceSpace(
+            toKind(object->type), toSpacePose(object->poseInReferenceSpace),
+            toKind(base->type), toSpacePose(base->poseInReferenceSpace),
+            viewOrientationValid, {viewOrientation.x,viewOrientation.y,viewOrientation.z,viewOrientation.w},
+            kDefaultStageEyeHeightMeters, &located)) {
         return XR_SUCCESS;
     }
-
-    const XrPosef stageInLocal{
-        {0.0f, 0.0f, 0.0f, 1.0f},
-        {0.0f, -kDefaultStageEyeHeightMeters, 0.0f}
-    };
-    const auto spaceInLocal = [&](const XrSpace_T* value) {
-        const XrPosef frame = value->type == XR_REFERENCE_SPACE_TYPE_VIEW
-            ? viewInLocal
-            : (isFloorSpace(value->type) ? stageInLocal : identity);
-        return composePose(frame, value->poseInReferenceSpace);
-    };
-    const XrPosef objectInLocal = spaceInLocal(object);
-    const XrPosef baseInLocal = spaceInLocal(base);
-    location->pose = composePose(inversePose(baseInLocal), objectInLocal);
+    location->pose = fromSpacePose(located);
     if (sameReferenceType) {
         location->locationFlags =
             XR_SPACE_LOCATION_POSITION_VALID_BIT |
@@ -2519,24 +2525,24 @@ XrVector3f rotateVector(const XrQuaternionf& orientation, const XrVector3f& valu
     };
 }
 
-XrPosef composePose(const XrPosef& parent, const XrPosef& child) {
-    const XrQuaternionf orientation = normalizedQuaternion(parent.orientation);
-    const XrVector3f offset = rotateVector(orientation, child.position);
-    return {
-        multiplyQuaternion(orientation, child.orientation),
-        {
-            parent.position.x + offset.x,
-            parent.position.y + offset.y,
-            parent.position.z + offset.z
-        }
-    };
+namespace {
+endxr::SpacePose toSpacePose(const XrPosef& value) {
+    return {{value.orientation.x,value.orientation.y,value.orientation.z,value.orientation.w},
+            {value.position.x,value.position.y,value.position.z}};
 }
-
+XrPosef fromSpacePose(const endxr::SpacePose& value) {
+    return {{value.orientation.x,value.orientation.y,value.orientation.z,value.orientation.w},
+            {value.position.x,value.position.y,value.position.z}};
+}
+}
+bool isValidRuntimePose(const XrPosef& value) {
+    return endxr::isValidSpacePose(toSpacePose(value));
+}
+XrPosef composePose(const XrPosef& parent,const XrPosef& child) {
+    return fromSpacePose(endxr::composeSpacePose(toSpacePose(parent),toSpacePose(child)));
+}
 XrPosef inversePose(const XrPosef& value) {
-    const XrQuaternionf q = normalizedQuaternion(value.orientation);
-    const XrQuaternionf inverse{-q.x, -q.y, -q.z, q.w};
-    const XrVector3f negative{-value.position.x, -value.position.y, -value.position.z};
-    return {inverse, rotateVector(inverse, negative)};
+    return fromSpacePose(endxr::inverseSpacePose(toSpacePose(value)));
 }
 
 ResolvedActionPose resolveActionPose(
@@ -3589,7 +3595,16 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrCreateActionSpace(
     created->isActionSpace = true;
     created->action = createInfo->action;
     created->actionSubactionPath = createInfo->subactionPath;
-    created->poseInReferenceSpace = createInfo->poseInActionSpace;
+    if (!isValidRuntimePose(createInfo->poseInActionSpace)) {
+        delete created;
+        return XR_ERROR_POSE_INVALID;
+    }
+    endxr::SpacePose normalizedOffset{};
+    if (!endxr::normalizeSpacePose(toSpacePose(createInfo->poseInActionSpace), &normalizedOffset)) {
+        delete created;
+        return XR_ERROR_POSE_INVALID;
+    }
+    created->poseInReferenceSpace = fromSpacePose(normalizedOffset);
     const XrSpace handle = makeSpaceHandle(created);
     {
         std::lock_guard<std::mutex> lock(g_spaceMutex);
