@@ -272,9 +272,17 @@ const char* openXrTraceResultName(XrResult result);
 bool locateEstimatedHandPose(XrSpace_T* object, XrSpace_T* base, XrPosef* pose);
 XrPosef composePose(const XrPosef& parent, const XrPosef& child);
 XrPosef inversePose(const XrPosef& value);
-bool isValidRuntimePose(const XrPosef& value);
-endxr::SpacePose toSpacePose(const XrPosef& value);
-XrPosef fromSpacePose(const endxr::SpacePose& value);
+endxr::SpacePose toSpacePose(const XrPosef& value) {
+    return {{value.orientation.x,value.orientation.y,value.orientation.z,value.orientation.w},
+            {value.position.x,value.position.y,value.position.z}};
+}
+XrPosef fromSpacePose(const endxr::SpacePose& value) {
+    return {{value.orientation.x,value.orientation.y,value.orientation.z,value.orientation.w},
+            {value.position.x,value.position.y,value.position.z}};
+}
+bool isValidRuntimePose(const XrPosef& value) {
+    return endxr::isValidSpacePose(toSpacePose(value));
+}
 constexpr XrSystemId kEndXrSystemId = 1;
 constexpr std::uint32_t kRecommendedEyeWidth = 960;
 constexpr std::uint32_t kRecommendedEyeHeight = 1080;
