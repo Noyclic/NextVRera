@@ -1,9 +1,18 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(questphonexr_native LANGUAGES CXX)
 
+add_library(endxr_core STATIC
+    endxr_runtime_core.cpp
+    endxr_tracking_hub.cpp
+    endxr_input_router.cpp
+    endxr_space_system.cpp
+)
+target_include_directories(endxr_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(endxr_core PUBLIC cxx_std_17)
+set_target_properties(endxr_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 add_library(questphonexr_native SHARED
     vulkan_probe.cpp
-    endxr_runtime_core.cpp
     endxr_runtime_jni.cpp
     endxr_openxr_android_self_test.cpp
 )
@@ -41,6 +50,7 @@ target_link_libraries(
     ${gles-lib}
     ${android-log-lib}
     ${dl-lib}
+    endxr_core
 )
 
 
@@ -59,7 +69,7 @@ target_compile_options(endxr_openxr PRIVATE
     $<$<CONFIG:Debug>:-O2>
     $<$<NOT:$<CONFIG:Debug>>:-O3>
 )
-target_link_libraries(endxr_openxr PRIVATE ${egl-lib} ${gles-lib} ${android-log-lib})
+target_link_libraries(endxr_openxr PRIVATE endxr_core ${egl-lib} ${gles-lib} ${android-log-lib})
 target_link_libraries(questphonexr_native PRIVATE endxr_openxr)
 set_target_properties(endxr_openxr PROPERTIES
     OUTPUT_NAME "endxr_openxr"

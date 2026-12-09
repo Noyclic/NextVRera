@@ -1,0 +1,245 @@
+#include "endxr_tracking_hub.hpp"
+
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <thread>
+
+namespace {
+void expect(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAILED: " << message << '\n';
+        std::exit(1);
+    }
+}
+
+using Clock = endxr::TrackingClock;
+using namespace std::chrono_literals;
+
+std::array<float, endxr::kTrackingJointFloatCount> validJoints() {
+    std::array<float, endxr::kTrackingJointFloatCount> values{};
+    for (std::size_t joint = 0; joint < endxr::kTrackingJointCount; ++joint) {
+        const std::size_t offset = joint * 8;
+        values[offset] = 0.01f;
+        values[offset + 1] = -0.02f;
+        values[offset + 2] = 0.03f;
+        values[offset + 3] = 0.012f;
+        values[offset + 7] = 1.0f;
+    }
+    return values;
+}
+
+std::array<float, 7> validPose() {
+    return {0.1f, 0.2f, -1.0f, 0.0f, 0.0f, 0.0f, 1.2f};
+}
+
+void testControllerSanitizationAndPerHandFreshness() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 10s;
+    expect(hub.publishController(
+        0, true, 1.4f, -0.5f, std::numeric_limits<float>::infinity(), -0.25f, 7, now
+    ), "publish left controller sample");
+    const auto left = hub.readController(0, now + 100ms);
+    expect(left.active, "left controller sample is active");
+    expect(left.trigger == 1.0f && left.grip == 0.0f, "trigger and grip are clamped");
+    expect(left.stick_x == 0.0f && left.stick_y == -0.25f,
+           "non-finite stick input is neutral and finite stick input is retained");
+    expect(left.buttons == 7, "button mask is retained");
+    expect(!hub.readController(1, now + 100ms).active, "right hand remains independent");
+    expect(!hub.readController(0, now + 301ms).active, "controller input expires after 300 ms");
+    expect(!hub.publishController(2, true, 0, 0, 0, 0, 0, now),
+           "reject an out-of-range hand index");
+}
+
+void testHandPoseAndJointNormalization() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 20s;
+    const auto pose = validPose();
+    auto joints = validJoints();
+    expect(hub.publishHandPose(0, true, pose, now), "publish a valid palm pose");
+    expect(hub.publishHandJoints(0, true, joints.data(), joints.size(), now + 5ms),
+           "publish a valid 26-joint sample");
+    const auto sample = hub.readHandTracking(0, now + 100ms);
+    expect(sample.active && sample.pose_fresh && sample.joints_fresh,
+           "fresh pose and joint channels form an active hand sample");
+    expect(std::abs(sample.palm_orientation[3] - 1.0f) < 0.0001f,
+           "palm quaternion is normalized");
+    expect(std::abs(sample.joints[7] - 1.0f) < 0.0001f,
+           "joint quaternion is normalized independently");
+    expect(sample.joints.size() == endxr::kTrackingJointFloatCount,
+           "sample retains all 26 eight-float joint records");
+    expect(!hub.readHandTracking(1, now + 100ms).active,
+           "unpublished right hand remains inactive");
+}
+
+void testChannelsExpireIndependently() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 30s;
+    const auto pose = validPose();
+    auto joints = validJoints();
+    expect(hub.publishHandPose(0, true, pose, now), "publish palm pose");
+    expect(hub.publishHandJoints(0, true, joints.data(), joints.size(), now + 10ms),
+           "publish joints");
+    expect(hub.publishController(0, true, 0.8f, 0.4f, 0, 0, 0, now + 290ms),
+           "refresh controller channel only");
+    expect(hub.readController(0, now + 300ms).active,
+           "refreshed controller channel is still fresh");
+    const auto hand = hub.readHandTracking(0, now + 311ms);
+    expect(!hand.active && !hand.pose_fresh,
+           "fresh controller input cannot keep an old palm pose alive");
+    expect(!hand.joints_fresh, "old hand joints expire independently too");
+}
+
+void testInvalidJointPayloadCannotPublishPartialData() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 40s;
+    const auto pose = validPose();
+    auto joints = validJoints();
+    expect(hub.publishHandPose(0, true, pose, now), "publish palm pose");
+    expect(hub.publishHandJoints(0, true, joints.data(), joints.size(), now + 1ms),
+           "publish original joint sample");
+    joints[13] = std::numeric_limits<float>::quiet_NaN();
+    expect(!hub.publishHandJoints(0, true, joints.data(), joints.size(), now + 2ms),
+           "reject a joint sample containing NaN");
+    expect(!hub.readHandTracking(0, now + 3ms).active,
+           "invalid joint data clears the previously published joint snapshot");
+    expect(hub.readHandTracking(0, now + 3ms).pose_fresh,
+           "invalid joint data does not corrupt the independent palm channel");
+    expect(!hub.publishHandJoints(0, true, joints.data(), joints.size() - 1, now + 4ms),
+           "reject a truncated 26-joint payload");
+    expect(!hub.readHandTracking(0, now + 5ms).active,
+           "truncated joint payload cannot publish a partial snapshot");
+}
+
+void testNewPalmPoseInvalidatesPreviousJointSnapshot() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 45s;
+    const auto firstPose = validPose();
+    auto secondPose = validPose();
+    secondPose[0] += 0.02f;
+    auto joints = validJoints();
+    expect(hub.publishHandPose(0, true, firstPose, now), "publish initial palm pose");
+    expect(hub.publishHandJoints(0, true, joints.data(), joints.size(), now + 1ms),
+           "publish joints matching initial pose");
+    expect(hub.readHandTracking(0, now + 2ms).active,
+           "matching pose and joint channels form active hand");
+
+    expect(hub.publishHandPose(0, true, secondPose, now + 3ms),
+           "publish a newer palm pose");
+    const auto betweenPolls = hub.readHandTracking(0, now + 4ms);
+    expect(betweenPolls.pose_fresh && !betweenPolls.joints_fresh && !betweenPolls.active,
+           "new palm pose cannot be combined with previous joint poll");
+    expect(hub.publishHandJoints(0, true, joints.data(), joints.size(), now + 5ms),
+           "publish joints paired with the newer palm pose");
+    expect(hub.readHandTracking(0, now + 6ms).active,
+           "paired fresh pose and joint channels restore active hand");
+}
+
+void testClearingControllerAndHandChannelsIsIndependent() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 50s;
+    const auto pose = validPose();
+    auto joints = validJoints();
+    expect(hub.publishController(0, true, 0.7f, 0.2f, 0, 0, 1, now),
+           "publish controller");
+    expect(hub.publishHandPose(0, true, pose, now), "publish pose");
+    expect(hub.publishHandJoints(0, true, joints.data(), joints.size(), now),
+           "publish joints");
+
+    hub.clearControllers(now + 1ms);
+    expect(!hub.readController(0, now + 2ms).active, "controller clear removes buttons and axes");
+    expect(hub.readHandTracking(0, now + 2ms).active,
+           "controller clear does not remove independent hand tracking");
+
+    expect(hub.publishController(0, true, 0.5f, 0.1f, 0, 0, 0, now + 3ms),
+           "republish controller");
+    hub.clearHandPoses(now + 4ms);
+    expect(hub.readController(0, now + 5ms).active,
+           "hand pose clear leaves controller input intact");
+    expect(!hub.readHandTracking(0, now + 5ms).active,
+           "hand pose clear invalidates palm and joint data");
+}
+
+void testInvalidPoseClearsOnlyHandTracking() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 60s;
+    const auto pose = validPose();
+    auto joints = validJoints();
+    expect(hub.publishController(1, true, 0.9f, 0.8f, 0, 0, 3, now),
+           "publish independent controller");
+    expect(hub.publishHandPose(1, true, pose, now), "publish valid palm pose");
+    expect(hub.publishHandJoints(1, true, joints.data(), joints.size(), now),
+           "publish valid joints");
+    auto badPose = pose;
+    badPose[2] = 0.0f;
+    expect(!hub.publishHandPose(1, true, badPose, now + 1ms),
+           "reject a palm pose outside the accepted tracking volume");
+    expect(!hub.readHandTracking(1, now + 2ms).active,
+           "invalid palm pose clears hand joints too");
+    expect(hub.readController(1, now + 2ms).active,
+           "invalid hand tracking does not erase controller channels");
+}
+
+void testCombinedSnapshotSharesOneSequenceBoundary() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 65s;
+    const auto pose = validPose();
+    auto joints = validJoints();
+    expect(hub.publishController(0, true, 0.6f, 0.3f, 0.1f, 0.2f, 5, now),
+           "publish controller before combined snapshot");
+    expect(hub.publishHandPose(0, true, pose, now + 1ms),
+           "publish pose before combined snapshot");
+    expect(hub.publishHandJoints(0, true, joints.data(), joints.size(), now + 2ms),
+           "publish joints before combined snapshot");
+    const auto snapshot = hub.readSnapshot(0, now + 3ms);
+    expect(snapshot.controller.active && snapshot.hand.active,
+           "combined snapshot contains both independently fresh channels");
+    expect(snapshot.sequence == snapshot.hand.sequence,
+           "combined snapshot exposes one aggregate sequence boundary");
+    expect(snapshot.controller.sequence < snapshot.sequence,
+           "aggregate sequence includes hand-channel publication after controller input");
+}
+
+void testConcurrentLeftAndRightPublication() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 70s;
+    constexpr int kUpdates = 5000;
+    std::thread left([&] {
+        for (int i = 0; i < kUpdates; ++i) {
+            hub.publishController(0, true, 0.5f, 0.25f, 0.1f, -0.1f, 1, now + i * 1us);
+        }
+    });
+    std::thread right([&] {
+        for (int i = 0; i < kUpdates; ++i) {
+            hub.publishController(1, true, 0.75f, 0.5f, -0.1f, 0.1f, 2, now + i * 1us);
+        }
+    });
+    left.join();
+    right.join();
+    const auto leftResult = hub.readController(0, now + 10ms);
+    const auto rightResult = hub.readController(1, now + 10ms);
+    expect(leftResult.active && rightResult.active,
+           "both concurrent hand publishers preserve an active final snapshot");
+    expect(leftResult.sequence == static_cast<std::uint64_t>(kUpdates) &&
+           rightResult.sequence == static_cast<std::uint64_t>(kUpdates),
+           "per-hand update sequences remain monotonic and independent");
+    expect(leftResult.buttons == 1 && rightResult.buttons == 2,
+           "concurrent publishers never cross left/right input state");
+}
+} // namespace
+
+int main() {
+    testControllerSanitizationAndPerHandFreshness();
+    testHandPoseAndJointNormalization();
+    testChannelsExpireIndependently();
+    testInvalidJointPayloadCannotPublishPartialData();
+    testNewPalmPoseInvalidatesPreviousJointSnapshot();
+    testClearingControllerAndHandChannelsIsIndependent();
+    testInvalidPoseClearsOnlyHandTracking();
+    testCombinedSnapshotSharesOneSequenceBoundary();
+    testConcurrentLeftAndRightPublication();
+    std::cout << "EndXR TrackingHub: all native tests passed.\n";
+    return 0;
+}

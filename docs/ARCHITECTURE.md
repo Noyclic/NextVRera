@@ -52,6 +52,27 @@ The current implementation includes:
 
 The Sandbox has exercised its own stereo projection path. That proves the in-process diagnostic path, not that a separate game can render through GVXRS Mobile.
 
+
+### Shared EndXR session/frame core
+
+The loader-facing OpenXR session frontend and the in-app JNI lifecycle bridge use the same platform-independent `RuntimeCore` implementation. Each OpenXR session owns an independent core instance; the JNI bridge retains its legacy single-session facade. The core owns session lifecycle, frame identity, wait/begin/end phase validation and prediction arithmetic. OpenXR still owns Khronos handles, event delivery, extension semantics, graphics resources and GLES composition. This is staged convergence, not yet a complete runtime-wide Core or a system compositor.
+
+The core is built as a position-independent static target and linked into both Android shared libraries. Host tests compile the same core source into the OpenXR runtime test so session/frame behavior is exercised without Android or EGL. Keep OpenXR-specific validation at the frontend boundary and never allow the core to fabricate graphics or tracking capabilities.
+
+### EndXR TrackingHub — Stage 2
+
+The loader-facing OpenXR frontend no longer owns a parallel global controller/hand input cache. A platform-independent `TrackingHub` stores left and right controller samples, estimated palm poses, and 26-joint samples behind one synchronized snapshot boundary. JNI/ContentProvider polling remains an input producer; OpenXR action and hand-location calls remain consumers.
+
+Freshness is tracked independently for controller controls, palm pose, and the joint buffer. A new trigger sample cannot extend the lifetime of old hand joints, and a delayed joint update cannot revive an expired palm pose. The 300 ms acceptance window, finite-value/range checks, quaternion normalization, and 26 × 8 joint contract are covered by host-native tests. The hub has no Android, JNI, Binder, EGL, or Khronos dependency. Every new palm pose also invalidates the previous joint buffer until the matching joint payload arrives, so adjacent provider polls cannot be combined into a geometrically inconsistent hand.
+
+### EndXR InputRouter — Stage 3
+
+The platform-independent `InputRouter` owns interaction-profile priority, source availability, binding-component interpretation and controller/hand/hybrid action routing. The OpenXR frontend continues to own Khronos path handles, action-set/session validation, and conversion to OpenXR structures; it passes only validated bindings and synchronized input frames to the router.
+
+Controller-style profiles can be driven by either a fresh controller channel or a complete fresh hand sample, allowing standard Touch bindings to be emulated for hand-only applications; this is a virtual mapping, not a claim that physical controllers are attached. `/interaction_profiles/ext/hand_interaction_ext` is available with a complete fresh hand sample, or with a fresh palm pose plus an active controller-style sample during joint-stream dropouts. The upstream controller-style trigger/grip values remain authoritative in hybrid mode; only hand-only mode derives pinch and grasp from the 26-joint sample. The index-point gesture remains separate. A fresh palm pose can activate pose actions without requiring `controller.active`.
+
+Hand-only input does not synthesize physical thumbsticks or face buttons. Physical controller inputs remain routed only when the controller channel is active. The router is a mapping layer, not Android-wide gamepad capture, input injection, a 6DoF tracker, or a claim of third-party game compatibility.
+
 ### External OpenXR client probe
 
 The `runtime-client-probe` module is a separate Android package. It uses the official Khronos Android OpenXR loader to test the boundary between an external app and GVXRS Mobile.
@@ -130,3 +151,11 @@ Use separate checkpoints so a passing test cannot be mistaken for a later stage:
 - Preserve the working Sandbox, MediaPipe and CI paths.
 - Report runtime discovery, active-runtime selection, instance creation, session creation and frame rendering as distinct milestones.
 - Prefer test evidence over percentage-based completion estimates.
+
+
+### EndXR SpaceSystem — Stage 4
+- Keep pose math and reference-frame transforms in the platform-independent shared core; OpenXR frontend remains responsible for handles, session ownership, extension rules and Khronos result codes.
+- Validate finite positions and non-degenerate quaternions at reference/action-space creation, normalize accepted offsets once, and reject malformed poses with `XR_ERROR_POSE_INVALID`.
+- Resolve LOCAL, VIEW and STAGE/LOCAL_FLOOR reference frames through one shared transform path. Cross-frame VIEW conversion requires a fresh head orientation; same-frame LOCAL/VIEW/STAGE offset conversion does not fabricate tracking.
+- Stage origin remains a documented estimated floor offset from the runtime's configured eye-height constant. It is not physical floor calibration, room-scale tracking or metric 6DoF.
+- Add a strict host-native SpaceSystem test suite for quaternion normalization, invalid values, composition/inversion, cross-frame freshness and stage-origin policy.
