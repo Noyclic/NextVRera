@@ -1532,11 +1532,11 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrCreateReferenceSpace(
         !localFloorAllowed) {
         return XR_ERROR_REFERENCE_SPACE_UNSUPPORTED;
     }
+    if (!isValidRuntimePose(createInfo->poseInReferenceSpace))
+        return XR_ERROR_POSE_INVALID;
     XrSpace_T* created = new (std::nothrow) XrSpace_T();
     if (created == nullptr) return XR_ERROR_OUT_OF_MEMORY;
     created->owner = session;
-    if (!isValidRuntimePose(createInfo->poseInReferenceSpace))
-        return XR_ERROR_POSE_INVALID;
     created->type = createInfo->referenceSpaceType;
     endxr::SpacePose normalizedOffset{};
     if (!endxr::normalizeSpacePose(toSpacePose(createInfo->poseInReferenceSpace), &normalizedOffset))

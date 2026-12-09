@@ -436,6 +436,18 @@ void testGlesSessionSwapchainAndFrameLifecycle() {
     referenceInfo.type = XR_TYPE_REFERENCE_SPACE_CREATE_INFO;
     referenceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
     referenceInfo.poseInReferenceSpace.orientation.w = 1.0f;
+    XrSpace invalidSpace = XR_NULL_HANDLE;
+    XrReferenceSpaceCreateInfo invalidReferenceInfo = referenceInfo;
+    invalidReferenceInfo.poseInReferenceSpace.position.x =
+        std::numeric_limits<float>::quiet_NaN();
+    expect(createReferenceSpace(session, &invalidReferenceInfo, &invalidSpace) ==
+               XR_ERROR_POSE_INVALID && invalidSpace == XR_NULL_HANDLE,
+           "reject non-finite reference-space offset");
+    invalidReferenceInfo = referenceInfo;
+    invalidReferenceInfo.poseInReferenceSpace.orientation = {0.0f,0.0f,0.0f,0.0f};
+    expect(createReferenceSpace(session, &invalidReferenceInfo, &invalidSpace) ==
+               XR_ERROR_POSE_INVALID && invalidSpace == XR_NULL_HANDLE,
+           "reject degenerate reference-space orientation");
     XrSpace localSpace = XR_NULL_HANDLE;
     expect(createReferenceSpace(session, &referenceInfo, &localSpace) == XR_SUCCESS,
            "create a local space for external head orientation tests");
