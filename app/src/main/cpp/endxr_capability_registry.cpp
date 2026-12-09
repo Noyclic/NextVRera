@@ -83,7 +83,9 @@ bool CapabilityRegistry::publish(
     std::lock_guard<std::mutex> lock(mutex_);
     const std::size_t index = indexOf(id);
     CapabilityRecord& evidence = snapshot_.evidence[index][indexOf(source)];
-    if (evidence.source == source && observedAtNs != 0 && evidence.observed_at_ns > observedAtNs) return false;
+    // A zero timestamp means the caller has no ordering clock. It must not bypass
+    // ordering once this source has published a timestamped observation.
+    if (evidence.source == source && evidence.observed_at_ns > observedAtNs) return false;
     ++snapshot_.sequence;
     if (snapshot_.sequence == 0) ++snapshot_.sequence;
     const CapabilityRecord accepted{id, state, source, reason, version, observedAtNs, snapshot_.sequence, verified};
