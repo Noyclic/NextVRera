@@ -113,7 +113,7 @@ void CapabilityRegistry::resetDynamic() {
     for (CapabilityRecord& record : snapshot_.records) {
         if (isDynamic(record.source)) {
             const CapabilityId id = record.id;
-            record = hardwareFacts_[indexOf(id)];
+            record = staticFacts_[indexOf(id)];
             record.id = id;
         }
     }
