@@ -250,7 +250,7 @@ class AppNavigationSmokeTest {
 
         // Android 15 may show this education overlay on every transition into
         // immersive mode, including when the OpenXR diagnostic returns to Sandbox.
-        dismissImmersiveModePrompt(device)
+        dismissImmersiveModePrompt(device, 5_000)
 
         // The status label includes a human-readable summary after the PASS prefix.
         // Match the prefix rather than requiring the whole TextView to equal it.
@@ -568,9 +568,12 @@ class AppNavigationSmokeTest {
         )
     }
 
-    private fun dismissImmersiveModePrompt(device: UiDevice) {
+    private fun dismissImmersiveModePrompt(
+        device: UiDevice,
+        waitForPromptMs: Long = 1_000
+    ) {
         val prompt = By.text("Got it")
-        if (!device.wait(Until.hasObject(prompt), 1_000)) return
+        if (!device.wait(Until.hasObject(prompt), waitForPromptMs)) return
 
         device.findObject(prompt)?.click()
         assertTrue(
