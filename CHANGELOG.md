@@ -1,5 +1,10 @@
 ## 2026-12-09
 
+### Android 15 Sandbox smoke-test recovery
+- Reuse one explicit immersive-mode education-overlay handler at Sandbox entry and after the loader-facing OpenXR probe returns.
+- Recheck and dismiss the Android 15 “Got it” system sheet before interacting with the tracking-provider selector, then verify the Sandbox settings panel is restored.
+- Keep the failure tied to the actual system overlay instead of retrying or weakening the OpenXR runtime assertions.
+
 ### EndXR shared authoritative session/frame core — Stage 1
 - Extract the platform-independent RuntimeCore implementation into a reusable position-independent target linked by both the JNI lifecycle bridge and loader-facing OpenXR runtime.
 - Give each OpenXR session its own core instance and route session lifecycle plus wait/begin/end frame transitions through the shared state machine.
