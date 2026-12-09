@@ -90,8 +90,9 @@ bool CapabilityRegistry::publish(
     if (snapshot_.sequence == 0) ++snapshot_.sequence;
     current = CapabilityRecord{id, state, source, reason, version,
                                 observedAtNs, snapshot_.sequence, verified};
-    if (source == CapabilitySource::HardwareProbe) {
-        hardwareFacts_[index] = current;
+    if (source == CapabilitySource::HardwareProbe ||
+        source == CapabilitySource::BuildConfiguration) {
+        staticFacts_[index] = current;
     }
     return true;
 }
