@@ -40,6 +40,8 @@ int main() {
                             CapabilitySource::RuntimeEnumeration,
                             CapabilityReason::NotAdvertised, 0, 110));
     assert(registry.read(CapabilityId::Vulkan).state == CapabilityState::Unavailable);
+    assert(registry.readEvidence(CapabilityId::Vulkan, CapabilitySource::HardwareProbe).state == CapabilityState::Detected);
+    assert(registry.readEvidence(CapabilityId::Vulkan, CapabilitySource::RuntimeEnumeration).state == CapabilityState::Unavailable);
 
     // Advertised, enabled and active are separate explicit observations.
     assert(registry.publish(CapabilityId::HandTracking, CapabilityState::Advertised,
@@ -87,6 +89,8 @@ int main() {
     assert(registry.read(CapabilityId::HandTracking).state == CapabilityState::Unknown);
     assert(registry.read(CapabilityId::ControllerInput).state == CapabilityState::Unknown);
     assert(registry.read(CapabilityId::Vulkan).state == CapabilityState::Detected);
+    assert(registry.readEvidence(CapabilityId::Vulkan, CapabilitySource::HardwareProbe).state == CapabilityState::Detected);
+    assert(registry.readEvidence(CapabilityId::Vulkan, CapabilitySource::RuntimeEnumeration).state == CapabilityState::Unknown);
     assert(registry.read(CapabilityId::StereoProjection).state == CapabilityState::Implemented);
     assert(registry.read(CapabilityId::StereoProjection).source == CapabilitySource::BuildConfiguration);
 

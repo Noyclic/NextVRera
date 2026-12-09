@@ -2,9 +2,8 @@
 
 namespace endxr {
 namespace {
-constexpr std::size_t indexOf(CapabilityId id) {
-    return static_cast<std::size_t>(id);
-}
+constexpr std::size_t indexOf(CapabilityId id) { return static_cast<std::size_t>(id); }
+constexpr std::size_t indexOf(CapabilitySource source) { return static_cast<std::size_t>(source); }
 
 bool isDynamic(CapabilitySource source) {
     return source == CapabilitySource::RuntimeEnumeration ||
@@ -48,7 +47,12 @@ const char* capabilityStateName(CapabilityState state) {
 
 CapabilityRegistry::CapabilityRegistry() {
     for (std::size_t i = 0; i < snapshot_.records.size(); ++i) {
-        snapshot_.records[i].id = static_cast<CapabilityId>(i);
+        const auto id = static_cast<CapabilityId>(i);
+        snapshot_.records[i].id = id;
+        for (std::size_t source = 0; source < snapshot_.evidence[i].size(); ++source) {
+            snapshot_.evidence[i][source].id = id;
+            snapshot_.evidence[i][source].source = static_cast<CapabilitySource>(source);
+        }
     }
 }
 
@@ -57,7 +61,7 @@ bool CapabilityRegistry::validPublication(
     CapabilityReason reason, bool verified
 ) {
     if (indexOf(id) >= indexOf(CapabilityId::Count) ||
-        source == CapabilitySource::None) return false;
+        source == CapabilitySource::None || indexOf(source) >= indexOf(CapabilitySource::Count)) return false;
     if (state == CapabilityState::Active && !verified) return false;
     if ((state == CapabilityState::Detected && source != CapabilitySource::HardwareProbe) ||
         (state == CapabilityState::Advertised && source != CapabilitySource::RuntimeEnumeration) ||
@@ -78,22 +82,13 @@ bool CapabilityRegistry::publish(
     if (!validPublication(id, state, source, reason, verified)) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     const std::size_t index = indexOf(id);
-    CapabilityRecord& current = snapshot_.records[index];
-
-    // Do not let an older observation overwrite a newer observation from the
-    // same evidence source. Different sources may legitimately report separate
-    // layers (e.g. hardware detected vs runtime advertised).
-    if (current.source == source && observedAtNs != 0 &&
-        current.observed_at_ns > observedAtNs) return false;
-
+    CapabilityRecord& evidence = snapshot_.evidence[index][indexOf(source)];
+    if (evidence.source == source && observedAtNs != 0 && evidence.observed_at_ns > observedAtNs) return false;
     ++snapshot_.sequence;
     if (snapshot_.sequence == 0) ++snapshot_.sequence;
-    current = CapabilityRecord{id, state, source, reason, version,
-                                observedAtNs, snapshot_.sequence, verified};
-    if (source == CapabilitySource::HardwareProbe ||
-        source == CapabilitySource::BuildConfiguration) {
-        staticFacts_[index] = current;
-    }
+    const CapabilityRecord accepted{id, state, source, reason, version, observedAtNs, snapshot_.sequence, verified};
+    evidence = accepted;
+    snapshot_.records[index] = accepted;
     return true;
 }
 
@@ -103,6 +98,13 @@ CapabilityRecord CapabilityRegistry::read(CapabilityId id) const {
     return snapshot_.records[indexOf(id)];
 }
 
+CapabilityRecord CapabilityRegistry::readEvidence(CapabilityId id, CapabilitySource source) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (indexOf(id) >= snapshot_.evidence.size() || source == CapabilitySource::None ||
+        indexOf(source) >= indexOf(CapabilitySource::Count)) return CapabilityRecord{};
+    return snapshot_.evidence[indexOf(id)][indexOf(source)];
+}
+
 CapabilitySnapshot CapabilityRegistry::snapshot() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return snapshot_;
@@ -110,12 +112,23 @@ CapabilitySnapshot CapabilityRegistry::snapshot() const {
 
 void CapabilityRegistry::resetDynamic() {
     std::lock_guard<std::mutex> lock(mutex_);
-    for (CapabilityRecord& record : snapshot_.records) {
-        if (isDynamic(record.source)) {
-            const CapabilityId id = record.id;
-            record = staticFacts_[indexOf(id)];
-            record.id = id;
+    for (std::size_t i = 0; i < snapshot_.evidence.size(); ++i) {
+        for (std::size_t source = 0; source < snapshot_.evidence[i].size(); ++source) {
+            const auto sourceId = static_cast<CapabilitySource>(source);
+            if (isDynamic(sourceId)) {
+                auto& record = snapshot_.evidence[i][source];
+                record = CapabilityRecord{};
+                record.id = static_cast<CapabilityId>(i);
+                record.source = sourceId;
+            }
         }
+        CapabilityRecord summary{};
+        summary.id = static_cast<CapabilityId>(i);
+        const auto hw = indexOf(CapabilitySource::HardwareProbe);
+        const auto build = indexOf(CapabilitySource::BuildConfiguration);
+        if (snapshot_.evidence[i][hw].state != CapabilityState::Unknown) summary = snapshot_.evidence[i][hw];
+        else if (snapshot_.evidence[i][build].state != CapabilityState::Unknown) summary = snapshot_.evidence[i][build];
+        snapshot_.records[i] = summary;
     }
     ++snapshot_.sequence;
     if (snapshot_.sequence == 0) ++snapshot_.sequence;

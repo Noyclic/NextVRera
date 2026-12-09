@@ -1,5 +1,11 @@
 ## 2026-12-09
 
+### EndXR CapabilityRegistry — source-layer evidence retention
+- Preserve independent evidence records per capability and source alongside the latest-observation summary.
+- Apply stale-observation ordering per source and clear only dynamic evidence during reset.
+- Rebuild summary records from retained hardware/build facts and test simultaneous hardware detection plus runtime unavailability.
+
+
 ### EndXR CapabilityRegistry — Stage 5 compile correction
 - Fix dynamic reset to restore the retained `staticFacts_` record array; the previous identifier did not exist and prevented native compilation.
 - Keep hardware-probe and build-configuration evidence available after runtime observations are cleared.

@@ -40,7 +40,8 @@ enum class CapabilitySource : std::uint8_t {
     RuntimeInstance,
     RuntimeSession,
     TrackingHub,
-    GraphicsBackend
+    GraphicsBackend,
+    Count
 };
 
 enum class CapabilityReason : std::uint16_t {
@@ -72,7 +73,10 @@ struct CapabilityRecord {
 };
 
 struct CapabilitySnapshot {
-    std::array<CapabilityRecord, static_cast<std::size_t>(CapabilityId::Count)> records{};
+    static constexpr std::size_t kCapabilityCount = static_cast<std::size_t>(CapabilityId::Count);
+    static constexpr std::size_t kSourceCount = static_cast<std::size_t>(CapabilitySource::Count);
+    std::array<CapabilityRecord, kCapabilityCount> records{};
+    std::array<std::array<CapabilityRecord, kSourceCount>, kCapabilityCount> evidence{};
     std::uint64_t sequence = 0;
 };
 
@@ -95,6 +99,7 @@ public:
                  CapabilityReason reason, std::uint32_t version = 0,
                  std::uint64_t observedAtNs = 0, bool verified = true);
     CapabilityRecord read(CapabilityId id) const;
+    CapabilityRecord readEvidence(CapabilityId id, CapabilitySource source) const;
     CapabilitySnapshot snapshot() const;
     void resetDynamic();
 
@@ -104,7 +109,6 @@ private:
                                  bool verified);
     mutable std::mutex mutex_;
     CapabilitySnapshot snapshot_{};
-    std::array<CapabilityRecord, static_cast<std::size_t>(CapabilityId::Count)> staticFacts_{};
 };
 
 CapabilityRegistry& capabilityRegistry();
