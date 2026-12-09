@@ -104,6 +104,7 @@ private:
                                  bool verified);
     mutable std::mutex mutex_;
     CapabilitySnapshot snapshot_{};
+    std::array<CapabilityRecord, static_cast<std::size_t>(CapabilityId::Count)> hardwareFacts_{};
 };
 
 CapabilityRegistry& capabilityRegistry();

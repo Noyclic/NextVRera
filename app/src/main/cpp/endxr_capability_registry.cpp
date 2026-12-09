@@ -90,6 +90,9 @@ bool CapabilityRegistry::publish(
     if (snapshot_.sequence == 0) ++snapshot_.sequence;
     current = CapabilityRecord{id, state, source, reason, version,
                                 observedAtNs, snapshot_.sequence, verified};
+    if (source == CapabilitySource::HardwareProbe) {
+        hardwareFacts_[index] = current;
+    }
     return true;
 }
 
@@ -109,7 +112,7 @@ void CapabilityRegistry::resetDynamic() {
     for (CapabilityRecord& record : snapshot_.records) {
         if (isDynamic(record.source)) {
             const CapabilityId id = record.id;
-            record = CapabilityRecord{};
+            record = hardwareFacts_[indexOf(id)];
             record.id = id;
         }
     }
