@@ -63,6 +63,11 @@ int main() {
                              CapabilitySource::TrackingHub,
                              CapabilityReason::InputDataStale, 2, 149));
     assert(registry.read(CapabilityId::HandTracking).state == CapabilityState::Active);
+    // An unordered (zero-timestamp) update cannot bypass a known source clock.
+    assert(!registry.publish(CapabilityId::HandTracking, CapabilityState::Degraded,
+                             CapabilitySource::TrackingHub,
+                             CapabilityReason::InputDataStale, 2, 0));
+    assert(registry.read(CapabilityId::HandTracking).state == CapabilityState::Active);
 
     // A snapshot is coherent and has one global monotonically increasing sequence.
     const auto beforeThreads = registry.snapshot().sequence;
