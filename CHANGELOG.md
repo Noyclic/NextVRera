@@ -8,6 +8,7 @@
 ### EndXR TrackingHub — Stage 2
 - Extract controller, palm-pose and 26-joint input state from the OpenXR frontend into a platform-independent, thread-safe TrackingHub shared by the JNI producer and loader-facing OpenXR consumer.
 - Give controller, palm-pose and joint channels independent monotonic freshness clocks and update sequences, preventing a fresh channel from extending the lifetime of stale data in another.
+- Invalidate old joint coordinates whenever a newer palm pose arrives, preventing pose/joint samples from adjacent provider polls from being combined.
 - Preserve the exported EndXR input C ABI and existing 300 ms acceptance window while centralizing finite-value/range validation, quaternion normalization and atomic 26 × 8 joint publication.
 - Add native regression coverage for left/right isolation, independent channel expiry/clearing, invalid and partial input rejection, normalized quaternions and concurrent publishers.
 

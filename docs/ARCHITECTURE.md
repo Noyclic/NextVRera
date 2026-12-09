@@ -63,7 +63,7 @@ The core is built as a position-independent static target and linked into both A
 
 The loader-facing OpenXR frontend no longer owns a parallel global controller/hand input cache. A platform-independent `TrackingHub` stores left and right controller samples, estimated palm poses, and 26-joint samples behind one synchronized snapshot boundary. JNI/ContentProvider polling remains an input producer; OpenXR action and hand-location calls remain consumers.
 
-Freshness is tracked independently for controller controls, palm pose, and the joint buffer. A new trigger sample cannot extend the lifetime of old hand joints, and a delayed joint update cannot revive an expired palm pose. The 300 ms acceptance window, finite-value/range checks, quaternion normalization, and 26 × 8 joint contract are covered by host-native tests. The hub has no Android, JNI, Binder, EGL, or Khronos dependency.
+Freshness is tracked independently for controller controls, palm pose, and the joint buffer. A new trigger sample cannot extend the lifetime of old hand joints, and a delayed joint update cannot revive an expired palm pose. The 300 ms acceptance window, finite-value/range checks, quaternion normalization, and 26 × 8 joint contract are covered by host-native tests. The hub has no Android, JNI, Binder, EGL, or Khronos dependency. Every new palm pose also invalidates the previous joint buffer until the matching joint payload arrives, so adjacent provider polls cannot be combined into a geometrically inconsistent hand.
 
 ### External OpenXR client probe
 
