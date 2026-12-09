@@ -273,6 +273,8 @@ bool locateEstimatedHandPose(XrSpace_T* object, XrSpace_T* base, XrPosef* pose);
 XrPosef composePose(const XrPosef& parent, const XrPosef& child);
 XrPosef inversePose(const XrPosef& value);
 bool isValidRuntimePose(const XrPosef& value);
+endxr::SpacePose toSpacePose(const XrPosef& value);
+XrPosef fromSpacePose(const endxr::SpacePose& value);
 constexpr XrSystemId kEndXrSystemId = 1;
 constexpr std::uint32_t kRecommendedEyeWidth = 960;
 constexpr std::uint32_t kRecommendedEyeHeight = 1080;
@@ -2496,48 +2498,6 @@ XrQuaternionf normalizedQuaternion(const XrQuaternionf& value) {
     };
 }
 
-XrQuaternionf multiplyQuaternion(const XrQuaternionf& a, const XrQuaternionf& b) {
-    return normalizedQuaternion({
-        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
-    });
-}
-
-XrVector3f rotateVector(const XrQuaternionf& orientation, const XrVector3f& value) {
-    const XrQuaternionf q = normalizedQuaternion(orientation);
-    const XrVector3f qv{q.x, q.y, q.z};
-    const XrVector3f t{
-        2.0f * (qv.y * value.z - qv.z * value.y),
-        2.0f * (qv.z * value.x - qv.x * value.z),
-        2.0f * (qv.x * value.y - qv.y * value.x)
-    };
-    const XrVector3f cross{
-        qv.y * t.z - qv.z * t.y,
-        qv.z * t.x - qv.x * t.z,
-        qv.x * t.y - qv.y * t.x
-    };
-    return {
-        value.x + q.w * t.x + cross.x,
-        value.y + q.w * t.y + cross.y,
-        value.z + q.w * t.z + cross.z
-    };
-}
-
-namespace {
-endxr::SpacePose toSpacePose(const XrPosef& value) {
-    return {{value.orientation.x,value.orientation.y,value.orientation.z,value.orientation.w},
-            {value.position.x,value.position.y,value.position.z}};
-}
-XrPosef fromSpacePose(const endxr::SpacePose& value) {
-    return {{value.orientation.x,value.orientation.y,value.orientation.z,value.orientation.w},
-            {value.position.x,value.position.y,value.position.z}};
-}
-}
-bool isValidRuntimePose(const XrPosef& value) {
-    return endxr::isValidSpacePose(toSpacePose(value));
-}
 XrPosef composePose(const XrPosef& parent,const XrPosef& child) {
     return fromSpacePose(endxr::composeSpacePose(toSpacePose(parent),toSpacePose(child)));
 }
