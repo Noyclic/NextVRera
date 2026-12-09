@@ -1144,12 +1144,12 @@ void testActionInputApiLifecycleAndNeutralState() {
     setJointPosition(XR_HAND_JOINT_THUMB_TIP_EXT, 0.02f, 0.0f, 0.0f);
     setJointPosition(XR_HAND_JOINT_INDEX_METACARPAL_EXT, 0.10f, 0.0f, 0.0f);
     setJointPosition(XR_HAND_JOINT_INDEX_TIP_EXT, 0.03f, 0.0f, 0.0f);
-    setJointPosition(XR_HAND_JOINT_MIDDLE_METACARPAL_EXT, 0.20f, 0.0f, 0.0f);
-    setJointPosition(XR_HAND_JOINT_MIDDLE_TIP_EXT, 0.23f, 0.0f, 0.0f);
-    setJointPosition(XR_HAND_JOINT_RING_METACARPAL_EXT, 0.30f, 0.0f, 0.0f);
-    setJointPosition(XR_HAND_JOINT_RING_TIP_EXT, 0.34f, 0.0f, 0.0f);
-    setJointPosition(XR_HAND_JOINT_LITTLE_METACARPAL_EXT, 0.40f, 0.0f, 0.0f);
-    setJointPosition(XR_HAND_JOINT_LITTLE_TIP_EXT, 0.46f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_MIDDLE_METACARPAL_EXT, 0.12f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_MIDDLE_TIP_EXT, 0.15f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_RING_METACARPAL_EXT, 0.14f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_RING_TIP_EXT, 0.18f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_LITTLE_METACARPAL_EXT, 0.16f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_LITTLE_TIP_EXT, 0.22f, 0.0f, 0.0f);
     endxrSetHandJointData(0, 1, handJointData.data(),
         static_cast<std::uint32_t>(handJointData.size()));
     expect(syncActions(session, &syncInfo) == XR_SUCCESS,

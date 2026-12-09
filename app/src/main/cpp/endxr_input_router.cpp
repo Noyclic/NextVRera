@@ -120,9 +120,11 @@ int InputRouter::profilePriority(std::string_view profile_path) {
 }
 bool InputRouter::profileAvailable(std::string_view profile_path, const InputFrame& frame) {
     if (profilePriority(profile_path) == std::numeric_limits<int>::max()) return false;
-    if (isHandInteractionProfile(profile_path)) return frame.hand_joints_active && frame.pose_active;
+    const bool completeHand = frame.hand_joints_active && frame.pose_active;
+    if (isHandInteractionProfile(profile_path))
+        return completeHand || (frame.controller_active && frame.pose_active);
     // A complete, fresh hand sample can emulate controller-style profile paths.
-    return frame.controller_active || (frame.hand_joints_active && frame.pose_active);
+    return frame.controller_active || completeHand;
 }
 InputComponent InputRouter::componentFromPath(std::string_view path) {
     const auto marker = path.rfind("/input/");
@@ -222,9 +224,10 @@ RoutedActionValue InputRouter::resolveActionValue(
             case InputComponent::SelectValue:
             case InputComponent::TriggerValue:
             case InputComponent::PinchValue:
-                if (binding.hand_interaction_profile && hand && frame.hand_joints_active)
-                    scalar = estimatePinchStrength(frame);
-                else if (controller) scalar = clampUnit(frame.trigger);
+                // The producer's controller sample already carries MediaPipe pinch
+                // strength. Preserve it in hybrid mode; derive from joints only when
+                // the hand is the sole available source.
+                if (controller) scalar = clampUnit(frame.trigger);
                 else if (hand && frame.hand_joints_active) scalar = estimatePinchStrength(frame);
                 else { recognized = false; break; }
                 pressed = scalar >= 0.5f;
@@ -240,9 +243,9 @@ RoutedActionValue InputRouter::resolveActionValue(
             case InputComponent::SqueezeValue:
             case InputComponent::GripValue:
             case InputComponent::GraspValue:
-                if (binding.hand_interaction_profile && hand && frame.hand_joints_active)
-                    scalar = estimateGraspStrength(frame);
-                else if (controller) scalar = clampUnit(frame.grip);
+                // As with pinch, retain the authoritative upstream grip estimate
+                // whenever its controller-style channel is still fresh.
+                if (controller) scalar = clampUnit(frame.grip);
                 else if (hand && frame.hand_joints_active) scalar = estimateGraspStrength(frame);
                 else { recognized = false; break; }
                 pressed = scalar >= 0.5f;

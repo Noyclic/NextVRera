@@ -57,12 +57,18 @@ void testSourceModeAndProfiles() {
     expect(InputRouter::profileAvailable("/interaction_profiles/ext/hand_interaction_ext", hand),
            "hand profile is available on independent hand data");
     hand.hand_joints_active = false;
-    expect(!InputRouter::profileAvailable("/interaction_profiles/ext/hand_interaction_ext", hand),
-           "hand profile requires fresh joint data and palm pose");
+    expect(InputRouter::profileAvailable("/interaction_profiles/ext/hand_interaction_ext", hand),
+           "fresh controller-style pose keeps hand-interaction profile usable without joints");
     expect(InputRouter::profileAvailable("/interaction_profiles/oculus/touch_controller", hand),
            "active controller keeps the Touch profile available");
+    hand.pose_active = false;
+    expect(!InputRouter::profileAvailable("/interaction_profiles/ext/hand_interaction_ext", hand),
+           "hand-interaction profile requires a fresh pose even with controller input");
+    hand.pose_active = true;
     hand.hand_joints_active = true;
     hand.controller_active = false;
+    expect(InputRouter::profileAvailable("/interaction_profiles/ext/hand_interaction_ext", hand),
+           "complete hand sample enables the hand-interaction profile without controller input");
     expect(InputRouter::profileAvailable("/interaction_profiles/oculus/touch_controller", hand),
            "complete hand sample can emulate a controller-style profile");
     hand.pose_active = false;
@@ -148,16 +154,18 @@ void testHybridProfilePrecedence() {
     frames[0].controller_active = true;
     frames[0].trigger = 0.1f;
     frames[0].grip = 0.15f;
-    auto handPinch = InputRouter::resolveActionValue({{0, InputComponent::PinchValue, true}}, frames);
-    expect(handPinch.active && handPinch.scalar_value > 0.75f, "hand profile prefers tracked pinch in hybrid mode");
+    auto handProfilePinch = InputRouter::resolveActionValue({{0, InputComponent::PinchValue, true}}, frames);
+    expect(handProfilePinch.active && std::abs(handProfilePinch.scalar_value - 0.1f) < 0.001f,
+           "hybrid hand-interaction profile preserves the upstream MediaPipe trigger sample");
     auto controllerPinch = InputRouter::resolveActionValue({{0, InputComponent::PinchValue, false}}, frames);
     expect(controllerPinch.active && std::abs(controllerPinch.scalar_value - 0.1f) < 0.001f,
-           "controller profile retains physical trigger in hybrid mode");
-    auto handGrasp = InputRouter::resolveActionValue({{0, InputComponent::GraspValue, true}}, frames);
-    expect(handGrasp.active && handGrasp.scalar_value > 0.75f, "hand profile prefers finger closure");
+           "controller profile retains the upstream trigger sample in hybrid mode");
+    auto handProfileGrasp = InputRouter::resolveActionValue({{0, InputComponent::GraspValue, true}}, frames);
+    expect(handProfileGrasp.active && std::abs(handProfileGrasp.scalar_value - 0.15f) < 0.001f,
+           "hybrid hand-interaction profile preserves the upstream MediaPipe grip sample");
     auto controllerGrasp = InputRouter::resolveActionValue({{0, InputComponent::GraspValue, false}}, frames);
     expect(controllerGrasp.active && std::abs(controllerGrasp.scalar_value - 0.15f) < 0.001f,
-           "controller profile retains physical grip in hybrid mode");
+           "controller profile retains the upstream grip sample in hybrid mode");
 }
 void testHandPoseRoutesWithoutControllerGate() {
     InputFrame frame = handFrame(false);
