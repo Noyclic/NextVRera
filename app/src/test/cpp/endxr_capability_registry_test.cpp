@@ -30,6 +30,9 @@ int main() {
     auto vulkan = registry.read(CapabilityId::Vulkan);
     assert(vulkan.state == CapabilityState::Detected);
     assert(vulkan.verified && vulkan.source == CapabilitySource::HardwareProbe);
+    assert(registry.publish(CapabilityId::StereoProjection, CapabilityState::Implemented,
+                            CapabilitySource::BuildConfiguration,
+                            CapabilityReason::None, 1, 105));
 
     // Hardware detection does not silently imply runtime advertisement.
     assert(registry.read(CapabilityId::Vulkan).state == CapabilityState::Detected);
@@ -84,6 +87,8 @@ int main() {
     assert(registry.read(CapabilityId::HandTracking).state == CapabilityState::Unknown);
     assert(registry.read(CapabilityId::ControllerInput).state == CapabilityState::Unknown);
     assert(registry.read(CapabilityId::Vulkan).state == CapabilityState::Detected);
+    assert(registry.read(CapabilityId::StereoProjection).state == CapabilityState::Implemented);
+    assert(registry.read(CapabilityId::StereoProjection).source == CapabilitySource::BuildConfiguration);
 
     assert(std::string(capabilityIdName(CapabilityId::StereoProjection)) == "stereo_projection");
     assert(std::string(capabilityStateName(CapabilityState::Advertised)) == "advertised");
