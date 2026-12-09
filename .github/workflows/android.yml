@@ -109,6 +109,16 @@ jobs:
             -o ci-results/endxr-space-system-tests
           ci-results/endxr-space-system-tests
 
+      - name: Run native EndXR CapabilityRegistry tests
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -pthread -Wall -Wextra -Werror \
+            -I app/src/main/cpp \
+            app/src/test/cpp/endxr_capability_registry_test.cpp \
+            app/src/main/cpp/endxr_capability_registry.cpp \
+            -o ci-results/endxr-capability-registry-tests
+          ci-results/endxr-capability-registry-tests
+
       - name: Run native OpenXR bootstrap tests
         run: |
           set -euo pipefail
