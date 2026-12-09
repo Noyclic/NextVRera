@@ -648,7 +648,7 @@ void testActionInputApiLifecycleAndNeutralState() {
     setup(loader, request);
     expect(xrNegotiateLoaderRuntimeInterface(&loader, &request) == XR_SUCCESS,
            "negotiate before action API tests");
-    const XrInstance instance = createInstance(request.getInstanceProcAddr, true, true);
+    const XrInstance instance = createInstance(request.getInstanceProcAddr, true, true, true, true);
 
     auto stringToPath = reinterpret_cast<PFN_xrStringToPath>(
         resolve(request.getInstanceProcAddr, instance, "xrStringToPath"));
@@ -658,9 +658,11 @@ void testActionInputApiLifecycleAndNeutralState() {
     XrPath rightHand = XR_NULL_PATH;
     XrPath profile = XR_NULL_PATH;
     XrPath touchProfile = XR_NULL_PATH;
+    XrPath handInteractionProfile = XR_NULL_PATH;
     XrPath leftSelect = XR_NULL_PATH;
     XrPath rightSelect = XR_NULL_PATH;
     XrPath leftTriggerValue = XR_NULL_PATH, rightTriggerValue = XR_NULL_PATH;
+    XrPath leftPinchValue = XR_NULL_PATH, rightPinchValue = XR_NULL_PATH;
     XrPath leftThumbstick = XR_NULL_PATH, rightThumbstick = XR_NULL_PATH;
     XrPath leftGripPose = XR_NULL_PATH, rightGripPose = XR_NULL_PATH;
     expect(stringToPath(instance, "/user/hand/left", &leftHand) == XR_SUCCESS &&
@@ -675,6 +677,9 @@ void testActionInputApiLifecycleAndNeutralState() {
     expect(stringToPath(instance, "/interaction_profiles/oculus/touch_controller",
                         &touchProfile) == XR_SUCCESS,
            "intern Oculus Touch interaction profile");
+    expect(stringToPath(instance, "/interaction_profiles/ext/hand_interaction_ext",
+                        &handInteractionProfile) == XR_SUCCESS,
+           "intern EXT hand-interaction profile");
     expect(stringToPath(instance, "/user/hand/left/input/select/click",
                         &leftSelect) == XR_SUCCESS,
            "intern left select binding path");
@@ -684,6 +689,9 @@ void testActionInputApiLifecycleAndNeutralState() {
     expect(stringToPath(instance, "/user/hand/left/input/trigger/value", &leftTriggerValue) == XR_SUCCESS &&
                stringToPath(instance, "/user/hand/right/input/trigger/value", &rightTriggerValue) == XR_SUCCESS,
            "intern per-hand analog trigger paths");
+    expect(stringToPath(instance, "/user/hand/left/input/pinch_ext/value", &leftPinchValue) == XR_SUCCESS &&
+               stringToPath(instance, "/user/hand/right/input/pinch_ext/value", &rightPinchValue) == XR_SUCCESS,
+           "intern per-hand EXT pinch value paths");
     expect(stringToPath(instance, "/user/hand/left/input/thumbstick", &leftThumbstick) == XR_SUCCESS &&
                stringToPath(instance, "/user/hand/right/input/thumbstick", &rightThumbstick) == XR_SUCCESS,
            "intern per-hand thumbstick paths");
@@ -799,6 +807,17 @@ void testActionInputApiLifecycleAndNeutralState() {
     suggested.interactionProfile = touchProfile;
     expect(suggestBindings(instance, &suggested) == XR_SUCCESS,
            "accept validated Touch interaction-profile bindings");
+    const XrActionSuggestedBinding handInteractionBindings[] = {
+        {triggerValueAction, leftPinchValue}, {triggerValueAction, rightPinchValue},
+        {poseAction, leftGripPose}, {poseAction, rightGripPose}
+    };
+    XrInteractionProfileSuggestedBinding handInteractionSuggested{};
+    handInteractionSuggested.type = XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING;
+    handInteractionSuggested.interactionProfile = handInteractionProfile;
+    handInteractionSuggested.countSuggestedBindings = 4;
+    handInteractionSuggested.suggestedBindings = handInteractionBindings;
+    expect(suggestBindings(instance, &handInteractionSuggested) == XR_SUCCESS,
+           "accept validated EXT hand-interaction bindings");
 
     auto getSystem = reinterpret_cast<PFN_xrGetSystem>(
         resolve(request.getInstanceProcAddr, instance, "xrGetSystem"));
@@ -1105,10 +1124,45 @@ void testActionInputApiLifecycleAndNeutralState() {
                location.locationFlags == 0,
            "do not invent a controller pose when no input source is available");
 
+    // Hand-only mode: the hand interaction profile and its pinch/pose actions
+    // must remain active even when the controller channel is explicitly neutral.
+    endxrClearControllerInput();
     endxrSetHeadOrientation(0.0f, 0.0f, 0.0f, 1.0f);
     endxrSetHandPose(0, 1, 0.30f, 0.20f, -1.80f, 0.0f, 0.0f, 0.0f, 1.0f);
+    std::array<float, XR_HAND_JOINT_COUNT_EXT * 8> handJointData{};
+    for (std::size_t offset = 0; offset < handJointData.size(); offset += 8) {
+        handJointData[offset + 3] = 0.012f;
+        handJointData[offset + 7] = 1.0f;
+    }
+    auto setJointPosition = [&](XrHandJointEXT joint, float x, float y, float z) {
+        const std::size_t offset = static_cast<std::size_t>(joint) * 8;
+        handJointData[offset] = x;
+        handJointData[offset + 1] = y;
+        handJointData[offset + 2] = z;
+    };
+    setJointPosition(XR_HAND_JOINT_PALM_EXT, 0.0f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_THUMB_TIP_EXT, 0.02f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_INDEX_METACARPAL_EXT, 0.10f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_INDEX_TIP_EXT, 0.03f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_MIDDLE_METACARPAL_EXT, 0.20f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_MIDDLE_TIP_EXT, 0.23f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_RING_METACARPAL_EXT, 0.30f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_RING_TIP_EXT, 0.34f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_LITTLE_METACARPAL_EXT, 0.40f, 0.0f, 0.0f);
+    setJointPosition(XR_HAND_JOINT_LITTLE_TIP_EXT, 0.46f, 0.0f, 0.0f);
+    endxrSetHandJointData(0, 1, handJointData.data(),
+        static_cast<std::uint32_t>(handJointData.size()));
     expect(syncActions(session, &syncInfo) == XR_SUCCESS,
-           "synchronize estimated left palm pose");
+           "synchronize estimated palm and matching joint sample");
+    expect(currentProfile(session, leftHand, &profileState) == XR_SUCCESS &&
+               profileState.interactionProfile == handInteractionProfile,
+           "hand-only sample selects EXT hand-interaction profile without controller input");
+    expect(getFloat(session, &triggerValueStateInfo, &floatState) == XR_SUCCESS &&
+               floatState.currentState > 0.9f && floatState.isActive == XR_TRUE,
+           "hand-only pinch drives the EXT pinch float action");
+    expect(getPose(session, &poseStateInfo, &poseState) == XR_SUCCESS &&
+               poseState.isActive == XR_TRUE,
+           "hand-only palm pose activates the OpenXR grip action");
     expect(getPose(session, &poseStateInfo, &poseState) == XR_SUCCESS &&
                poseState.isActive == XR_TRUE,
            "activate grip pose action from an estimated hand pose");

@@ -1,5 +1,12 @@
 ## 2026-12-09
 
+### EndXR InputRouter — Stage 3
+- Extract controller, hand-only and hybrid interaction routing into a platform-independent native InputRouter shared by the JNI/OpenXR runtime build and host tests.
+- Select an interaction profile only when its required input source is fresh: hand-interaction requires both palm pose and 26 joints; controller-style profiles accept an active controller or a complete fresh hand sample for virtual emulation.
+- Route hand-interaction pinch/grasp values from the joint sample while preserving physical trigger/grip behaviour for controller profiles in hybrid mode.
+- Allow fresh hand pose actions to activate independently of `controller.active`, without synthesizing gamepad sticks or face buttons for hand-only tracking.
+- Add strict hand-path boundary matching, standalone native routing tests and an OpenXR API regression for hand-only profile, pinch and pose activation.
+
 ### Android 15 Sandbox smoke-test recovery
 - Reuse one explicit immersive-mode education-overlay handler at Sandbox entry and after the loader-facing OpenXR probe returns.
 - Recheck and dismiss the Android 15 “Got it” system sheet before interacting with the tracking-provider selector, then verify the Sandbox settings panel is restored.

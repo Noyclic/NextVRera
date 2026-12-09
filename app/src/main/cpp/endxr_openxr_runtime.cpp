@@ -5,6 +5,7 @@
 #include "endxr_openxr_runtime.hpp"
 #include "endxr_runtime_core.hpp"
 #include "endxr_tracking_hub.hpp"
+#include "endxr_input_router.hpp"
 
 #include <algorithm>
 #include <array>
@@ -79,19 +80,6 @@ constexpr GLenum GL_NO_ERROR = 0;
 constexpr GLenum GL_TEXTURE = 0x1702;
 constexpr GLenum GL_VIEWPORT = 0x0BA2;
 #endif
-
-struct XrControllerInputSample {
-    bool active = false;
-    float trigger = 0.0f;
-    float grip = 0.0f;
-    float stickX = 0.0f;
-    float stickY = 0.0f;
-    std::uint32_t buttons = 0;
-    bool poseActive = false;
-    XrPosef gripPose{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
-    bool handJointsActive = false;
-    std::array<float, XR_HAND_JOINT_COUNT_EXT * 8> handJoints{};
-};
 
 struct XrActionStateKey {
     XrAction action = XR_NULL_HANDLE;
@@ -201,7 +189,7 @@ struct XrSession_T {
     bool actionSyncCompleted = false;
     std::unordered_set<XrActionSet> attachedActionSets;
     std::vector<XrActiveActionSet> activeActionSets;
-    std::array<XrControllerInputSample, 2> synchronizedControllerInputs{};
+    std::array<endxr::InputFrame, endxr::kInputRouterHandCount> synchronizedInputs{};
     std::unordered_map<XrActionStateKey, XrActionStateSnapshot, XrActionStateKeyHash>
         actionStateSnapshots;
     GLuint compositorFramebuffer = 0;
@@ -2022,47 +2010,27 @@ bool validActionSubactionPath(const XrAction_T* action, XrPath path) {
         action->subactionPaths.end();
 }
 int handIndexFromPath(const std::string& path) {
-    if (path.compare(0, 15, "/user/hand/left") == 0) return 0;
-    if (path.compare(0, 16, "/user/hand/right") == 0) return 1;
+    if (path == "/user/hand/left" || path.compare(0, 16, "/user/hand/left/") == 0) return 0;
+    if (path == "/user/hand/right" || path.compare(0, 17, "/user/hand/right/") == 0) return 1;
     return -1;
 }
-struct EndXrControllerInput {
-    bool active = false;
-    float trigger = 0.0f, grip = 0.0f, stickX = 0.0f, stickY = 0.0f;
-    std::uint32_t buttons = 0;
-    bool poseActive = false;
-    XrPosef gripPose{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
-    bool handJointsActive = false;
-    std::array<float, XR_HAND_JOINT_COUNT_EXT * 8> handJoints{};
-};
-
-EndXrControllerInput readControllerInput(int hand) {
-    EndXrControllerInput result{};
-    if (hand < 0 || hand > 1) return result;
+endxr::InputFrame readInputFrame(int hand) {
+    endxr::InputFrame result{};
+    if (hand < 0 || hand >= static_cast<int>(endxr::kInputRouterHandCount)) return result;
     const auto snapshot = endxr::trackingHub().readSnapshot(static_cast<std::size_t>(hand));
     const auto& controller = snapshot.controller;
     const auto& tracking = snapshot.hand;
-    result.active = controller.active;
+    result.controller_active = controller.active;
     result.trigger = controller.trigger;
     result.grip = controller.grip;
-    result.stickX = controller.stick_x;
-    result.stickY = controller.stick_y;
+    result.stick_x = controller.stick_x;
+    result.stick_y = controller.stick_y;
     result.buttons = controller.buttons;
-    if (tracking.pose_fresh) {
-        result.poseActive = true;
-        result.gripPose.orientation = {
-            tracking.palm_orientation[0], tracking.palm_orientation[1],
-            tracking.palm_orientation[2], tracking.palm_orientation[3]
-        };
-        result.gripPose.position = {
-            tracking.palm_position[0], tracking.palm_position[1],
-            tracking.palm_position[2]
-        };
-    }
-    if (tracking.active) {
-        result.handJointsActive = true;
-        result.handJoints = tracking.joints;
-    }
+    result.pose_active = tracking.pose_fresh;
+    result.palm_pose.position = tracking.palm_position;
+    result.palm_pose.orientation = tracking.palm_orientation;
+    result.hand_joints_active = tracking.joints_fresh;
+    result.hand_joints = tracking.joints;
     return result;
 }
 
@@ -2398,32 +2366,22 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
 }
 #endif
 
-int interactionProfilePriority(const std::string& profile) {
-    // When camera joints are fresh, prefer the standard hand-interaction profile.
-    // Otherwise use the most Quest-like controller profile the app suggested.
-    if (profile == "/interaction_profiles/ext/hand_interaction_ext") return -1;
-    if (profile == "/interaction_profiles/meta/touch_pro_controller") return 0;
-    if (profile == "/interaction_profiles/oculus/touch_controller") return 1;
-    if (profile == "/interaction_profiles/meta/touch_controller_plus") return 2;
-    if (profile == "/interaction_profiles/htc/vive_controller") return 3;
-    if (profile == "/interaction_profiles/khr/simple_controller") return 4;
-    return 10;
-}
-
 XrPath currentProfileForHand(XrSession_T* session, int hand) {
-    if (session == nullptr || hand < 0 || hand > 1) return XR_NULL_PATH;
-    const auto& handInput = session->synchronizedControllerInputs[static_cast<std::size_t>(hand)];
-    if (!handInput.active) return XR_NULL_PATH;
+    if (session == nullptr || hand < 0 ||
+        hand >= static_cast<int>(endxr::kInputRouterHandCount)) return XR_NULL_PATH;
+    const auto& input = session->synchronizedInputs[static_cast<std::size_t>(hand)];
     XrInstance_T* instance = getInstance(session->owner);
     if (instance == nullptr) return XR_NULL_PATH;
     const std::string prefix = hand == 0 ? "/user/hand/left/" : "/user/hand/right/";
     std::vector<std::pair<std::string, XrPath>> profiles;
     for (const auto& entry : instance->suggestedBindings) {
+        std::string profilePath;
+        if (!pathBelongsToInstance(session->owner, entry.first, &profilePath) ||
+            !endxr::InputRouter::profileAvailable(profilePath, input)) continue;
         for (const auto& binding : entry.second) {
-            std::string bindingPath, profilePath;
+            std::string bindingPath;
             if (pathBelongsToInstance(session->owner, binding.binding, &bindingPath) &&
-                bindingPath.compare(0, prefix.size(), prefix) == 0 &&
-                pathBelongsToInstance(session->owner, entry.first, &profilePath)) {
+                bindingPath.compare(0, prefix.size(), prefix) == 0) {
                 profiles.emplace_back(profilePath, entry.first);
                 break;
             }
@@ -2431,72 +2389,12 @@ XrPath currentProfileForHand(XrSession_T* session, int hand) {
     }
     std::sort(profiles.begin(), profiles.end(),
         [](const auto& a, const auto& b) {
-            const int aPriority = interactionProfilePriority(a.first);
-            const int bPriority = interactionProfilePriority(b.first);
+            const int aPriority = endxr::InputRouter::profilePriority(a.first);
+            const int bPriority = endxr::InputRouter::profilePriority(b.first);
             if (aPriority != bPriority) return aPriority < bPriority;
             return a.first < b.first;
         });
     return profiles.empty() ? XR_NULL_PATH : profiles.front().second;
-}
-float handAimActivationStrength(const XrControllerInputSample& input) {
-    if (!input.handJointsActive) return 0.0f;
-    auto jointPosition = [&input](std::uint32_t joint) {
-        const std::size_t offset = static_cast<std::size_t>(joint) * 8u;
-        return XrVector3f{
-            input.handJoints[offset],
-            input.handJoints[offset + 1u],
-            input.handJoints[offset + 2u]
-        };
-    };
-    auto distance = [](const XrVector3f& a, const XrVector3f& b) {
-        const float dx = a.x - b.x;
-        const float dy = a.y - b.y;
-        const float dz = a.z - b.z;
-        return std::sqrt(dx * dx + dy * dy + dz * dz);
-    };
-    auto foldRatio = [&](std::uint32_t metacarpal, std::uint32_t tip, float* ratio) {
-        if (ratio == nullptr) return false;
-        const XrVector3f palm = jointPosition(XR_HAND_JOINT_PALM_EXT);
-        const XrVector3f base = jointPosition(metacarpal);
-        const XrVector3f fingertip = jointPosition(tip);
-        const float palmLength = distance(palm, base);
-        const float foldedLength = distance(base, fingertip);
-        if (!std::isfinite(palmLength) || !std::isfinite(foldedLength) ||
-            palmLength < 0.015f || foldedLength < 0.001f || foldedLength > 0.5f) {
-            return false;
-        }
-        *ratio = foldedLength / palmLength;
-        return std::isfinite(*ratio) && *ratio > 0.1f && *ratio < 6.0f;
-    };
-
-    float indexFold = 0.0f;
-    if (!foldRatio(
-            XR_HAND_JOINT_INDEX_METACARPAL_EXT,
-            XR_HAND_JOINT_INDEX_TIP_EXT,
-            &indexFold)) {
-        return 0.0f;
-    }
-
-    // EndXR's runtime-defined aim gesture is a pointing index finger while
-    // the other long fingers remain curled. This is intentionally independent
-    // from pinch_ext/value and grasp_ext/value.
-    const float indexExtended = std::clamp((indexFold - 1.0f) / 0.65f, 0.0f, 1.0f);
-    constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 3> supportFingers{{
-        {XR_HAND_JOINT_MIDDLE_METACARPAL_EXT, XR_HAND_JOINT_MIDDLE_TIP_EXT},
-        {XR_HAND_JOINT_RING_METACARPAL_EXT, XR_HAND_JOINT_RING_TIP_EXT},
-        {XR_HAND_JOINT_LITTLE_METACARPAL_EXT, XR_HAND_JOINT_LITTLE_TIP_EXT}
-    }};
-    float supportCurl = 0.0f;
-    std::uint32_t validSupportCount = 0;
-    for (const auto& finger : supportFingers) {
-        float ratio = 0.0f;
-        if (!foldRatio(finger.first, finger.second, &ratio)) continue;
-        supportCurl += std::clamp((1.60f - ratio) / 0.95f, 0.0f, 1.0f);
-        ++validSupportCount;
-    }
-    if (validSupportCount < 2) return 0.0f;
-    supportCurl /= static_cast<float>(validSupportCount);
-    return std::clamp(indexExtended * supportCurl, 0.0f, 1.0f);
 }
 
 struct ResolvedActionInput {
@@ -2504,7 +2402,10 @@ struct ResolvedActionInput {
     float scalarValue = 0.0f;
     XrVector2f vectorValue{0.0f, 0.0f};
 };
-ResolvedActionInput resolveActionInput(XrSession_T* session, XrAction_T* action, XrPath requestedHand) {
+
+ResolvedActionInput resolveActionInput(
+    XrSession_T* session, XrAction_T* action, XrPath requestedHand
+) {
     ResolvedActionInput result{};
     if (session == nullptr || action == nullptr) return result;
     const bool actionSetActive = std::any_of(session->activeActionSets.begin(),
@@ -2521,74 +2422,48 @@ ResolvedActionInput resolveActionInput(XrSession_T* session, XrAction_T* action,
         (requested == instance->pathStrings.end() ? -1 : handIndexFromPath(requested->second));
     const int lastHand = requestedHand == XR_NULL_PATH ? 1 : firstHand;
     if (firstHand < 0) return result;
+
+    std::vector<endxr::InputBinding> routedBindings;
     for (int hand = firstHand; hand <= lastHand; ++hand) {
         const XrPath handPath = hand == 0
-            ? (instance->pathHandles.count("/user/hand/left") ? instance->pathHandles.at("/user/hand/left") : XR_NULL_PATH)
-            : (instance->pathHandles.count("/user/hand/right") ? instance->pathHandles.at("/user/hand/right") : XR_NULL_PATH);
+            ? (instance->pathHandles.count("/user/hand/left")
+                ? instance->pathHandles.at("/user/hand/left") : XR_NULL_PATH)
+            : (instance->pathHandles.count("/user/hand/right")
+                ? instance->pathHandles.at("/user/hand/right") : XR_NULL_PATH);
         const bool handSetActive = std::any_of(session->activeActionSets.begin(),
             session->activeActionSets.end(), [&](const XrActiveActionSet& active) {
                 return active.actionSet == action->owner &&
                     (active.subactionPath == XR_NULL_PATH || active.subactionPath == handPath);
             });
         if (!handSetActive) continue;
+
         const XrPath profile = currentProfileForHand(session, hand);
         const auto profileBindings = instance->suggestedBindings.find(profile);
         if (profile == XR_NULL_PATH || profileBindings == instance->suggestedBindings.end()) continue;
-        const auto& input = session->synchronizedControllerInputs[static_cast<std::size_t>(hand)];
+        std::string profileName;
+        if (!pathBelongsToInstance(session->owner, profile, &profileName)) continue;
+        const bool handInteractionProfile =
+            profileName == "/interaction_profiles/ext/hand_interaction_ext";
+
         for (const auto& binding : profileBindings->second) {
             if (binding.action != reinterpret_cast<XrAction>(action)) continue;
             std::string path;
             if (!pathBelongsToInstance(session->owner, binding.binding, &path) ||
                 handIndexFromPath(path) != hand) continue;
-            const auto marker = path.find("/input/");
-            if (marker == std::string::npos) continue;
-            const std::string component = path.substr(marker + 7);
-            float scalar = 0.0f;
-            bool pressed = false, recognized = true;
-            XrVector2f vector{input.stickX, input.stickY};
-            if (component == "select/click" || component == "trigger/click" ||
-                component == "select/value" || component == "trigger/value" ||
-                component == "pinch_ext/value") {
-                scalar = input.trigger; pressed = scalar >= 0.5f;
-            } else if (component == "aim_activate_ext/value") {
-                // Hand-tracking input uses an independent index-point gesture.
-                // Controller-only input maps aim activation to its trigger.
-                scalar = input.handJointsActive
-                    ? handAimActivationStrength(input)
-                    : input.trigger;
-                pressed = scalar >= 0.5f;
-            } else if (component == "squeeze/click" || component == "grip/click" ||
-                       component == "squeeze/value" || component == "grip/value" ||
-                       component == "grasp_ext/value") {
-                scalar = input.grip; pressed = scalar >= 0.5f;
-            } else if (component == "pinch_ext/ready_ext" ||
-                       component == "aim_activate_ext/ready_ext" ||
-                       component == "grasp_ext/ready_ext") {
-                // Camera-joint readiness or an active controller input can make
-                // the interaction ready. This also lets controller-only runtimes
-                // expose the standard hand-interaction profile without joint data.
-                scalar = 1.0f;
-                pressed = input.active;
-            } else if (component == "thumbstick" || component == "thumbstick/x" ||
-                       component == "thumbstick/y") {
-                scalar = component == "thumbstick/x" ? input.stickX :
-                    component == "thumbstick/y" ? input.stickY : 0.0f;
-                pressed = std::abs(scalar) > 0.5f;
-            } else {
-                const std::uint32_t bit = component == "a/click" ? 0u :
-                    component == "b/click" ? 1u : component == "x/click" ? 2u :
-                    component == "y/click" ? 3u : component == "menu/click" ? 4u : 31u;
-                recognized = bit < 5;
-                pressed = recognized && (input.buttons & (1u << bit)) != 0;
-                scalar = pressed ? 1.0f : 0.0f;
-            }
-            if (!recognized) continue;
-            result.active = true;
-            result.booleanValue = result.booleanValue || pressed;
-            result.scalarValue = std::max(result.scalarValue, scalar);
-            result.vectorValue = vector;
+            const auto component = endxr::InputRouter::componentFromPath(path);
+            if (component == endxr::InputComponent::Unknown) continue;
+            routedBindings.push_back({
+                static_cast<std::size_t>(hand), component, handInteractionProfile
+            });
         }
     }
+
+    const auto routed = endxr::InputRouter::resolveActionValue(
+        routedBindings, session->synchronizedInputs);
+    result.active = routed.active;
+    result.booleanValue = routed.boolean_value;
+    result.scalarValue = routed.scalar_value;
+    result.vectorValue = {routed.vector_value[0], routed.vector_value[1]};
     return result;
 }
 
@@ -2669,7 +2544,6 @@ ResolvedActionPose resolveActionPose(
 ) {
     ResolvedActionPose result{};
     if (session == nullptr || action == nullptr) return result;
-
     const bool actionSetActive = std::any_of(
         session->activeActionSets.begin(), session->activeActionSets.end(),
         [&](const XrActiveActionSet& active) {
@@ -2702,95 +2576,36 @@ ResolvedActionPose resolveActionPose(
             });
         if (!handSetActive) continue;
 
-        const auto& input =
-            session->synchronizedControllerInputs[static_cast<std::size_t>(hand)];
-        if (!input.active || !input.poseActive) continue;
-
         const XrPath profile = currentProfileForHand(session, hand);
         const auto profileBindings = instance->suggestedBindings.find(profile);
-        if (profile == XR_NULL_PATH || profileBindings == instance->suggestedBindings.end()) {
+        if (profile == XR_NULL_PATH || profileBindings == instance->suggestedBindings.end())
             continue;
-        }
         std::string profileName;
         if (!pathBelongsToInstance(session->owner, profile, &profileName)) continue;
-        const bool handInteractionProfile =
-            profileName == "/interaction_profiles/ext/hand_interaction_ext";
 
-        auto localJointPose = [&input](std::uint32_t joint) {
-            const std::size_t offset = static_cast<std::size_t>(joint) * 8u;
-            XrPosef pose{};
-            pose.position = {
-                input.handJoints[offset],
-                input.handJoints[offset + 1u],
-                input.handJoints[offset + 2u]
-            };
-            pose.orientation = {
-                input.handJoints[offset + 4u],
-                input.handJoints[offset + 5u],
-                input.handJoints[offset + 6u],
-                input.handJoints[offset + 7u]
-            };
-            return pose;
-        };
-
+        std::vector<endxr::InputComponent> components;
         for (const auto& binding : profileBindings->second) {
             if (binding.action != reinterpret_cast<XrAction>(action)) continue;
             std::string path;
             if (!pathBelongsToInstance(session->owner, binding.binding, &path) ||
                 handIndexFromPath(path) != hand) continue;
-            const auto marker = path.find("/input/");
-            if (marker == std::string::npos) continue;
-            const std::string component = path.substr(marker + 7u);
-
-            if (component == "grip/pose") {
-                result.active = true;
-                result.pose = input.gripPose;
-                return result;
-            }
-
-            if (component == "aim/pose") {
-                // Aim is a pointing ray ahead of the palm. The camera currently
-                // provides orientation but no stable shoulder/forearm ray model.
-                XrPosef aimOffset{};
-                aimOffset.orientation.w = 1.0f;
-                aimOffset.position = {0.0f, 0.0f, -0.12f};
-                result.active = true;
-                result.pose = composePose(input.gripPose, aimOffset);
-                return result;
-            }
-
-            if (component == "pinch_ext/pose" || component == "poke_ext/pose") {
-                XrPosef interactionOffset{};
-                interactionOffset.orientation.w = 1.0f;
-                if (handInteractionProfile && input.handJointsActive) {
-                    if (component == "poke_ext/pose") {
-                        // The poke point is located at the camera-derived index fingertip.
-                        interactionOffset = localJointPose(XR_HAND_JOINT_INDEX_TIP_EXT);
-                    } else {
-                        // Pinch uses the midpoint between thumb and index fingertips.
-                        // Palm-relative orientation is a conservative, stable estimate.
-                        const XrPosef thumbTip = localJointPose(XR_HAND_JOINT_THUMB_TIP_EXT);
-                        const XrPosef indexTip = localJointPose(XR_HAND_JOINT_INDEX_TIP_EXT);
-                        interactionOffset.position = {
-                            (thumbTip.position.x + indexTip.position.x) * 0.5f,
-                            (thumbTip.position.y + indexTip.position.y) * 0.5f,
-                            (thumbTip.position.z + indexTip.position.z) * 0.5f
-                        };
-                    }
-                } else {
-                    // OpenXR requires the four hand-interaction pose paths on
-                    // controller profiles too. Use conservative offsets in front
-                    // of the grip pose until camera joints or a physical controller
-                    // provides a more accurate interaction point.
-                    interactionOffset.position = component == "poke_ext/pose"
-                        ? XrVector3f{0.0f, 0.0f, -0.10f}
-                        : XrVector3f{0.0f, 0.0f, -0.06f};
-                }
-                result.active = true;
-                result.pose = composePose(input.gripPose, interactionOffset);
-                return result;
-            }
+            const auto component = endxr::InputRouter::componentFromPath(path);
+            if (component != endxr::InputComponent::Unknown)
+                components.push_back(component);
         }
+
+        const auto routed = endxr::InputRouter::resolveActionPose(
+            components, profileName, session->synchronizedInputs[static_cast<std::size_t>(hand)]);
+        if (!routed.active) continue;
+        result.active = true;
+        result.pose.position = {
+            routed.pose.position[0], routed.pose.position[1], routed.pose.position[2]
+        };
+        result.pose.orientation = {
+            routed.pose.orientation[0], routed.pose.orientation[1],
+            routed.pose.orientation[2], routed.pose.orientation[3]
+        };
+        return result;
     }
     return result;
 }
@@ -3663,18 +3478,7 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrSyncActions(
 
     owner->activeActionSets = std::move(active);
     for (int hand = 0; hand < 2; ++hand) {
-        const EndXrControllerInput input = readControllerInput(hand);
-        auto& synchronized = owner->synchronizedControllerInputs[static_cast<std::size_t>(hand)];
-        synchronized.active = input.active;
-        synchronized.trigger = input.trigger;
-        synchronized.grip = input.grip;
-        synchronized.stickX = input.stickX;
-        synchronized.stickY = input.stickY;
-        synchronized.buttons = input.buttons;
-        synchronized.poseActive = input.poseActive;
-        synchronized.gripPose = input.gripPose;
-        synchronized.handJointsActive = input.handJointsActive;
-        synchronized.handJoints = input.handJoints;
+        owner->synchronizedInputs[static_cast<std::size_t>(hand)] = readInputFrame(hand);
     }
     rebuildActionStateSnapshots(owner);
     owner->actionSyncCompleted = true;

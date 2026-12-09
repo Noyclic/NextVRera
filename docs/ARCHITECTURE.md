@@ -65,6 +65,14 @@ The loader-facing OpenXR frontend no longer owns a parallel global controller/ha
 
 Freshness is tracked independently for controller controls, palm pose, and the joint buffer. A new trigger sample cannot extend the lifetime of old hand joints, and a delayed joint update cannot revive an expired palm pose. The 300 ms acceptance window, finite-value/range checks, quaternion normalization, and 26 × 8 joint contract are covered by host-native tests. The hub has no Android, JNI, Binder, EGL, or Khronos dependency. Every new palm pose also invalidates the previous joint buffer until the matching joint payload arrives, so adjacent provider polls cannot be combined into a geometrically inconsistent hand.
 
+### EndXR InputRouter — Stage 3
+
+The platform-independent `InputRouter` owns interaction-profile priority, source availability, binding-component interpretation and controller/hand/hybrid action routing. The OpenXR frontend continues to own Khronos path handles, action-set/session validation, and conversion to OpenXR structures; it passes only validated bindings and synchronized input frames to the router.
+
+Controller-style profiles can be driven by either a fresh controller channel or a complete fresh hand sample, allowing standard Touch bindings to be emulated for hand-only applications; this is a virtual mapping, not a claim that physical controllers are attached. `/interaction_profiles/ext/hand_interaction_ext` is available only when both the palm pose and 26-joint sample are fresh. When the hand-interaction profile is active, pinch and grasp values are derived from the joint sample and the index-point gesture remains separate. Hybrid controller profiles retain trigger/grip semantics; hand-interaction bindings prefer hand-derived values. A fresh palm pose can activate pose actions without requiring `controller.active`.
+
+Hand-only input does not synthesize physical thumbsticks or face buttons. Physical controller inputs remain routed only when the controller channel is active. The router is a mapping layer, not Android-wide gamepad capture, input injection, a 6DoF tracker, or a claim of third-party game compatibility.
+
 ### External OpenXR client probe
 
 The `runtime-client-probe` module is a separate Android package. It uses the official Khronos Android OpenXR loader to test the boundary between an external app and GVXRS Mobile.
