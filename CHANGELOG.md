@@ -1,6 +1,7 @@
 ## 2026-12-09
 
 ### EndXR CapabilityRegistry — source-layer evidence retention
+- Reject zero-timestamp publications after a source has established a timestamped observation, so an unordered update cannot bypass stale-evidence protection.
 - Preserve independent evidence records per capability and source alongside the latest-observation summary.
 - Apply stale-observation ordering per source and clear only dynamic evidence during reset.
 - Rebuild summary records from retained hardware/build facts and test simultaneous hardware detection plus runtime unavailability.
