@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, "tracking/**", "integration/**"]
   pull_request:
-    branches: [main, "integration/**"]
+    branches: [main, "integration/**", "refactor/**"]
   workflow_dispatch:
 
 permissions:
