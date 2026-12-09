@@ -52,6 +52,13 @@ The current implementation includes:
 
 The Sandbox has exercised its own stereo projection path. That proves the in-process diagnostic path, not that a separate game can render through GVXRS Mobile.
 
+
+### EndXR TrackingHub — Stage 2
+
+The loader-facing OpenXR frontend no longer owns a parallel global controller/hand input cache. A platform-independent `TrackingHub` stores left and right controller samples, estimated palm poses, and 26-joint samples behind one synchronized snapshot boundary. JNI/ContentProvider polling remains an input producer; OpenXR action and hand-location calls remain consumers.
+
+Freshness is tracked independently for controller controls, palm pose, and the joint buffer. A new trigger sample cannot extend the lifetime of old hand joints, and a delayed joint update cannot revive an expired palm pose. The 300 ms acceptance window, finite-value/range checks, quaternion normalization, and 26 × 8 joint contract are covered by host-native tests. The hub has no Android, JNI, Binder, EGL, or Khronos dependency.
+
 ### Shared EndXR session/frame core
 
 The loader-facing OpenXR session frontend and the in-app JNI lifecycle bridge use the same platform-independent `RuntimeCore` implementation. Each OpenXR session owns an independent core instance; the JNI bridge retains its legacy single-session facade. The core owns session lifecycle, frame identity, wait/begin/end phase validation and prediction arithmetic. OpenXR still owns Khronos handles, event delivery, extension semantics, graphics resources and GLES composition. This is staged convergence, not yet a complete runtime-wide Core or a system compositor.

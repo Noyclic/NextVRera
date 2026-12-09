@@ -4,6 +4,7 @@
 #endif
 #include "endxr_openxr_runtime.hpp"
 #include "endxr_runtime_core.hpp"
+#include "endxr_tracking_hub.hpp"
 
 #include <algorithm>
 #include <array>
@@ -375,18 +376,6 @@ bool readFreshHeadOrientation(XrQuaternionf* orientation) {
     return true;
 }
 
-struct EndXrControllerInput {
-    bool active = false;
-    float trigger = 0.0f, grip = 0.0f, stickX = 0.0f, stickY = 0.0f;
-    std::uint32_t buttons = 0;
-    bool poseActive = false;
-    XrPosef gripPose{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
-    bool handJointsActive = false;
-    std::array<float, XR_HAND_JOINT_COUNT_EXT * 8> handJoints{};
-    std::chrono::steady_clock::time_point updatedAt{};
-};
-std::mutex g_controllerInputMutex;
-std::array<EndXrControllerInput, 2> g_controllerInputs{};
 thread_local std::uint32_t g_lastGlesError = 0;
 
 XrInstance makeInstanceHandle(XrInstance_T* object) {
@@ -2037,13 +2026,9 @@ int handIndexFromPath(const std::string& path) {
     if (path.compare(0, 16, "/user/hand/right") == 0) return 1;
     return -1;
 }
-EndXrControllerInput readControllerInput(int hand) {
+endxr::ControllerSnapshot readControllerInput(int hand) {
     if (hand < 0 || hand > 1) return {};
-    std::lock_guard<std::mutex> lock(g_controllerInputMutex);
-    auto input = g_controllerInputs[static_cast<std::size_t>(hand)];
-    if (!input.active || input.updatedAt.time_since_epoch().count() == 0 ||
-        std::chrono::steady_clock::now() - input.updatedAt > std::chrono::milliseconds(300)) return {};
-    return input;
+    return endxr::trackingHub().readController(static_cast<std::size_t>(hand));
 }
 
 struct EndXrHandTrackingSample {
@@ -2055,16 +2040,17 @@ struct EndXrHandTrackingSample {
 EndXrHandTrackingSample readFreshHandTrackingInput(int hand) {
     EndXrHandTrackingSample result{};
     if (hand < 0 || hand > 1) return result;
-    std::lock_guard<std::mutex> lock(g_controllerInputMutex);
-    const auto& input = g_controllerInputs[static_cast<std::size_t>(hand)];
-    if (!input.poseActive || !input.handJointsActive ||
-        input.updatedAt.time_since_epoch().count() == 0 ||
-        std::chrono::steady_clock::now() - input.updatedAt > std::chrono::milliseconds(300)) {
-        return result;
-    }
+    const auto input = endxr::trackingHub().readHandTracking(static_cast<std::size_t>(hand));
+    if (!input.active) return result;
     result.active = true;
-    result.palmPose = input.gripPose;
-    result.joints = input.handJoints;
+    result.palmPose.orientation = {
+        input.palm_orientation[0], input.palm_orientation[1],
+        input.palm_orientation[2], input.palm_orientation[3]
+    };
+    result.palmPose.position = {
+        input.palm_position[0], input.palm_position[1], input.palm_position[2]
+    };
+    result.joints = input.joints;
     return result;
 }
 
@@ -4936,105 +4922,33 @@ extern "C" __attribute__((visibility("default"))) void endxrSetControllerInput(
     float stickX, float stickY, std::uint32_t buttons
 ) {
     if (hand > 1) return;
-    auto clean = [](float value) { return std::isfinite(value) ? std::clamp(value, -1.0f, 1.0f) : 0.0f; };
-    std::lock_guard<std::mutex> lock(g_controllerInputMutex);
-    auto& input = g_controllerInputs[hand];
-    input.active = active != 0;
-    input.trigger = std::clamp(clean(trigger), 0.0f, 1.0f);
-    input.grip = std::clamp(clean(grip), 0.0f, 1.0f);
-    input.stickX = clean(stickX);
-    input.stickY = clean(stickY);
-    input.buttons = buttons;
-    input.updatedAt = std::chrono::steady_clock::now();
+    endxr::trackingHub().publishController(
+        hand, active != 0, trigger, grip, stickX, stickY, buttons
+    );
 }
 extern "C" __attribute__((visibility("default"))) void endxrClearControllerInput() {
-    std::lock_guard<std::mutex> lock(g_controllerInputMutex);
-    g_controllerInputs = {};
+    endxr::trackingHub().clearControllers();
 }
 extern "C" __attribute__((visibility("default"))) void endxrSetHandPose(
     std::uint32_t hand, std::uint32_t active,
     float x, float y, float z, float qx, float qy, float qz, float qw
 ) {
     if (hand > 1) return;
-    const float values[] = {x, y, z, qx, qy, qz, qw};
-    for (float value : values) if (!std::isfinite(value)) active = 0;
-    const double magnitude = std::sqrt(
-        static_cast<double>(qx) * qx + static_cast<double>(qy) * qy +
-        static_cast<double>(qz) * qz + static_cast<double>(qw) * qw
+    endxr::trackingHub().publishHandPose(
+        hand, active != 0, std::array<float, 7>{{x, y, z, qx, qy, qz, qw}}
     );
-    if (!std::isfinite(magnitude) || magnitude < 0.5 || magnitude > 1.5 ||
-        std::abs(x) > 8.0f || std::abs(y) > 6.0f || z > -0.25f || z < -6.0f) {
-        active = 0;
-    }
-    std::lock_guard<std::mutex> lock(g_controllerInputMutex);
-    auto& input = g_controllerInputs[hand];
-    input.poseActive = active != 0;
-    input.updatedAt = std::chrono::steady_clock::now();
-    if (input.poseActive) {
-        input.gripPose.orientation = {
-            static_cast<float>(qx / magnitude),
-            static_cast<float>(qy / magnitude),
-            static_cast<float>(qz / magnitude),
-            static_cast<float>(qw / magnitude)
-        };
-        input.gripPose.position = {x, y, z};
-    } else {
-        input.gripPose = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
-        input.handJointsActive = false;
-        input.handJoints = {};
-    }
 }
 extern "C" __attribute__((visibility("default"))) void endxrSetHandJointData(
     std::uint32_t hand, std::uint32_t active,
     const float* values, std::uint32_t floatCount
 ) {
     if (hand > 1) return;
-    constexpr std::uint32_t expectedCount = XR_HAND_JOINT_COUNT_EXT * 8u;
-    std::lock_guard<std::mutex> lock(g_controllerInputMutex);
-    auto& input = g_controllerInputs[hand];
-    input.updatedAt = std::chrono::steady_clock::now();
-    input.handJointsActive = false;
-    input.handJoints = {};
-    if (active == 0 || !input.poseActive || values == nullptr ||
-        floatCount != expectedCount) return;
-
-    std::array<float, XR_HAND_JOINT_COUNT_EXT * 8u> sanitized{};
-    for (std::uint32_t joint = 0; joint < XR_HAND_JOINT_COUNT_EXT; ++joint) {
-        const std::uint32_t offset = joint * 8u;
-        for (std::uint32_t component = 0; component < 8u; ++component) {
-            if (!std::isfinite(values[offset + component])) return;
-        }
-        if (std::abs(values[offset]) > 0.24f ||
-            std::abs(values[offset + 1]) > 0.24f ||
-            std::abs(values[offset + 2]) > 0.24f ||
-            values[offset + 3] < 0.001f || values[offset + 3] > 0.04f) return;
-        const double magnitude = std::sqrt(
-            static_cast<double>(values[offset + 4]) * values[offset + 4] +
-            static_cast<double>(values[offset + 5]) * values[offset + 5] +
-            static_cast<double>(values[offset + 6]) * values[offset + 6] +
-            static_cast<double>(values[offset + 7]) * values[offset + 7]
-        );
-        if (!std::isfinite(magnitude) || magnitude < 0.5 || magnitude > 1.5) return;
-        for (std::uint32_t component = 0; component < 4u; ++component) {
-            sanitized[offset + component] = values[offset + component];
-        }
-        for (std::uint32_t component = 0; component < 4u; ++component) {
-            sanitized[offset + 4u + component] = static_cast<float>(
-                values[offset + 4u + component] / magnitude
-            );
-        }
-    }
-    input.handJoints = sanitized;
-    input.handJointsActive = true;
+    endxr::trackingHub().publishHandJoints(
+        hand, active != 0, values, floatCount
+    );
 }
 extern "C" __attribute__((visibility("default"))) void endxrClearHandPoses() {
-    std::lock_guard<std::mutex> lock(g_controllerInputMutex);
-    for (auto& input : g_controllerInputs) {
-        input.poseActive = false;
-        input.handJointsActive = false;
-        input.handJoints = {};
-        input.gripPose = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
-    }
+    endxr::trackingHub().clearHandPoses();
 }
 extern "C" __attribute__((visibility("default"))) void endxrSetHeadOrientation(
     float x, float y, float z, float w

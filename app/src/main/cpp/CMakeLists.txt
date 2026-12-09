@@ -3,6 +3,7 @@ project(questphonexr_native LANGUAGES CXX)
 
 add_library(endxr_core STATIC
     endxr_runtime_core.cpp
+    endxr_tracking_hub.cpp
 )
 target_include_directories(endxr_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(endxr_core PUBLIC cxx_std_17)

@@ -5,6 +5,12 @@
 - Recheck and dismiss the Android 15 “Got it” system sheet before interacting with the tracking-provider selector, then verify the Sandbox settings panel is restored.
 - Keep the failure tied to the actual system overlay instead of retrying or weakening the OpenXR runtime assertions.
 
+### EndXR TrackingHub — Stage 2
+- Extract controller, palm-pose and 26-joint input state from the OpenXR frontend into a platform-independent, thread-safe TrackingHub shared by the JNI producer and loader-facing OpenXR consumer.
+- Give controller, palm-pose and joint channels independent monotonic freshness clocks and update sequences, preventing a fresh channel from extending the lifetime of stale data in another.
+- Preserve the exported EndXR input C ABI and existing 300 ms acceptance window while centralizing finite-value/range validation, quaternion normalization and atomic 26 × 8 joint publication.
+- Add native regression coverage for left/right isolation, independent channel expiry/clearing, invalid and partial input rejection, normalized quaternions and concurrent publishers.
+
 ### EndXR shared authoritative session/frame core — Stage 1
 - Extract the platform-independent RuntimeCore implementation into a reusable position-independent target linked by both the JNI lifecycle bridge and loader-facing OpenXR runtime.
 - Give each OpenXR session its own core instance and route session lifecycle plus wait/begin/end frame transitions through the shared state machine.
