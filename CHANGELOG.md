@@ -1,5 +1,10 @@
 ## 2026-12-11
 
+### EndXR Stage 7 — ABI-specific OpenXR preflight
+- Evaluate native OpenXR evidence against the installed package's ABI or the device's preferred ABI for the imported APK.
+- Keep an x86-only OpenXR loader from enabling managed OpenXR launch for ARM. Recognize matching client imports and entry-point markers alongside bundled loader filenames.
+- Include the imported APK hash, target ABI, preflight reason and relevant legacy ELF dependency checks in copied reports.
+
 ### EndXR Stage 7 — evidence for a specific Quest APK launch
 - Separate lifecycle and instance-creation sequences from trace sequence so trace-only activity cannot confirm runtime capture or carry forward previously composed frames.
 - Filter copied per-launch traces by package and by the sequence captured before the launch.

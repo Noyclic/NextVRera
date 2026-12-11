@@ -547,4 +547,72 @@ class ApkRuntimeCompatibilityTest {
         assertTrue(result.findings.any { it.id == "legacy-oculus-openxr-hybrid" })
     }
 
+    @Test
+    fun openXrLoaderForAnotherAbiDoesNotOfferManagedLaunch() {
+        val result = ApkRuntimeCompatibility.assess(
+            info = sample(nativeAbis = listOf("arm64-v8a", "x86")),
+            archiveEntries = listOf(
+                "lib/x86/libopenxr_loader.so",
+                "lib/arm64-v8a/libOVRPlugin.so",
+                "lib/arm64-v8a/libvrapi.so",
+                "assets/openxr_settings.json"
+            ),
+            deviceApiLevel = 35,
+            supportedAbis = listOf("arm64-v8a"),
+            missingRequiredFeatures = emptySet()
+        )
+
+        assertEquals(ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE, result.route)
+        assertEquals("arm64-v8a", result.audit.targetNativeAbi)
+        assertEquals(listOf("x86"), result.audit.openXrNativeEvidenceAbis)
+        assertTrue(result.findings.any { it.id == "openxr-native-evidence-other-abi" })
+        val copiedReport = buildString {
+            ApkDevelopmentReportGenerator.appendLaunchRouteEvidence(this, result)
+        }
+        assertTrue(copiedReport.contains("endxr_preflight=OPENXR_EVIDENCE_OTHER_ABI"))
+    }
+
+    @Test
+    fun installedArmAbiOverridesArchivePreferenceForOpenXrPreflight() {
+        val result = ApkRuntimeCompatibility.assess(
+            info = sample(nativeAbis = listOf("arm64-v8a", "armeabi-v7a")),
+            archiveEntries = listOf(
+                "lib/arm64-v8a/libopenxr_loader.so", "lib/armeabi-v7a/libvrapi.so"
+            ),
+            deviceApiLevel = 35,
+            supportedAbis = listOf("arm64-v8a", "armeabi-v7a"),
+            missingRequiredFeatures = emptySet(),
+            installedNativeLibraryDir = "/data/app/test/lib/arm"
+        )
+
+        assertEquals("armeabi-v7a", result.audit.targetNativeAbi)
+        assertEquals(ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE, result.route)
+    }
+
+    @Test
+    fun scanFindsOpenXrEntryPointsInClientLibraryOfSelectedAbi() {
+        val apk = File.createTempFile("nextvrera-cross-abi", ".apk")
+        try {
+            ZipOutputStream(apk.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("lib/x86/libopenxr_loader.so"))
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("lib/arm64-v8a/libclient.so"))
+                zip.write("xrCreateInstance\u0000xrGetInstanceProcAddr".toByteArray())
+                zip.closeEntry()
+            }
+            val result = ApkRuntimeCompatibility.inspect(
+                info = sample(nativeAbis = listOf("arm64-v8a", "x86")),
+                archive = apk,
+                deviceApiLevel = 35,
+                supportedAbis = listOf("arm64-v8a"),
+                missingRequiredFeatures = emptySet()
+            )
+
+            assertEquals(ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE, result.route)
+            assertEquals(listOf("arm64-v8a", "x86"), result.audit.openXrNativeEvidenceAbis)
+        } finally {
+            apk.delete()
+        }
+    }
+
 }

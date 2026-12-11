@@ -134,6 +134,13 @@ package after that sequence. `endxr_capture_stage` distinguishes a new instance,
 session start and successful projection composition. Fresh trace lines and events from a previously
 observed instance are reported separately. An absent event leaves capture unconfirmed.
 
+The static launch report also records the imported APK hash and its predicted target ABI. When the
+installed version matches the imported version code, the package manager's native library directory
+supplies ABI evidence. Otherwise the analyzer uses the device preference and the inspected APK.
+OpenXR evidence known only for a different ABI cannot qualify the target for managed OpenXR launch.
+A same-ABI VrApi import/export match describes the APK's link contract. Runtime behavior still
+requires a device launch.
+
 The Game Host panel is read-only and does not auto-grant permissions, start the camera, alter the selected camera, or change runtime selection. Ordinary launch remains separate from the managed EndXR preflight. Existing MediaPipe, FP16, and INT8 tracking routes are untouched.
 
 

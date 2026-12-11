@@ -366,7 +366,8 @@ class ApkImportActivity : ComponentActivity() {
                 archive = archive,
                 deviceApiLevel = android.os.Build.VERSION.SDK_INT,
                 supportedAbis = android.os.Build.SUPPORTED_ABIS.toList(),
-                missingRequiredFeatures = missing
+                missingRequiredFeatures = missing,
+                installedNativeLibraryDir = installedNativeLibraryDirFor(info)
             )
             entriesContainer.addView(createEntryCard(info, assessment))
             if (assessment == null && archive.isFile) scheduleRuntimeAssessment(info)
@@ -669,15 +670,7 @@ class ApkImportActivity : ComponentActivity() {
     private fun launchInstalled(info: ImportedApkInfo) {
         if (!ensureImportedVersionInstalled(info)) return
         val launchIntent = packageManager.getLaunchIntentForPackage(info.packageName)
-        val archive = File(filesDir, "imported-apks/${info.fileName}")
-        val missing = info.requiredFeatures.filterNot { packageManager.hasSystemFeature(it) }.toSet()
-        val assessment = ApkRuntimeCompatibility.inspect(
-            info,
-            archive,
-            android.os.Build.VERSION.SDK_INT,
-            android.os.Build.SUPPORTED_ABIS.toList(),
-            missing
-        )
+        val assessment = assessImportedApk(info)
         val brokerReport = runCatching {
             AndroidRuntimeBrokerProbe.inspect(this, runtimeAbiFor(info)).toDisplayText()
         }.getOrElse {
@@ -1116,15 +1109,18 @@ class ApkImportActivity : ComponentActivity() {
      * extracted native-library directory (which reflects Android's chosen ABI),
      * then fall back to the APK ABI list ordered by this device's preference.
      */
-    private fun runtimeAbiFor(info: ImportedApkInfo): String? {
-        val nativeLibraryDir = runCatching {
-            packageManager.getApplicationInfo(info.packageName, 0).nativeLibraryDir
-        }.getOrNull()
-        return RuntimeBrokerAbiSelector.select(
+    private fun runtimeAbiFor(info: ImportedApkInfo): String? =
+        RuntimeBrokerAbiSelector.select(
             deviceSupportedAbis = android.os.Build.SUPPORTED_ABIS.toList(),
             apkNativeAbis = info.nativeAbis,
-            installedNativeLibraryDir = nativeLibraryDir
+            installedNativeLibraryDir = installedNativeLibraryDirFor(info)
         )
+
+    private fun installedNativeLibraryDirFor(info: ImportedApkInfo): String? {
+        if (installedPackageVersionCode(info.packageName) != info.versionCode) return null
+        return runCatching {
+            packageManager.getApplicationInfo(info.packageName, 0).nativeLibraryDir
+        }.getOrNull()
     }
 
     private fun assessImportedApk(info: ImportedApkInfo): ApkRuntimeAssessment {
@@ -1137,7 +1133,8 @@ class ApkImportActivity : ComponentActivity() {
             archive = archive,
             deviceApiLevel = android.os.Build.VERSION.SDK_INT,
             supportedAbis = android.os.Build.SUPPORTED_ABIS.toList(),
-            missingRequiredFeatures = missing
+            missingRequiredFeatures = missing,
+            installedNativeLibraryDir = installedNativeLibraryDirFor(info)
         )
     }
 
@@ -1411,6 +1408,10 @@ class ApkImportActivity : ComponentActivity() {
         appendLine("XR markers: ${assessment.xrTechnologies.joinToString().ifBlank { "none detected" }}")
         appendLine("ABI: ${assessment.audit.abiSummary}")
         appendLine()
+        appendLine("[STATIC XR ROUTE]")
+        appendLine("imported_apk_sha256=${info.sha256.ifBlank { "unknown" }}")
+        ApkDevelopmentReportGenerator.appendLaunchRouteEvidence(this, assessment)
+        appendLine()
         appendLine("[ANDROID LAUNCH]")
         appendLine("Launcher Activity: ${if (launcherActivityFound) "FOUND" else "NOT FOUND"}")
         appendLine("Result: $launchResult")
@@ -1437,10 +1438,16 @@ class ApkImportActivity : ComponentActivity() {
         assessment.details.forEach { appendLine("- $it") }
         appendLine()
         appendLine("[NEXT STEP]")
-        if (inputIpcGranted) {
-            appendLine("Close or return from the game to let NextVRera collect the latest runtime telemetry. A separate external OpenXR probe remains useful for independent loader/runtime validation.")
-        } else {
-            appendLine("This was an ordinary Android launch without EndXR IPC consent. To collect per-game runtime telemetry, return to the APK library and use «Запустить через NextVRera + EndXR», then approve the package-scoped grants. A separate external OpenXR probe remains useful for independent loader/runtime validation.")
+        when {
+            inputIpcGranted -> appendLine(
+                "Return from the game to collect its latest EndXR lifecycle events."
+            )
+            assessment.route == ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE -> appendLine(
+                "Use «Запустить через NextVRera + EndXR» and approve the scoped grants to collect game-process telemetry."
+            )
+            else -> appendLine(
+                "The imported APK does not qualify for the OpenXR preflight. Use the static route findings to identify the required runtime."
+            )
         }
     }
 

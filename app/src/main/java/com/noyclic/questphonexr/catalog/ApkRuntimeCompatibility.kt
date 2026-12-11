@@ -7,6 +7,7 @@ import java.util.zip.ZipFile
 import com.noyclic.questphonexr.gvr.EndGvrClassification
 import com.noyclic.questphonexr.gvr.EndGvrCompatibility
 import com.noyclic.questphonexr.runtime.EndXrRuntimeReadiness
+import com.noyclic.questphonexr.runtime.RuntimeBrokerAbiSelector
 import com.noyclic.questphonexr.runtime.RuntimeCapabilityState
 
 internal enum class ImportedApkInstallMatch {
@@ -51,7 +52,10 @@ data class ApkStaticAudit(
     val declaredActivities: List<String> = emptyList(),
     val declaredServices: List<String> = emptyList(),
     val declaredProviders: List<String> = emptyList(),
-    val abiSummary: String = "ABI не проверен."
+    val abiSummary: String = "ABI не проверен.",
+    val targetNativeAbi: String? = null,
+    val openXrNativeEvidenceAbis: List<String> = emptyList(),
+    val openXrEvidenceOnOtherAbiOnly: Boolean = false
 )
 
 enum class ApkCompatibilityFindingSeverity(val label: String) {
@@ -89,7 +93,8 @@ object ApkRuntimeCompatibility {
     private data class ArchiveInspection(
         val entries: List<String>,
         val nativeStringReferences: List<String>,
-        val nativeElfReports: List<NativeElfDynamicReport>
+        val nativeElfReports: List<NativeElfDynamicReport>,
+        val nativeOpenXrClientPaths: List<String> = emptyList()
     )
 
     // APK native-library scans are expensive. Keep a small process-wide LRU so
@@ -116,6 +121,7 @@ object ApkRuntimeCompatibility {
         "glCreateShader"
     )
     private val OPENXR_ENTRY_POINT_MARKERS = listOf(
+        "xrGetInstanceProcAddr",
         "xrInitializeLoaderKHR",
         "xrCreateInstance",
         "xrGetSystem",
@@ -135,7 +141,8 @@ object ApkRuntimeCompatibility {
         archive: File,
         deviceApiLevel: Int,
         supportedAbis: Collection<String>,
-        missingRequiredFeatures: Set<String>
+        missingRequiredFeatures: Set<String>,
+        installedNativeLibraryDir: String? = null
     ): ApkRuntimeAssessment {
         val archiveInspection = cachedArchiveInspection(archive) ?: inspectArchive(archive).also {
             rememberArchiveInspection(archive, it)
@@ -145,7 +152,8 @@ object ApkRuntimeCompatibility {
             archiveInspection,
             deviceApiLevel,
             supportedAbis,
-            missingRequiredFeatures
+            missingRequiredFeatures,
+            installedNativeLibraryDir
         )
     }
 
@@ -155,10 +163,13 @@ object ApkRuntimeCompatibility {
         archive: File,
         deviceApiLevel: Int,
         supportedAbis: Collection<String>,
-        missingRequiredFeatures: Set<String>
+        missingRequiredFeatures: Set<String>,
+        installedNativeLibraryDir: String? = null
     ): ApkRuntimeAssessment? {
         val cached = cachedArchiveInspection(archive) ?: return null
-        return assessmentFrom(info, cached, deviceApiLevel, supportedAbis, missingRequiredFeatures)
+        return assessmentFrom(
+            info, cached, deviceApiLevel, supportedAbis, missingRequiredFeatures, installedNativeLibraryDir
+        )
     }
 
     private fun assessmentFrom(
@@ -166,7 +177,8 @@ object ApkRuntimeCompatibility {
         archiveInspection: ArchiveInspection,
         deviceApiLevel: Int,
         supportedAbis: Collection<String>,
-        missingRequiredFeatures: Set<String>
+        missingRequiredFeatures: Set<String>,
+        installedNativeLibraryDir: String?
     ) = assess(
         info = info,
         archiveEntries = archiveInspection.entries,
@@ -174,7 +186,9 @@ object ApkRuntimeCompatibility {
         supportedAbis = supportedAbis,
         missingRequiredFeatures = missingRequiredFeatures,
         nativeStringReferences = archiveInspection.nativeStringReferences,
-        nativeElfReports = archiveInspection.nativeElfReports
+        nativeElfReports = archiveInspection.nativeElfReports,
+        installedNativeLibraryDir = installedNativeLibraryDir,
+        nativeOpenXrClientPaths = archiveInspection.nativeOpenXrClientPaths
     )
 
     private fun archiveCacheKey(archive: File): String? {
@@ -201,7 +215,9 @@ object ApkRuntimeCompatibility {
         supportedAbis: Collection<String>,
         missingRequiredFeatures: Set<String>,
         nativeStringReferences: Collection<String> = emptyList(),
-        nativeElfReports: Collection<NativeElfDynamicReport> = emptyList()
+        nativeElfReports: Collection<NativeElfDynamicReport> = emptyList(),
+        installedNativeLibraryDir: String? = null,
+        nativeOpenXrClientPaths: Collection<String> = emptyList()
     ): ApkRuntimeAssessment {
         val lowerEntries = archiveEntries.map { it.lowercase() }
         val nativeLibraries = lowerEntries.filter { it.startsWith("lib/") && it.endsWith(".so") }
@@ -274,8 +290,31 @@ object ApkRuntimeCompatibility {
             }
         }.distinct()
 
+        val archiveAbis = nativeLibraries.mapNotNull { it.split('/').getOrNull(1) }.distinct()
+        val targetNativeAbi = RuntimeBrokerAbiSelector.select(
+            supportedAbis.toList(), info.nativeAbis + archiveAbis, installedNativeLibraryDir
+        )
+        val mismatchedElfPaths = nativeElfReports.filter { it.abiDirectoryMismatch }
+            .map { it.archivePath.lowercase() }.toSet()
+        val openXrNativeEvidenceAbis = (
+            (nativeLibraries.filter { it.substringAfterLast('/').contains("openxr") } +
+                nativeOpenXrClientPaths.map { it.lowercase() })
+                .asSequence()
+                .filterNot { it in mismatchedElfPaths }
+                .mapNotNull { it.split('/').getOrNull(1) } +
+                nativeElfReports.asSequence()
+                    .filter { !it.abiDirectoryMismatch }
+                    .filter { report ->
+                        report.importedOpenXrSymbols.isNotEmpty() ||
+                            report.neededLibraries.any { it.contains("openxr", ignoreCase = true) }
+                    }
+                    .mapNotNull { it.packagedAbiDirectory }
+            ).distinct().sorted().toList()
+        val openXrEvidenceOnOtherAbiOnly = targetNativeAbi != null &&
+            openXrNativeEvidenceAbis.isNotEmpty() && targetNativeAbi !in openXrNativeEvidenceAbis
+
         val xrTechnologies = buildList {
-            if (nativeLibraries.any { it.contains("openxr") } ||
+            if (openXrNativeEvidenceAbis.isNotEmpty() ||
                 lowerEntries.any { it.contains("openxr") }
             ) add("OpenXR")
             if (questSignals.isNotEmpty()) add("Meta/Oculus XR")
@@ -367,7 +406,10 @@ object ApkRuntimeCompatibility {
             declaredActivities = info.activityNames.distinct().sorted(),
             declaredServices = info.serviceNames.distinct().sorted(),
             declaredProviders = info.providerNames.distinct().sorted(),
-            abiSummary = abiSummary
+            abiSummary = abiSummary,
+            targetNativeAbi = targetNativeAbi,
+            openXrNativeEvidenceAbis = openXrNativeEvidenceAbis,
+            openXrEvidenceOnOtherAbiOnly = openXrEvidenceOnOtherAbiOnly
         )
 
         // A missing <uses-feature> is a device-capability warning, not proof that an
@@ -397,7 +439,8 @@ object ApkRuntimeCompatibility {
                 ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE
             // A bundled OpenXR loader wins the static route, but does not prove Unity selected
             // its OpenXR provider at runtime when a legacy OVRPlugin is bundled as well.
-            "OpenXR" in xrTechnologies -> ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE
+            "OpenXR" in xrTechnologies && !openXrEvidenceOnOtherAbiOnly ->
+                ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE
             endGvrAssessment.classification == EndGvrClassification.LEGACY_OCULUS_MOBILE_SDK ->
                 ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE
             questSignals.isNotEmpty() -> ApkLaunchRoute.QUEST_RUNTIME_REQUIRED
@@ -559,7 +602,19 @@ object ApkRuntimeCompatibility {
                     )
                 )
             }
-            if ("OpenXR" in xrTechnologies && endGvrAssessment.legacyOculusMarkers.isNotEmpty()) {
+            if (openXrEvidenceOnOtherAbiOnly) {
+                add(ApkCompatibilityFinding(
+                    id = "openxr-native-evidence-other-abi",
+                    severity = ApkCompatibilityFindingSeverity.WARNING,
+                    title = "OpenXR найден для другого ABI",
+                    evidence = "Целевой ABI: $targetNativeAbi. Native OpenXR: ${openXrNativeEvidenceAbis.joinToString()}.",
+                    impact = "Эти native OpenXR-библиотеки и импорты не относятся к ABI, выбранному для анализа запуска.",
+                    nextStep = "Проверь установленную сборку и соответствующий ABI split либо используй сборку с OpenXR под целевой ABI."
+                ))
+            }
+            if (route == ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE &&
+                endGvrAssessment.legacyOculusMarkers.isNotEmpty()
+            ) {
                 add(
                     ApkCompatibilityFinding(
                         id = "legacy-oculus-openxr-hybrid",
@@ -770,6 +825,7 @@ object ApkRuntimeCompatibility {
                 val entries = mutableListOf<String>()
                 val references = sortedSetOf<String>()
                 val elfReports = mutableListOf<NativeElfDynamicReport>()
+                val nativeOpenXrClientPaths = mutableListOf<String>()
                 var remainingBudget = MAX_TOTAL_NATIVE_SCAN_BYTES
                 val enumeration = zip.entries()
                 while (enumeration.hasMoreElements()) {
@@ -786,13 +842,15 @@ object ApkRuntimeCompatibility {
                         )
                         val scannedBytes = runCatching {
                             zip.getInputStream(entry).use { input ->
-                                scanNativeLibrary(input, byteLimit, entry.name, references, elfReports)
+                                scanNativeLibrary(
+                                    input, byteLimit, entry.name, references, elfReports, nativeOpenXrClientPaths
+                                )
                             }
                         }.getOrDefault(0L)
                         remainingBudget -= scannedBytes
                     }
                 }
-                ArchiveInspection(entries, references.toList(), elfReports.toList())
+                ArchiveInspection(entries, references.toList(), elfReports, nativeOpenXrClientPaths)
             }
         }.getOrDefault(ArchiveInspection(emptyList(), emptyList(), emptyList()))
     }
@@ -807,12 +865,14 @@ object ApkRuntimeCompatibility {
         byteLimit: Long,
         archivePath: String,
         references: MutableSet<String>,
-        elfReports: MutableList<NativeElfDynamicReport>
+        elfReports: MutableList<NativeElfDynamicReport>,
+        nativeOpenXrClientPaths: MutableList<String>
     ): Long {
         val buffer = ByteArray(32 * 1024)
         val captured = java.io.ByteArrayOutputStream(minOf(byteLimit, 256L * 1024L).toInt())
         var scannedBytes = 0L
         var carry = ""
+        val openXrSymbols = mutableSetOf<String>()
         while (scannedBytes < byteLimit) {
             val requested = minOf(buffer.size.toLong(), byteLimit - scannedBytes).toInt()
             val read = input.read(buffer, 0, requested)
@@ -831,9 +891,17 @@ object ApkRuntimeCompatibility {
                 if (lower.contains(marker.lowercase())) references += marker
             }
             OPENXR_ENTRY_POINT_MARKERS.forEach { marker ->
-                if (lower.contains(marker.lowercase())) references += marker
+                if (lower.contains(marker.lowercase())) {
+                    references += marker
+                    openXrSymbols += marker
+                }
             }
             carry = searchable.takeLast(MAX_STRING_CARRY)
+        }
+        if ("xrCreateInstance" in openXrSymbols &&
+            ("xrGetInstanceProcAddr" in openXrSymbols || "xrCreateSession" in openXrSymbols)
+        ) {
+            nativeOpenXrClientPaths += archivePath
         }
         val truncated = if (scannedBytes >= byteLimit) input.read() >= 0 else false
         NativeElfDynamicInspector.inspect(
