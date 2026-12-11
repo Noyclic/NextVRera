@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -25,11 +26,14 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModel
 import com.noyclic.questphonexr.runtime.AndroidRuntimeBrokerContract
 import com.noyclic.questphonexr.runtime.AndroidRuntimeBrokerProbe
 import com.noyclic.questphonexr.runtime.EndXrHandTrackingService
+import com.noyclic.questphonexr.runtime.EndXrLaunchCapture
 import com.noyclic.questphonexr.runtime.EndXrInputAccessManager
 import com.noyclic.questphonexr.runtime.EndXrRuntimeEventContentProvider
 import com.noyclic.questphonexr.runtime.EndXrRuntimeTraceJournal
@@ -43,6 +47,10 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 
+internal class LaunchDiagnosticExportState : ViewModel() {
+    var pending: LaunchDiagnosticArchive? = null
+}
+
 /** Imports APK archives into app-private storage and displays static compatibility reports. */
 class ApkImportActivity : ComponentActivity() {
     private lateinit var entriesContainer: LinearLayout
@@ -50,6 +58,7 @@ class ApkImportActivity : ComponentActivity() {
     private val store by lazy { ImportedApkStore(this) }
     private val importExecutor = Executors.newSingleThreadExecutor()
     private val pendingAuditIds = mutableSetOf<String>()
+    private val launchDiagnosticExport by viewModels<LaunchDiagnosticExportState>()
     private var pendingLaunchReport: String? = null
     private var pendingLaunchTitle: String = "Диагностика запуска Quest APK"
     private var awaitingBrokerReturnForEndXrId: String? = null
@@ -57,9 +66,10 @@ class ApkImportActivity : ComponentActivity() {
     private var awaitingInstallPermissionForInfoId: String? = null
     private var pendingInstallResultInfoId: String? = null
     private var pendingRuntimeTelemetryPackage: String? = null
-    private var pendingRuntimeTelemetryBaselineSequence: Long = 0L
+    private var pendingRuntimeTelemetryBaselineSequence: Long? = null
     private var pendingRuntimeTraceGranted: Boolean = false
     private var runtimeTelemetryCheckGeneration: Long = 0L
+    private var launchVerificationGeneration: Long = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private val returnToShellAfterLaunchReport: Boolean by lazy {
         intent.getBooleanExtra(EXTRA_RETURN_TO_SHELL, false)
@@ -84,14 +94,13 @@ class ApkImportActivity : ComponentActivity() {
         val runtimePid: Int,
         val instanceId: String,
         val sessionId: String,
-        val instanceCreated: Boolean,
-        val sessionCreated: Boolean,
         val sessionRunning: Boolean,
-        val instanceSeen: Boolean,
         val sessionSeen: Boolean,
         val sessionEverRunning: Boolean,
         val frameCount: Long,
-        val traceJsonLines: String
+        val traceJsonLines: String,
+        val lifecycleSequence: Long,
+        val instanceCreationSequence: Long
     )
 
     private val endXrCameraPermission = registerForActivityResult(
@@ -108,6 +117,31 @@ class ApkImportActivity : ComponentActivity() {
             info,
             pending.copy(cameraPermissionGranted = granted)
         )
+    }
+
+    private val launchZipDestination = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val archive = launchDiagnosticExport.pending
+        launchDiagnosticExport.pending = null
+        if (uri == null || archive == null) return@registerForActivityResult
+
+        importExecutor.execute {
+            val result = runCatching {
+                val output = checkNotNull(contentResolver.openOutputStream(uri, "wt")) {
+                    "Android не открыл выбранный файл."
+                }
+                archive.writeTo(output)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val message = result.fold(
+                    onSuccess = { "ZIP с диагностикой сохранён." },
+                    onFailure = { "Не удалось сохранить ZIP: " + (it.localizedMessage ?: "ошибка записи") }
+                )
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private val documentPicker = registerForActivityResult(
@@ -211,6 +245,11 @@ class ApkImportActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStop() {
+        launchVerificationGeneration++
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -366,7 +405,8 @@ class ApkImportActivity : ComponentActivity() {
                 archive = archive,
                 deviceApiLevel = android.os.Build.VERSION.SDK_INT,
                 supportedAbis = android.os.Build.SUPPORTED_ABIS.toList(),
-                missingRequiredFeatures = missing
+                missingRequiredFeatures = missing,
+                installedNativeLibraryDir = installedNativeLibraryDirFor(info)
             )
             entriesContainer.addView(createEntryCard(info, assessment))
             if (assessment == null && archive.isFile) scheduleRuntimeAssessment(info)
@@ -669,15 +709,7 @@ class ApkImportActivity : ComponentActivity() {
     private fun launchInstalled(info: ImportedApkInfo) {
         if (!ensureImportedVersionInstalled(info)) return
         val launchIntent = packageManager.getLaunchIntentForPackage(info.packageName)
-        val archive = File(filesDir, "imported-apks/${info.fileName}")
-        val missing = info.requiredFeatures.filterNot { packageManager.hasSystemFeature(it) }.toSet()
-        val assessment = ApkRuntimeCompatibility.inspect(
-            info,
-            archive,
-            android.os.Build.VERSION.SDK_INT,
-            android.os.Build.SUPPORTED_ABIS.toList(),
-            missing
-        )
+        val assessment = assessImportedApk(info)
         val brokerReport = runCatching {
             AndroidRuntimeBrokerProbe.inspect(this, runtimeAbiFor(info)).toDisplayText()
         }.getOrElse {
@@ -725,6 +757,22 @@ class ApkImportActivity : ComponentActivity() {
         assessment: ApkRuntimeAssessment,
         brokerReport: String
     ) {
+        verifyInstalledApkForLaunch(info) { identity ->
+            if (identity.status == InstalledApkIdentityStatus.INSTALLATION_CHANGED) {
+                showApkIdentityLaunchBlock(info, assessment, brokerReport, identity)
+                return@verifyInstalledApkForLaunch
+            }
+            dispatchOrdinaryLaunch(info, launchIntent, assessment, brokerReport, identity)
+        }
+    }
+
+    private fun dispatchOrdinaryLaunch(
+        info: ImportedApkInfo,
+        launchIntent: Intent,
+        assessment: ApkRuntimeAssessment,
+        brokerReport: String,
+        identity: InstalledApkIdentity
+    ) {
         // Ordinary Android launch is not an implicit consent to expose EndXR input.
         // Use the dedicated NextVRera + EndXR preflight for a scoped, user-approved URI grant.
         val ipcGranted = false
@@ -733,10 +781,12 @@ class ApkImportActivity : ComponentActivity() {
             pendingLaunchTitle = "Отчёт после запуска: ${info.displayName}"
             pendingLaunchReport = buildLaunchReport(
                 info, assessment, brokerReport, true, ipcGranted, null,
-                "Android принял запрос startActivity."
+                "Android принял запрос startActivity.", installedIdentity = identity
             )
             startActivity(launchIntent)
             val message = when {
+                identity.status == InstalledApkIdentityStatus.DIFFERENT_BASE ->
+                    "Android открыл установленную сборку. Её base APK отличается от импортированного."
                 assessment.route == ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE ->
                     "Это обычный запуск Android без подготовки EndXR. Для Broker-проверки, разрешения ввода и фонового трекинга используй «Запустить через NextVRera + EndXR»."
                 else ->
@@ -749,7 +799,7 @@ class ApkImportActivity : ComponentActivity() {
             val message = error.message ?: error.javaClass.simpleName
             val report = buildLaunchReport(
                 info, assessment, brokerReport, true, ipcGranted,
-                message, "Android отклонил запуск Activity."
+                message, "Android отклонил запуск Activity.", installedIdentity = identity
             )
             statusView.text = "Android не смог открыть ${info.displayName}: ${message}"
             showLaunchDiagnostic("Ошибка запуска APK", report)
@@ -860,6 +910,7 @@ class ApkImportActivity : ComponentActivity() {
         endXrPrepDialog = dialog
         dialog.setOnDismissListener {
             if (endXrPrepDialog === dialog) {
+                launchVerificationGeneration++
                 endXrPrepDialog = null
                 endXrPrepActionButton = null
                 endXrPrepRows.clear()
@@ -1116,15 +1167,18 @@ class ApkImportActivity : ComponentActivity() {
      * extracted native-library directory (which reflects Android's chosen ABI),
      * then fall back to the APK ABI list ordered by this device's preference.
      */
-    private fun runtimeAbiFor(info: ImportedApkInfo): String? {
-        val nativeLibraryDir = runCatching {
-            packageManager.getApplicationInfo(info.packageName, 0).nativeLibraryDir
-        }.getOrNull()
-        return RuntimeBrokerAbiSelector.select(
+    private fun runtimeAbiFor(info: ImportedApkInfo): String? =
+        RuntimeBrokerAbiSelector.select(
             deviceSupportedAbis = android.os.Build.SUPPORTED_ABIS.toList(),
             apkNativeAbis = info.nativeAbis,
-            installedNativeLibraryDir = nativeLibraryDir
+            installedNativeLibraryDir = installedNativeLibraryDirFor(info)
         )
+
+    private fun installedNativeLibraryDirFor(info: ImportedApkInfo): String? {
+        if (installedPackageVersionCode(info.packageName) != info.versionCode) return null
+        return runCatching {
+            packageManager.getApplicationInfo(info.packageName, 0).nativeLibraryDir
+        }.getOrNull()
     }
 
     private fun assessImportedApk(info: ImportedApkInfo): ApkRuntimeAssessment {
@@ -1137,7 +1191,8 @@ class ApkImportActivity : ComponentActivity() {
             archive = archive,
             deviceApiLevel = android.os.Build.VERSION.SDK_INT,
             supportedAbis = android.os.Build.SUPPORTED_ABIS.toList(),
-            missingRequiredFeatures = missing
+            missingRequiredFeatures = missing,
+            installedNativeLibraryDir = installedNativeLibraryDirFor(info)
         )
     }
 
@@ -1297,6 +1352,29 @@ class ApkImportActivity : ComponentActivity() {
             return
         }
         if (!ensureImportedVersionInstalled(info)) return
+        verifyInstalledApkForLaunch(info) { identity ->
+            if (identity.status == InstalledApkIdentityStatus.DIFFERENT_BASE ||
+                identity.status == InstalledApkIdentityStatus.INSTALLATION_CHANGED
+            ) {
+                endXrPrepDialog?.dismiss()
+                showApkIdentityLaunchBlock(
+                    info, assessment, pending.brokerReport, identity, pending.inputIpcGranted
+                )
+                return@verifyInstalledApkForLaunch
+            }
+            dispatchManagedLaunch(info, pending, launchIntent, assessment, trackingStarted, trackingStatus, identity)
+        }
+    }
+
+    private fun dispatchManagedLaunch(
+        info: ImportedApkInfo,
+        pending: PendingEndXrLaunch,
+        launchIntent: Intent,
+        assessment: ApkRuntimeAssessment,
+        trackingStarted: Boolean,
+        trackingStatus: String,
+        identity: InstalledApkIdentity
+    ) {
         val broker = runCatching { AndroidRuntimeBrokerProbe.inspect(this, runtimeAbiFor(info)) }.getOrNull()
         if (broker?.endXrIsLikelySelected != true) {
             statusView.text = "RuntimeBroker больше не подтверждает EndXR. Игра не запущена; повтори preflight."
@@ -1323,7 +1401,7 @@ class ApkImportActivity : ComponentActivity() {
             appendLine("camera_tracking_status=$trackingStatus")
             appendLine("camera_tracking_fps=${EndXrHandTrackingService.diagnosticFps()}")
             appendLine("camera_tracking_state=${EndXrHandTrackingService.diagnosticState()}")
-            appendLine("game_xr_runtime_connection=NOT_CONFIRMED")
+            appendLine("game_xr_runtime_connection_before_launch=NOT_CONFIRMED")
             appendLine("A real game connection still requires evidence from xrCreateInstance/xrCreateSession in that game process.")
         }
         runCatching {
@@ -1331,7 +1409,7 @@ class ApkImportActivity : ComponentActivity() {
             runtimeTelemetryCheckGeneration += 1L
             pendingRuntimeTelemetryPackage = info.packageName
             pendingRuntimeTelemetryBaselineSequence =
-                readLatestRuntimeTelemetry()?.sequence ?: 0L
+                readLatestRuntimeTelemetry().map { it?.sequence ?: 0L }.getOrNull()
             pendingLaunchReport = buildLaunchReport(
                 info,
                 assessment,
@@ -1340,7 +1418,8 @@ class ApkImportActivity : ComponentActivity() {
                 inputIpcGranted = pending.inputIpcGranted,
                 launchError = null,
                 launchResult = "NextVRera preflight passed; Android accepted startActivity.",
-                runtimeTraceGranted = traceGranted
+                runtimeTraceGranted = traceGranted,
+                installedIdentity = identity
             ) + launchDetails
             updateEndXrPrepStep("launch", "Передаём запрос запуска в Android…")
             startActivity(launchIntent)
@@ -1371,7 +1450,7 @@ class ApkImportActivity : ComponentActivity() {
             pendingLaunchReport = null
             runtimeTelemetryCheckGeneration += 1L
             pendingRuntimeTelemetryPackage = null
-            pendingRuntimeTelemetryBaselineSequence = 0L
+            pendingRuntimeTelemetryBaselineSequence = null
             pendingRuntimeTraceGranted = false
             val report = buildLaunchReport(
                 info,
@@ -1381,7 +1460,8 @@ class ApkImportActivity : ComponentActivity() {
                 inputIpcGranted = pending.inputIpcGranted,
                 launchError = error.message ?: error.javaClass.simpleName,
                 launchResult = "NextVRera preflight passed, but Android rejected startActivity.",
-                runtimeTraceGranted = traceGranted
+                runtimeTraceGranted = traceGranted,
+                installedIdentity = identity
             ) + launchDetails
             statusView.text = "Не удалось запустить ${info.displayName}: ${error.message ?: error.javaClass.simpleName}"
             showLaunchDiagnostic("Ошибка NextVRera / EndXR запуска", report)
@@ -1396,7 +1476,9 @@ class ApkImportActivity : ComponentActivity() {
         inputIpcGranted: Boolean,
         launchError: String?,
         launchResult: String,
-        runtimeTraceGranted: Boolean = false
+        runtimeTraceGranted: Boolean = false,
+        installedIdentity: InstalledApkIdentity? = null,
+        identityBlockedLaunch: Boolean = false
     ): String = buildString {
         appendLine("NextVRera / EndXR — Quest APK launch diagnostic")
         appendLine("Time: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}")
@@ -1411,6 +1493,11 @@ class ApkImportActivity : ComponentActivity() {
         appendLine("XR markers: ${assessment.xrTechnologies.joinToString().ifBlank { "none detected" }}")
         appendLine("ABI: ${assessment.audit.abiSummary}")
         appendLine()
+        appendLine("[STATIC XR ROUTE]")
+        appendLine("imported_apk_sha256=${info.sha256.ifBlank { "unknown" }}")
+        ApkDevelopmentReportGenerator.appendLaunchRouteEvidence(this, assessment)
+        installedIdentity?.appendReport(this)
+        appendLine()
         appendLine("[ANDROID LAUNCH]")
         appendLine("Launcher Activity: ${if (launcherActivityFound) "FOUND" else "NOT FOUND"}")
         appendLine("Result: $launchResult")
@@ -1423,10 +1510,10 @@ class ApkImportActivity : ComponentActivity() {
         appendLine("These scoped grants do not select the OpenXR runtime and do not prove the game consumes controller data.")
         appendLine()
         appendLine("[OPENXR CAPTURE]")
-        if (inputIpcGranted) {
-            appendLine("Status: awaiting package-scoped EndXR runtime telemetry after the game returns.")
-        } else {
-            appendLine("Status: NOT ENABLED — this launch has no package-scoped runtime_event write grant; game-process telemetry cannot be collected.")
+        when {
+            identityBlockedLaunch -> appendLine("Status: NOT LAUNCHED (installed APK identity check).")
+            inputIpcGranted -> appendLine("Status: awaiting package-scoped EndXR runtime telemetry after the game returns.")
+            else -> appendLine("Status: NOT ENABLED — this launch has no package-scoped runtime_event write grant; game-process telemetry cannot be collected.")
         }
         appendLine("Runtime selection, xrCreateInstance, xrCreateSession and successfully composited projection images are tracked as separate evidence levels.")
         appendLine()
@@ -1437,31 +1524,57 @@ class ApkImportActivity : ComponentActivity() {
         assessment.details.forEach { appendLine("- $it") }
         appendLine()
         appendLine("[NEXT STEP]")
-        if (inputIpcGranted) {
-            appendLine("Close or return from the game to let NextVRera collect the latest runtime telemetry. A separate external OpenXR probe remains useful for independent loader/runtime validation.")
-        } else {
-            appendLine("This was an ordinary Android launch without EndXR IPC consent. To collect per-game runtime telemetry, return to the APK library and use «Запустить через NextVRera + EndXR», then approve the package-scoped grants. A separate external OpenXR probe remains useful for independent loader/runtime validation.")
+        when {
+            identityBlockedLaunch -> appendLine(
+                "Install the imported APK or import the installed build, then repeat the launch."
+            )
+            inputIpcGranted -> appendLine(
+                "Return from the game to collect its latest EndXR lifecycle events."
+            )
+            assessment.route == ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE -> appendLine(
+                "Use «Запустить через NextVRera + EndXR» and approve the scoped grants to collect game-process telemetry."
+            )
+            else -> appendLine(
+                "The imported APK does not qualify for the OpenXR preflight. Use the static route findings to identify the required runtime."
+            )
         }
     }
 
     private fun pollRuntimeTelemetryAfterReturn(
         title: String,
         report: String,
-        expectedPackage: String?,
-        baselineSequence: Long,
+        expectedPackage: String,
+        baselineSequence: Long?,
         generation: Long,
         attempt: Int
     ) {
         if (isFinishing || isDestroyed || generation != runtimeTelemetryCheckGeneration) return
 
-        val telemetry = readLatestRuntimeTelemetry()
-        val telemetryMatchesLaunch = telemetry != null &&
-            telemetry.sequence > baselineSequence &&
-            telemetry.callerPackage == expectedPackage &&
-            telemetry.instanceSeen
-        if (!telemetryMatchesLaunch && attempt < 8) {
+        val readResult = readLatestRuntimeTelemetry()
+        val telemetry = readResult.getOrNull()
+        val lifecycle = telemetry?.takeIf { it.callerPackage == expectedPackage }
+        val trace = if (pendingRuntimeTraceGranted && baselineSequence != null) {
+            EndXrRuntimeTraceJournal.filterByCallerPackage(
+                telemetry?.traceJsonLines, expectedPackage, baselineSequence
+            )
+        } else {
+            ""
+        }
+        val capture = EndXrLaunchCapture.classify(
+            baselineSequence = baselineSequence,
+            telemetryAvailable = readResult.isSuccess,
+            hasNewTrace = trace.isNotBlank(),
+            matchingLifecycleSequence = lifecycle?.lifecycleSequence ?: 0L,
+            instanceCreationSequence = lifecycle?.instanceCreationSequence ?: 0L,
+            sessionSeen = lifecycle?.sessionSeen == true,
+            sessionEverRunning = lifecycle?.sessionEverRunning == true,
+            frameCount = lifecycle?.frameCount ?: 0L
+        )
+        if (capture != EndXrLaunchCapture.PROJECTION_COMPOSITED &&
+            capture != EndXrLaunchCapture.BASELINE_UNAVAILABLE && attempt < 8
+        ) {
             statusView.text =
-                "Игра закрылась. Ожидаем финальные события EndXR… ${(attempt + 1) * 250} мс"
+                "Ожидаем финальные события EndXR… ${(attempt + 1) * 250} мс"
             mainHandler.postDelayed({
                 pollRuntimeTelemetryAfterReturn(
                     title,
@@ -1478,30 +1591,21 @@ class ApkImportActivity : ComponentActivity() {
         val telemetryReport = buildRuntimeTelemetryReturnReport(
             expectedPackage,
             baselineSequence,
-            telemetry,
-            telemetryMatchesLaunch,
+            lifecycle,
+            capture,
+            trace,
             traceConsentGranted = pendingRuntimeTraceGranted
         )
-        val captureLevel = when {
-            !telemetryMatchesLaunch || telemetry == null -> 0
-            telemetry.sessionSeen && telemetry.frameCount > 0L -> 3
-            telemetry.sessionSeen -> 2
-            else -> 1
-        }
-        showLaunchDiagnostic(
-            title,
-            report + telemetryReport,
-            runtimeCaptureLevel = captureLevel
-        )
+        showLaunchDiagnostic(title, report + telemetryReport, capture, trace)
         pendingRuntimeTelemetryPackage = null
-        pendingRuntimeTelemetryBaselineSequence = 0L
+        pendingRuntimeTelemetryBaselineSequence = null
         pendingRuntimeTraceGranted = false
     }
 
-    private fun readLatestRuntimeTelemetry(): RuntimeTelemetrySnapshot? {
+    private fun readLatestRuntimeTelemetry(): Result<RuntimeTelemetrySnapshot?> {
         val uri = Uri.parse(EndXrRuntimeEventContentProvider.CONTENT_URI)
         return runCatching {
-            contentResolver.query(
+            val cursor = checkNotNull(contentResolver.query(
                 uri,
                 arrayOf(
                     "sequence",
@@ -1511,19 +1615,19 @@ class ApkImportActivity : ComponentActivity() {
                     "runtime_pid",
                     "instance_id",
                     "session_id",
-                    "instance_created",
-                    "session_created",
                     "session_running",
-                    "instance_seen",
                     "session_seen",
                     "session_ever_running",
                     "frame_count",
-                    "trace_jsonl"
+                    "trace_jsonl",
+                    "lifecycle_sequence",
+                    "instance_creation_sequence"
                 ),
                 null,
                 null,
                 null
-            )?.use { cursor ->
+            )) { "EndXR telemetry provider returned no cursor." }
+            cursor.use {
                 if (!cursor.moveToFirst()) return@use null
                 RuntimeTelemetrySnapshot(
                     sequence = cursor.getLong(0),
@@ -1533,99 +1637,90 @@ class ApkImportActivity : ComponentActivity() {
                     runtimePid = cursor.getInt(4),
                     instanceId = cursor.getString(5).orEmpty(),
                     sessionId = cursor.getString(6).orEmpty(),
-                    instanceCreated = cursor.getInt(7) != 0,
-                    sessionCreated = cursor.getInt(8) != 0,
-                    sessionRunning = cursor.getInt(9) != 0,
-                    instanceSeen = cursor.getInt(10) != 0,
-                    sessionSeen = cursor.getInt(11) != 0,
-                    sessionEverRunning = cursor.getInt(12) != 0,
-                    frameCount = cursor.getLong(13),
-                    traceJsonLines = cursor.getString(14).orEmpty()
+                    sessionRunning = cursor.getInt(7) != 0,
+                    sessionSeen = cursor.getInt(8) != 0,
+                    sessionEverRunning = cursor.getInt(9) != 0,
+                    frameCount = cursor.getLong(10),
+                    traceJsonLines = cursor.getString(11).orEmpty(),
+                    lifecycleSequence = cursor.getLong(12),
+                    instanceCreationSequence = cursor.getLong(13)
                 )
             }
-        }.getOrNull()
+        }
     }
 
     private fun buildRuntimeTelemetryReturnReport(
-        expectedPackage: String?,
-        baselineSequence: Long,
+        expectedPackage: String,
+        baselineSequence: Long?,
         telemetry: RuntimeTelemetrySnapshot?,
-        matchesLaunch: Boolean,
+        capture: EndXrLaunchCapture,
+        trace: String,
         traceConsentGranted: Boolean
     ): String = buildString {
         appendLine()
         appendLine("[ENDXR RUNTIME TELEMETRY]")
-        appendLine("Expected game package: ${expectedPackage ?: "unknown"}")
-        appendLine("Baseline sequence before launch: $baselineSequence")
+        appendLine("endxr_capture_status=${if (capture.level > 0) "CAUGHT" else "NOT_CONFIRMED"}")
+        appendLine("endxr_capture_stage=${capture.name}")
+        appendLine("Expected game package: $expectedPackage")
+        appendLine("Baseline sequence before launch: ${baselineSequence ?: "unavailable"}")
+        if (capture.level > 0 && telemetry != null) {
+            appendLine("Runtime process PID: ${telemetry.runtimePid}")
+            appendLine("Last lifecycle event: ${telemetry.eventName}")
+            val eventAgeMs = (
+                SystemClock.elapsedRealtimeNanos() - telemetry.eventElapsedRealtimeNanos
+            ).coerceAtLeast(0L) / 1_000_000L
+            appendLine("Age of last runtime event: $eventAgeMs ms")
+            appendLine("Instance created during this launch: true")
+            appendLine("Session created during this launch: ${telemetry.sessionSeen}")
+            appendLine("Session began during this launch: ${telemetry.sessionEverRunning}")
+            appendLine("Session state at last event: ${if (telemetry.sessionRunning) "RUNNING" else "NOT RUNNING"}")
+            appendLine("Successfully composited game projection frames: ${telemetry.frameCount}")
+            appendLine("Runtime instance id: ${telemetry.instanceId}")
+            appendLine("Runtime session id: ${telemetry.sessionId.ifBlank { "none" }}")
+        } else {
+            appendLine(
+                when (capture) {
+                    EndXrLaunchCapture.BASELINE_UNAVAILABLE ->
+                        "Telemetry could not be read before launch. New game activity cannot be attributed to this attempt."
+                    EndXrLaunchCapture.TELEMETRY_UNAVAILABLE ->
+                        "The telemetry provider could not be read after launch."
+                    EndXrLaunchCapture.TRACE_ONLY ->
+                        "The game sent fresh detailed trace events. No new lifecycle event was confirmed."
+                    EndXrLaunchCapture.EXISTING_INSTANCE_ACTIVITY ->
+                        "The game sent a fresh lifecycle event for a previously observed instance."
+                    else -> "No new authorized EndXR event was received from this package."
+                }
+            )
+        }
+
         appendLine()
         appendLine("[ENDXR LOW-LEVEL TRACE]")
         when {
-            !traceConsentGranted -> appendLine("Status: NOT ENABLED — separate detailed-trace consent was not granted.")
-            !matchesLaunch || telemetry == null ->
-                appendLine("Status: NO NEW TRACE — the game did not submit a confirmed EndXR instance event during this launch.")
-            else -> {
-                val packageTrace = EndXrRuntimeTraceJournal.filterByCallerPackage(
-                    telemetry.traceJsonLines,
-                    expectedPackage.orEmpty()
-                )
-                val packageTraceCount = EndXrRuntimeTraceJournal.count(packageTrace)
-                if (packageTraceCount <= 0) {
-                    appendLine("Status: CONSENT ENABLED, BUT NO TRACE EVENTS FOR THIS GAME WERE RECEIVED.")
-                } else {
-                    appendLine("Status: ENABLED · current game package only")
-                    append(EndXrRuntimeTraceJournal.formatText(
-                        expectedPackage,
-                        telemetry.runtimePid,
-                        packageTraceCount,
-                        EndXrRuntimeTraceJournal.firstFailureStage(packageTrace),
-                        EndXrRuntimeTraceJournal.lastSuccessfulStage(packageTrace),
-                        packageTrace
-                    ))
-                    appendLine()
-                }
-            }
+            !traceConsentGranted -> appendLine("Status: NOT ENABLED (separate opt-in)")
+            baselineSequence == null -> appendLine("Status: LAUNCH BASELINE UNAVAILABLE")
+            trace.isBlank() -> appendLine("Status: NO NEW TRACE FOR THIS PACKAGE")
+            else -> append(EndXrRuntimeTraceJournal.formatText(
+                expectedPackage,
+                telemetry?.runtimePid?.takeIf { capture.level > 0 },
+                EndXrRuntimeTraceJournal.count(trace),
+                EndXrRuntimeTraceJournal.firstFailureStage(trace),
+                EndXrRuntimeTraceJournal.lastSuccessfulStage(trace),
+                trace
+            ))
         }
-        if (!matchesLaunch || telemetry == null) {
-            appendLine("Status: NO NEW AUTHORIZED RUNTIME EVENT RECEIVED")
-            appendLine("The game may not have loaded EndXR, may not have reached xrCreateInstance, or may not have runtime-event permission.")
-            return@buildString
-        }
-        appendLine("Caller package: ${telemetry.callerPackage}")
-        appendLine("Runtime process PID: ${telemetry.runtimePid}")
-        appendLine("Last event: ${telemetry.eventName}")
-        val eventAgeMs = (
-            SystemClock.elapsedRealtimeNanos() - telemetry.eventElapsedRealtimeNanos
-        ).coerceAtLeast(0L) / 1_000_000L
-        appendLine("Age of last runtime event: ${eventAgeMs} ms")
-        appendLine("Instance created during this launch: ${telemetry.instanceSeen}")
-        appendLine("Session created during this launch: ${telemetry.sessionSeen}")
-        appendLine("Session began during this launch: ${telemetry.sessionEverRunning}")
-        appendLine("Session state at last event: ${if (telemetry.sessionRunning) "RUNNING" else "NOT RUNNING"}")
-        appendLine("Successfully composited game projection frames: ${telemetry.frameCount}")
-        appendLine("Runtime instance id: ${telemetry.instanceId}")
-        appendLine("Runtime session id: ${telemetry.sessionId.ifBlank { "none" }}")
-        appendLine(
-            "Capture level: " + when {
-                telemetry.instanceSeen && telemetry.sessionSeen && telemetry.frameCount > 0L ->
-                    "XR INSTANCE + SESSION + FRAME SUBMISSION CONFIRMED"
-                telemetry.instanceSeen && telemetry.sessionSeen ->
-                    "XR INSTANCE + SESSION CONFIRMED; NO SUCCESSFUL FRAME OBSERVED"
-                telemetry.instanceSeen ->
-                    "XR INSTANCE CONFIRMED; SESSION NOT CREATED"
-                else -> "PARTIAL EVENT ONLY"
-            }
-        )
     }
 
     private fun showLaunchDiagnostic(
         title: String,
         report: String,
-        runtimeCaptureLevel: Int = 0
+        capture: EndXrLaunchCapture? = null,
+        traceJsonLines: String = ""
     ) {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
+        val runtimeCaptureLevel = capture?.level ?: 0
         val captureHeader = when (runtimeCaptureLevel) {
             3 -> "ENDXR RUNTIME: ИЗОБРАЖЕНИЕ ИГРЫ СКОМПОЗИРОВАНО"
             2 -> "ENDXR RUNTIME: XR-СЕССИЯ СОЗДАНА"
@@ -1641,7 +1736,15 @@ class ApkImportActivity : ComponentActivity() {
             3 -> "EndXR получил событие из процесса игры, увидел создание XR-сессии и успешно скомпозировал projection layer игры. Число подтверждённых изображений указано ниже."
             2 -> "EndXR получил xrCreateInstance и xrCreateSession из процесса игры, но ещё не подтвердил композицию изображения игры."
             1 -> "Процесс игры действительно вызвал xrCreateInstance в EndXR, однако создание XR-сессии пока не подтверждено."
-            else -> "NextVRera не получила новое событие xrCreateInstance от процесса выбранной игры. Это не доказывает несовместимость: игра могла не дойти до OpenXR или не иметь разрешения на telemetry URI."
+            else -> when (capture) {
+                EndXrLaunchCapture.TRACE_ONLY ->
+                    "Получена трассировка процесса игры. Новый XR-инстанс ещё не подтверждён."
+                EndXrLaunchCapture.EXISTING_INSTANCE_ACTIVITY ->
+                    "Игра прислала событие уже известного XR-инстанса."
+                EndXrLaunchCapture.BASELINE_UNAVAILABLE, EndXrLaunchCapture.TELEMETRY_UNAVAILABLE ->
+                    "Данные EndXR для этой попытки прочитать не удалось."
+                else -> "NextVRera не получила новое событие xrCreateInstance от выбранной игры."
+            }
         }
         content.addView(text(
             captureHeader,
@@ -1660,8 +1763,19 @@ class ApkImportActivity : ComponentActivity() {
             .setView(scroll)
             .setPositiveButton("Закрыть", null)
             .setNeutralButton("Копировать лог", null)
+            .setNegativeButton("Сохранить ZIP", null)
             .create()
         dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                if (launchDiagnosticExport.pending != null) return@setOnClickListener
+                launchDiagnosticExport.pending = LaunchDiagnosticArchive(report, traceJsonLines)
+                val timestamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                runCatching { launchZipDestination.launch("NextVRera-launch-$timestamp.zip") }
+                    .onFailure {
+                        launchDiagnosticExport.pending = null
+                        Toast.makeText(this, "Не удалось открыть выбор файла для ZIP.", Toast.LENGTH_LONG).show()
+                    }
+            }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("NextVRera OpenXR launch log", report))
@@ -1678,24 +1792,83 @@ class ApkImportActivity : ComponentActivity() {
         dialog.show()
     }
 
-    private fun installedPackageVersionCode(packageName: String): Long? {
-        val installed = runCatching {
-            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                packageManager.getPackageInfo(
-                    packageName,
-                    PackageManager.PackageInfoFlags.of(0L)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                packageManager.getPackageInfo(packageName, 0)
-            }
-        }.getOrNull() ?: return null
-        return if (android.os.Build.VERSION.SDK_INT >= 28) {
-            installed.longVersionCode
+    private fun readInstalledPackage(packageName: String): PackageInfo? = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
         } else {
             @Suppress("DEPRECATION")
-            installed.versionCode.toLong()
+            packageManager.getPackageInfo(packageName, 0)
         }
+    }.getOrNull()
+
+    private fun installedPackageVersionCode(packageName: String): Long? =
+        readInstalledPackage(packageName)?.longVersionCode
+
+    private fun installedApkFiles(packageName: String): InstalledApkFiles? {
+        val installed = readInstalledPackage(packageName) ?: return null
+        val app = installed.applicationInfo ?: return null
+        return InstalledApkFiles(
+            versionCode = installed.longVersionCode,
+            lastUpdateTime = installed.lastUpdateTime,
+            basePath = app.sourceDir.orEmpty(),
+            splitPaths = app.splitSourceDirs.orEmpty().sorted()
+        )
+    }
+
+    private fun verifyInstalledApkForLaunch(
+        info: ImportedApkInfo,
+        onChecked: (InstalledApkIdentity) -> Unit
+    ) {
+        val generation = ++launchVerificationGeneration
+        val installed = installedApkFiles(info.packageName)
+        if (installed == null || installed.versionCode != info.versionCode) {
+            onChecked(InstalledApkIdentity(InstalledApkIdentityStatus.INSTALLATION_CHANGED))
+            return
+        }
+
+        statusView.text = "Сверяем APK, установленный Android…"
+        updateEndXrPrepStep("apk", "Сверяем SHA-256 импортированного APK и установленного base APK…")
+        importExecutor.execute {
+            val imported = File(filesDir, "imported-apks/${info.fileName}")
+            val checked = InstalledApkIdentity.compare(imported, info.sha256, installed)
+            runOnUiThread {
+                if (generation != launchVerificationGeneration || isFinishing || isDestroyed) return@runOnUiThread
+                if (store.getAll().none { it.id == info.id }) {
+                    statusView.text = "APK удалён из NextVRera; запуск отменён."
+                    return@runOnUiThread
+                }
+                onChecked(checked.afterInstallationCheck(installed, installedApkFiles(info.packageName)))
+            }
+        }
+    }
+
+    private fun showApkIdentityLaunchBlock(
+        info: ImportedApkInfo,
+        assessment: ApkRuntimeAssessment,
+        brokerReport: String,
+        identity: InstalledApkIdentity,
+        inputIpcGranted: Boolean = false
+    ) {
+        val reason = when (identity.status) {
+            InstalledApkIdentityStatus.DIFFERENT_BASE ->
+                "Установленный base APK отличается от импортированного, хотя номер версии совпадает."
+            else -> "Android изменил установленный пакет во время подготовки запуска."
+        }
+        statusView.text = reason
+        showLaunchDiagnostic(
+            "Запуск остановлен",
+            buildLaunchReport(
+                info,
+                assessment,
+                brokerReport,
+                launcherActivityFound = true,
+                inputIpcGranted = inputIpcGranted,
+                launchError = null,
+                launchResult = reason,
+                installedIdentity = identity,
+                identityBlockedLaunch = true
+            )
+        )
     }
 
     private fun ensureImportedVersionInstalled(info: ImportedApkInfo): Boolean {

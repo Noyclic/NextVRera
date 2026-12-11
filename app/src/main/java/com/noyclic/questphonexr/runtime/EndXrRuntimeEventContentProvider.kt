@@ -74,7 +74,9 @@ class EndXrRuntimeEventContentProvider : ContentProvider() {
                     traceJsonLines,
                     prefs.getInt(KEY_TRACE_COUNT, 0),
                     prefs.getString(KEY_TRACE_FIRST_FAILURE_STAGE, null),
-                    prefs.getString(KEY_TRACE_LAST_SUCCESSFUL_STAGE, null)
+                    prefs.getString(KEY_TRACE_LAST_SUCCESSFUL_STAGE, null),
+                    prefs.getLong(KEY_LIFECYCLE_SEQUENCE, 0L),
+                    prefs.getLong(KEY_INSTANCE_CREATION_SEQUENCE, 0L)
                 )
             }
         }
@@ -166,15 +168,27 @@ class EndXrRuntimeEventContentProvider : ContentProvider() {
         }
 
         synchronized(LOCK) {
-            val previous = readState(prefs)
+            val hasAttributedLifecycle = prefs.getLong(KEY_LIFECYCLE_SEQUENCE, 0L) > 0L
+            val sameOwner = prefs.getString(KEY_CALLER_PACKAGE, null) == callerPackage &&
+                prefs.getInt(KEY_RUNTIME_PID, -1) == callingPid
+            if (hasAttributedLifecycle && !sameOwner && event != EVENT_CREATE_INSTANCE) {
+                throw IllegalArgumentException("Lifecycle event does not belong to the observed EndXR process.")
+            }
+            val previous = if (event == EVENT_CREATE_INSTANCE && !sameOwner) {
+                EndXrRuntimeEventState()
+            } else {
+                readState(prefs)
+            }
             val reduction = previous.reduce(event, instanceId, sessionId, frameCount)
                 ?: throw IllegalArgumentException(
                     "Invalid EndXR runtime event order: event=$event instance=$instanceId session=$sessionId"
                 )
             if (reduction.changed) {
                 val state = reduction.state
+                val sequence = prefs.getLong(KEY_SEQUENCE, 0L) + 1L
                 val editor = prefs.edit()
-                    .putLong(KEY_SEQUENCE, prefs.getLong(KEY_SEQUENCE, 0L) + 1L)
+                    .putLong(KEY_SEQUENCE, sequence)
+                    .putLong(KEY_LIFECYCLE_SEQUENCE, sequence)
                     .putString(KEY_EVENT, event)
                     .putLong(KEY_EVENT_TIME_NS, SystemClock.elapsedRealtimeNanos())
                     .putString(KEY_CALLER_PACKAGE, callerPackage)
@@ -190,8 +204,7 @@ class EndXrRuntimeEventContentProvider : ContentProvider() {
                     .putLong(KEY_FRAME_COUNT, state.frameCount)
                     .putLong(KEY_SESSION_FRAME_COUNT, state.sessionFrameCount)
                 if (event == EVENT_CREATE_INSTANCE) {
-                    editor.putString(KEY_TRACE_JSONL, "")
-                        .putInt(KEY_TRACE_COUNT, 0)
+                    editor.putLong(KEY_INSTANCE_CREATION_SEQUENCE, sequence)
                         .remove(KEY_TRACE_FIRST_FAILURE_STAGE)
                         .remove(KEY_TRACE_LAST_SUCCESSFUL_STAGE)
                 }
@@ -263,14 +276,16 @@ class EndXrRuntimeEventContentProvider : ContentProvider() {
                 .putLong(KEY_SEQUENCE, sequence)
                 .putString(KEY_TRACE_JSONL, newLines)
                 .putInt(KEY_TRACE_COUNT, EndXrRuntimeTraceJournal.count(newLines))
-                .putString(KEY_CALLER_PACKAGE, callerPackage)
-                .putInt(KEY_RUNTIME_PID, callingPid)
-            if (resultCode < 0) {
-                if (prefs.getString(KEY_TRACE_FIRST_FAILURE_STAGE, null) == null) {
+            val belongsToLifecycle =
+                prefs.getString(KEY_CALLER_PACKAGE, null) == callerPackage &&
+                    prefs.getInt(KEY_RUNTIME_PID, -1) == callingPid &&
+                    prefs.getString(KEY_INSTANCE_ID, null) == instanceId
+            if (belongsToLifecycle) {
+                if (resultCode >= 0) {
+                    editor.putString(KEY_TRACE_LAST_SUCCESSFUL_STAGE, stage)
+                } else if (prefs.getString(KEY_TRACE_FIRST_FAILURE_STAGE, null) == null) {
                     editor.putString(KEY_TRACE_FIRST_FAILURE_STAGE, stage)
                 }
-            } else {
-                editor.putString(KEY_TRACE_LAST_SUCCESSFUL_STAGE, stage)
             }
             check(editor.commit()) { "Could not persist EndXR low-level trace event." }
             context?.contentResolver?.notifyChange(uri, null)
@@ -373,11 +388,15 @@ class EndXrRuntimeEventContentProvider : ContentProvider() {
             "trace_jsonl",
             "trace_count",
             "trace_first_failure_stage",
-            "trace_last_successful_stage"
+            "trace_last_successful_stage",
+            "lifecycle_sequence",
+            "instance_creation_sequence"
         )
 
         private const val PREFERENCES_NAME = "endxr_runtime_events"
         private const val KEY_SEQUENCE = "sequence"
+        private const val KEY_LIFECYCLE_SEQUENCE = "lifecycle_sequence"
+        private const val KEY_INSTANCE_CREATION_SEQUENCE = "instance_creation_sequence"
         private const val KEY_EVENT = "event"
         private const val KEY_EVENT_TIME_NS = "event_time_ns"
         private const val KEY_CALLER_PACKAGE = "caller_package"

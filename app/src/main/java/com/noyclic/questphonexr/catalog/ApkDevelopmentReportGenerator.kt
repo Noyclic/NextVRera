@@ -118,6 +118,7 @@ internal object ApkDevelopmentReportGenerator {
         appendLine("Движок: " + context.assessment.engine)
         appendLine("XR-технологии: " + display(context.assessment.xrTechnologies))
         appendLine("ABI-анализ: " + context.assessment.audit.abiSummary)
+        appendLaunchRouteEvidence(this, context.assessment)
         appendLine()
         appendLine("Состояние установки")
         appendLine("- Версия из APK: " + context.info.versionCode)
@@ -168,6 +169,31 @@ internal object ApkDevelopmentReportGenerator {
         else context.assessment.details.forEach { appendLine("- " + clipped(it, 700)) }
         appendLine()
         appendStaticDisclaimer(this)
+    }
+
+    fun appendLaunchRouteEvidence(out: StringBuilder, assessment: ApkRuntimeAssessment) {
+        val audit = assessment.audit
+        out.appendLine("apk_route=${assessment.route.name}")
+        out.appendLine("target_native_abi=${audit.targetNativeAbi ?: "unknown"}")
+        out.appendLine("openxr_native_evidence_abis=${audit.openXrNativeEvidenceAbis.joinToString().ifBlank { "none_observed" }}")
+        val preflight = when {
+            assessment.route == ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE -> "CANDIDATE"
+            assessment.route == ApkLaunchRoute.DEVICE_REQUIREMENTS_BLOCKED -> "DEVICE_REQUIREMENTS_BLOCKED"
+            audit.openXrEvidenceOnOtherAbiOnly -> "OPENXR_EVIDENCE_OTHER_ABI"
+            assessment.route == ApkLaunchRoute.LEGACY_OCULUS_MOBILE_CANDIDATE -> "LEGACY_OCULUS_MOBILE"
+            assessment.route == ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE -> "LEGACY_GEAR_VR"
+            else -> "NO_COMPATIBLE_OPENXR_ROUTE_CONFIRMED"
+        }
+        out.appendLine("endxr_preflight=$preflight")
+        audit.nativeLegacyDependencyChecks
+            .filter { audit.targetNativeAbi == null || it.abi == audit.targetNativeAbi }
+            .forEach { check ->
+                out.appendLine(
+                    "legacy_native_dependency=${check.abi} ${check.consumerPath} -> ${check.dependencyName}" +
+                        " state=${check.state.name} imports=${check.importedSymbols.size}" +
+                        " unresolved=${check.unresolvedSymbols.size}"
+                )
+            }
     }
 
     fun fullReport(context: ApkDevelopmentReportContext): String = buildString {

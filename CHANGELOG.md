@@ -1,4 +1,25 @@
+## 2026-12-12
+
+### EndXR launch diagnostic ZIP
+- Save the complete launch report from the diagnostic dialog through Android's file picker.
+- Include the retained per-launch JSONL trace as a separate entry when the user has enabled tracing and the runtime sent events.
+
 ## 2026-12-11
+
+### EndXR Stage 7 — installed APK identity
+- Compare the imported APK's SHA-256 with Android's installed base APK before dispatching a launch. Record both hashes and the presence of installed split APKs in the copied report.
+- Stop a managed EndXR launch when the base APK differs despite a matching version code. Ordinary Android launch remains available and reports the mismatch.
+- Read hashes off the UI thread and invalidate the result if the package changes during the read.
+
+### EndXR Stage 7 — ABI-specific OpenXR preflight
+- Evaluate native OpenXR evidence against the installed package's ABI or the device's preferred ABI for the imported APK.
+- Keep an x86-only OpenXR loader from enabling managed OpenXR launch for ARM. Recognize matching client imports and entry-point markers alongside bundled loader filenames.
+- Include the imported APK hash, target ABI, preflight reason and relevant legacy ELF dependency checks in copied reports.
+
+### EndXR Stage 7 — evidence for a specific Quest APK launch
+- Separate lifecycle and instance-creation sequences from trace sequence so trace-only activity cannot confirm runtime capture or carry forward previously composed frames.
+- Filter copied per-launch traces by package and by the sequence captured before the launch.
+- Report distinct stages for a previously seen instance, a newly confirmed instance, session creation, session start and successful projection composition. Wait briefly for queued events after return.
 
 ### EndXR Stage 6 — external client foreground and surface recovery
 - Run a fresh Khronos loader diagnostic when the external probe Activity returns from the stopped state.

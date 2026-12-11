@@ -128,6 +128,30 @@ The frame counter is intentionally described as successful EndXR projection comp
 
 The APK still runs as its own Android application/process. NextVRera can initiate and supervise the launch, grant package-scoped EndXR input/lifecycle access after explicit confirmation, and show session evidence on return; it cannot re-parent an arbitrary third-party Quest Activity into its own Activity. Android's Activity Embedding API is restricted to activities in the host task and same process, so it is not a general foreign-APK embedding mechanism. A true single-window presentation would require a separately engineered capture/compositor path or OS-level privileges and is not claimed by this patch.
 
+The managed launch report records a telemetry sequence before requesting the Android Activity.
+`endxr_capture_status=CAUGHT` requires a new instance lifecycle event attributed to the selected
+package after that sequence. `endxr_capture_stage` distinguishes a new instance, session creation,
+session start and successful projection composition. Fresh trace lines and events from a previously
+observed instance are reported separately. An absent event leaves capture unconfirmed.
+
+The launch dialog can save a ZIP with the complete captured report in `launch-report.txt`.
+When per-launch detailed trace was collected, the same ZIP also includes `openxr-trace.jsonl`.
+The export uses Android's file picker and preserves the consent and event retention of the
+underlying report.
+
+The static launch report also records the imported APK hash and its predicted target ABI. When the
+installed version matches the imported version code, the package manager's native library directory
+supplies ABI evidence. Otherwise the analyzer uses the device preference and the inspected APK.
+OpenXR evidence known only for a different ABI cannot qualify the target for managed OpenXR launch.
+A same-ABI VrApi import/export match describes the APK's link contract. Runtime behavior still
+requires a device launch.
+
+The launch report compares the imported archive hash with the installed base APK. A known mismatch
+blocks managed EndXR launch. An ordinary Android launch can still open the installed build and
+reports the mismatch. If either hash is unavailable, the report says so. A matching base hash does
+not verify installed split APKs. NextVRera checks the package snapshot again after reading its hash
+and stops the launch if Android changed the installation during the check.
+
 The Game Host panel is read-only and does not auto-grant permissions, start the camera, alter the selected camera, or change runtime selection. Ordinary launch remains separate from the managed EndXR preflight. Existing MediaPipe, FP16, and INT8 tracking routes are untouched.
 
 
