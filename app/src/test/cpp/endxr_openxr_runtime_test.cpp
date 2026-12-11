@@ -315,6 +315,12 @@ void testGlesSessionSwapchainAndFrameLifecycle() {
     createInfo.next = &binding;
     createInfo.systemId = system;
     XrSession session = XR_NULL_HANDLE;
+    const auto explicitConfig = binding.config;
+    binding.config = nullptr;
+    expect(createSession(instance, &createInfo, &session) == XR_ERROR_GRAPHICS_DEVICE_INVALID &&
+               session == XR_NULL_HANDLE,
+           "host test backend continues to require an explicit EGLConfig");
+    binding.config = explicitConfig;
     expect(createSession(instance, &createInfo, &session) == XR_SUCCESS &&
                session != XR_NULL_HANDLE,
            "create GLES-backed XR session");

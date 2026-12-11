@@ -1,5 +1,10 @@
 ## 2026-12-12
 
+### EndXR — missing client EGLConfig
+- Recover an omitted Android GLES binding config only by looking up the exact positive EGL config ID of the caller's current GLES context. Reject missing or mismatched display/context, unavailable IDs, and unverified lookups.
+- Report individual GLES binding fields and the config resolution outcome in the launch trace without exposing EGL handles.
+- Exercise explicit-config session creation and the omitted-config stereo lifecycle in the Sandbox smoke test.
+
 ### EndXR launch diagnostic ZIP
 - Save the complete launch report from the diagnostic dialog through Android's file picker.
 - Include the retained per-launch JSONL trace as a separate entry when the user has enabled tracing and the runtime sent events.
