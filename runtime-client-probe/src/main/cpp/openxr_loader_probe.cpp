@@ -167,6 +167,45 @@ void copyName(char* destination, std::size_t destinationSize, const char* source
 }
 
 #if defined(__ANDROID__)
+bool replaceCurrentPbuffer(
+    EGLDisplay display, EGLConfig config, EGLContext context, EGLSurface& surface,
+    std::ostringstream& report
+) {
+    // Bind a differently sized surface to verify this is a new drawable.
+    constexpr EGLint width = 80;
+    constexpr EGLint height = 72;
+    const EGLint attributes[] = {EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE};
+    const EGLSurface replacement = eglCreatePbufferSurface(display, config, attributes);
+    if (replacement == EGL_NO_SURFACE) {
+        report << "external_surface_recovery_egl=create_failed error=0x"
+               << std::hex << eglGetError() << std::dec << "\n";
+        return false;
+    }
+
+    glFinish();
+    if (eglMakeCurrent(display, replacement, replacement, context) != EGL_TRUE) {
+        report << "external_surface_recovery_egl=bind_failed error=0x"
+               << std::hex << eglGetError() << std::dec << "\n";
+        eglDestroySurface(display, replacement);
+        return false;
+    }
+    const EGLSurface oldSurface = surface;
+    surface = replacement;
+    const bool oldSurfaceDestroyed = eglDestroySurface(display, oldSurface) == EGL_TRUE;
+    const EGLint destroyError = oldSurfaceDestroyed ? EGL_SUCCESS : eglGetError();
+
+    EGLint actualWidth = 0;
+    EGLint actualHeight = 0;
+    const bool measured = eglQuerySurface(display, surface, EGL_WIDTH, &actualWidth) == EGL_TRUE &&
+        eglQuerySurface(display, surface, EGL_HEIGHT, &actualHeight) == EGL_TRUE;
+    report << "external_surface_recovery_egl="
+           << (oldSurfaceDestroyed ? "old_surface_destroyed" : "destroy_failed")
+           << " error=0x" << std::hex << destroyError << std::dec
+           << " width=" << actualWidth << " height=" << actualHeight << "\n";
+    return oldSurfaceDestroyed && measured && actualWidth == width && actualHeight == height &&
+        eglGetCurrentContext() == context && eglGetCurrentSurface(EGL_DRAW) == surface;
+}
+
 bool renderSideBySideTestPattern(GLuint texture, std::ostringstream& report) {
     GLint previousDrawFramebuffer = 0;
     GLint previousReadFramebuffer = 0;
@@ -904,242 +943,263 @@ Java_com_noyclic_xrclientprobe_OpenXrLoaderProbe_nativeRun(
                             report << "external_xrCreateReferenceSpace(LOCAL)="
                                    << resultText(spaceResult) << "\n";
 
-                            XrFrameWaitInfo frameWaitInfo{};
-                            frameWaitInfo.type = XR_TYPE_FRAME_WAIT_INFO;
-                            XrFrameState frameState{};
-                            frameState.type = XR_TYPE_FRAME_STATE;
-                            const XrResult waitFrameResult = xrWaitFrame(
-                                session, &frameWaitInfo, &frameState
-                            );
-                            report << "external_xrWaitFrame="
-                                   << resultText(waitFrameResult)
-                                   << " should_render=" << (frameState.shouldRender == XR_TRUE ? "YES" : "NO")
-                                   << "\n";
-
-                            if (XR_SUCCEEDED(waitFrameResult) &&
-                                XR_SUCCEEDED(spaceResult) &&
-                                locateHandJoints != nullptr) {
-                                const auto locateForHand = [&](XrHandTrackerEXT tracker,
-                                                               const char* handName) {
-                                    if (tracker == XR_NULL_HANDLE) {
-                                        report << "external_xrLocateHandJointsEXT_" << handName
-                                               << "=SKIPPED (tracker creation failed)\n";
-                                        return;
-                                    }
-                                    XrHandJointsLocateInfoEXT locateInfo{};
-                                    locateInfo.type = XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT;
-                                    locateInfo.next = nullptr;
-                                    locateInfo.baseSpace = localSpace;
-                                    locateInfo.time = frameState.predictedDisplayTime;
-
-                                    std::array<XrHandJointLocationEXT, XR_HAND_JOINT_COUNT_EXT>
-                                        jointLocations{};
-                                    XrHandJointLocationsEXT locations{};
-                                    locations.type = XR_TYPE_HAND_JOINT_LOCATIONS_EXT;
-                                    locations.next = nullptr;
-                                    locations.isActive = XR_FALSE;
-                                    locations.jointCount = XR_HAND_JOINT_COUNT_EXT;
-                                    locations.jointLocations = jointLocations.data();
-                                    const XrResult locateResult = locateHandJoints(
-                                        tracker, &locateInfo, &locations
-                                    );
-                                    std::uint32_t positionValidCount = 0;
-                                    std::uint32_t orientationValidCount = 0;
-                                    std::uint32_t trackedCount = 0;
-                                    if (XR_SUCCEEDED(locateResult)) {
-                                        for (const auto& joint : jointLocations) {
-                                            if ((joint.locationFlags &
-                                                XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
-                                                ++positionValidCount;
-                                            }
-                                            if ((joint.locationFlags &
-                                                XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
-                                                ++orientationValidCount;
-                                            }
-                                            if ((joint.locationFlags &
-                                                (XR_SPACE_LOCATION_POSITION_TRACKED_BIT |
-                                                 XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT)) != 0) {
-                                                ++trackedCount;
-                                            }
-                                        }
-                                    }
-                                    report << "external_xrLocateHandJointsEXT_" << handName
-                                           << "=" << resultText(locateResult)
-                                           << " active=" << (locations.isActive == XR_TRUE ? "YES" : "NO")
-                                           << " position_valid=" << positionValidCount
-                                           << " orientation_valid=" << orientationValidCount
-                                           << " tracked=" << trackedCount << "\n";
-                                };
-                                locateForHand(leftHandTracker, "left");
-                                locateForHand(rightHandTracker, "right");
-                            } else if (locateHandJoints != nullptr) {
-                                report << "external_xrLocateHandJointsEXT=SKIPPED (no valid frame time or local space)\n";
-                            }
-
-                            if (XR_SUCCEEDED(waitFrameResult)) {
-                                XrFrameBeginInfo frameBeginInfo{};
-                                frameBeginInfo.type = XR_TYPE_FRAME_BEGIN_INFO;
-                                const XrResult beginFrameResult = xrBeginFrame(
-                                    session, &frameBeginInfo
+                            const auto runFrame = [&](std::ostringstream& frameReport,
+                                                      bool collectHandEvidence) {
+                                bool projectionReady = false;
+                                XrFrameWaitInfo frameWaitInfo{};
+                                frameWaitInfo.type = XR_TYPE_FRAME_WAIT_INFO;
+                                XrFrameState frameState{};
+                                frameState.type = XR_TYPE_FRAME_STATE;
+                                const XrResult waitFrameResult = xrWaitFrame(
+                                    session, &frameWaitInfo, &frameState
                                 );
-                                report << "external_xrBeginFrame="
-                                       << resultText(beginFrameResult) << "\n";
+                                frameReport << "external_xrWaitFrame="
+                                       << resultText(waitFrameResult)
+                                       << " should_render=" << (frameState.shouldRender == XR_TRUE ? "YES" : "NO")
+                                       << "\n";
 
-                                if (XR_SUCCEEDED(beginFrameResult)) {
-                                    bool projectionReady = false;
-                                    bool frameEndCalled = false;
-                                    bool imageReleased = false;
-                                    std::uint32_t imageIndex = 0;
+                                if (XR_SUCCEEDED(waitFrameResult) &&
+                                    XR_SUCCEEDED(spaceResult) &&
+                                    collectHandEvidence && locateHandJoints != nullptr) {
+                                    const auto locateForHand = [&](XrHandTrackerEXT tracker,
+                                                                   const char* handName) {
+                                        if (tracker == XR_NULL_HANDLE) {
+                                            frameReport << "external_xrLocateHandJointsEXT_" << handName
+                                                   << "=SKIPPED (tracker creation failed)\n";
+                                            return;
+                                        }
+                                        XrHandJointsLocateInfoEXT locateInfo{};
+                                        locateInfo.type = XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT;
+                                        locateInfo.next = nullptr;
+                                        locateInfo.baseSpace = localSpace;
+                                        locateInfo.time = frameState.predictedDisplayTime;
 
-                                    if (XR_SUCCEEDED(spaceResult) &&
-                                        frameState.shouldRender == XR_TRUE) {
-                                        XrSwapchainImageAcquireInfo acquireInfo{};
-                                        acquireInfo.type = XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO;
-                                        const XrResult acquireResult = xrAcquireSwapchainImage(
-                                            swapchain, &acquireInfo, &imageIndex
+                                        std::array<XrHandJointLocationEXT, XR_HAND_JOINT_COUNT_EXT>
+                                            jointLocations{};
+                                        XrHandJointLocationsEXT locations{};
+                                        locations.type = XR_TYPE_HAND_JOINT_LOCATIONS_EXT;
+                                        locations.next = nullptr;
+                                        locations.isActive = XR_FALSE;
+                                        locations.jointCount = XR_HAND_JOINT_COUNT_EXT;
+                                        locations.jointLocations = jointLocations.data();
+                                        const XrResult locateResult = locateHandJoints(
+                                            tracker, &locateInfo, &locations
                                         );
-                                        report << "external_xrAcquireSwapchainImage="
-                                               << resultText(acquireResult)
-                                               << " index=" << imageIndex << "\n";
-
-                                        if (XR_SUCCEEDED(acquireResult)) {
-                                            XrSwapchainImageWaitInfo imageWaitInfo{};
-                                            imageWaitInfo.type = XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO;
-                                            imageWaitInfo.timeout = XR_INFINITE_DURATION;
-                                            const XrResult waitImageResult = xrWaitSwapchainImage(
-                                                swapchain, &imageWaitInfo
-                                            );
-                                            report << "external_xrWaitSwapchainImage="
-                                                   << resultText(waitImageResult) << "\n";
-
-                                            bool patternRendered = false;
-                                            if (XR_SUCCEEDED(waitImageResult) &&
-                                                imageIndex < swapchainImages.size()) {
-                                                patternRendered = renderSideBySideTestPattern(
-                                                    swapchainImages[imageIndex].image, report
-                                                );
-                                                report << "external_projection_test_pattern="
-                                                       << (patternRendered ? "RENDERED" : "FAILED")
-                                                       << "\n";
-                                            }
-
-                                            if (XR_SUCCEEDED(waitImageResult)) {
-                                                XrSwapchainImageReleaseInfo releaseInfo{};
-                                                releaseInfo.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
-                                                const XrResult releaseResult = xrReleaseSwapchainImage(
-                                                    swapchain, &releaseInfo
-                                                );
-                                                imageReleased = XR_SUCCEEDED(releaseResult);
-                                                report << "external_xrReleaseSwapchainImage="
-                                                       << resultText(releaseResult) << "\n";
-                                            }
-
-                                            if (patternRendered && imageReleased) {
-                                                XrViewLocateInfo locateInfo{};
-                                                locateInfo.type = XR_TYPE_VIEW_LOCATE_INFO;
-                                                locateInfo.viewConfigurationType =
-                                                    XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-                                                locateInfo.displayTime = frameState.predictedDisplayTime;
-                                                locateInfo.space = localSpace;
-
-                                                XrViewState viewState{};
-                                                viewState.type = XR_TYPE_VIEW_STATE;
-                                                std::array<XrView, 2> locatedViews{};
-                                                for (auto& view : locatedViews) {
-                                                    view.type = XR_TYPE_VIEW;
-                                                    view.next = nullptr;
+                                        std::uint32_t positionValidCount = 0;
+                                        std::uint32_t orientationValidCount = 0;
+                                        std::uint32_t trackedCount = 0;
+                                        if (XR_SUCCEEDED(locateResult)) {
+                                            for (const auto& joint : jointLocations) {
+                                                if ((joint.locationFlags &
+                                                    XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
+                                                    ++positionValidCount;
                                                 }
-                                                std::uint32_t locatedViewCount = 0;
-                                                const XrResult locateViewsResult = xrLocateViews(
-                                                    session,
-                                                    &locateInfo,
-                                                    &viewState,
-                                                    static_cast<std::uint32_t>(locatedViews.size()),
-                                                    &locatedViewCount,
-                                                    locatedViews.data()
-                                                );
-                                                report << "external_xrLocateViews="
-                                                       << resultText(locateViewsResult)
-                                                       << " count=" << locatedViewCount << "\n";
-
-                                                if (XR_SUCCEEDED(locateViewsResult) &&
-                                                    locatedViewCount == 2) {
-                                                    std::array<XrCompositionLayerProjectionView, 2>
-                                                        projectionViews{};
-                                                    for (auto& view : projectionViews) {
-                                                        view.type =
-                                                            XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
-                                                        view.next = nullptr;
-                                                        view.subImage.swapchain = swapchain;
-                                                        view.subImage.imageArrayIndex = 0;
-                                                        view.subImage.imageRect.offset = {0, 0};
-                                                        view.subImage.imageRect.extent = {64, 64};
-                                                    }
-                                                    projectionViews[0].pose = locatedViews[0].pose;
-                                                    projectionViews[0].fov = locatedViews[0].fov;
-                                                    projectionViews[1].pose = locatedViews[1].pose;
-                                                    projectionViews[1].fov = locatedViews[1].fov;
-                                                    projectionViews[1].subImage.imageRect.offset = {64, 0};
-
-                                                    XrCompositionLayerProjection projectionLayer{};
-                                                    projectionLayer.type =
-                                                        XR_TYPE_COMPOSITION_LAYER_PROJECTION;
-                                                    projectionLayer.next = nullptr;
-                                                    projectionLayer.layerFlags = 0;
-                                                    projectionLayer.space = localSpace;
-                                                    projectionLayer.viewCount = 2;
-                                                    projectionLayer.views = projectionViews.data();
-
-                                                    const XrCompositionLayerBaseHeader* layers[] = {
-                                                        reinterpret_cast<const XrCompositionLayerBaseHeader*>(
-                                                            &projectionLayer
-                                                        )
-                                                    };
-                                                    XrFrameEndInfo frameEndInfo{};
-                                                    frameEndInfo.type = XR_TYPE_FRAME_END_INFO;
-                                                    frameEndInfo.displayTime =
-                                                        frameState.predictedDisplayTime;
-                                                    frameEndInfo.environmentBlendMode =
-                                                        selectedEnvironmentBlendMode;
-                                                    frameEndInfo.layerCount = 1;
-                                                    frameEndInfo.layers = layers;
-                                                    frameEndCalled = true;
-                                                    const XrResult endFrameResult = xrEndFrame(
-                                                        session, &frameEndInfo
-                                                    );
-                                                    report << "external_xrEndFrame(projection)="
-                                                           << resultText(endFrameResult) << "\n";
-                                                    projectionReady = XR_SUCCEEDED(endFrameResult);
-                                                    if (projectionReady) {
-                                                        report << "external_projection_layer_submission=PASS\n";
-                                                    } else {
-                                                        report << "external_projection_layer_submission="
-                                                                  "REJECTED_BY_RUNTIME\n";
-                                                    }
-                                                } else {
-                                                    report << "external_projection_layer=SKIPPED "
-                                                              "(xrLocateViews did not return two stereo views)\n";
+                                                if ((joint.locationFlags &
+                                                    XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
+                                                    ++orientationValidCount;
+                                                }
+                                                if ((joint.locationFlags &
+                                                    (XR_SPACE_LOCATION_POSITION_TRACKED_BIT |
+                                                     XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT)) != 0) {
+                                                    ++trackedCount;
                                                 }
                                             }
                                         }
-                                    }
+                                        frameReport << "external_xrLocateHandJointsEXT_" << handName
+                                               << "=" << resultText(locateResult)
+                                               << " active=" << (locations.isActive == XR_TRUE ? "YES" : "NO")
+                                               << " position_valid=" << positionValidCount
+                                               << " orientation_valid=" << orientationValidCount
+                                               << " tracked=" << trackedCount << "\n";
+                                    };
+                                    locateForHand(leftHandTracker, "left");
+                                    locateForHand(rightHandTracker, "right");
+                                } else if (collectHandEvidence && locateHandJoints != nullptr) {
+                                    frameReport << "external_xrLocateHandJointsEXT=SKIPPED (no valid frame time or local space)\n";
+                                }
 
-                                    if (!frameEndCalled) {
-                                        XrFrameEndInfo frameEndInfo{};
-                                        frameEndInfo.type = XR_TYPE_FRAME_END_INFO;
-                                        frameEndInfo.displayTime = frameState.predictedDisplayTime;
-                                        frameEndInfo.environmentBlendMode =
-                                            selectedEnvironmentBlendMode;
-                                        frameEndInfo.layerCount = 0;
-                                        frameEndInfo.layers = nullptr;
-                                        const XrResult endFrameResult = xrEndFrame(
-                                            session, &frameEndInfo
-                                        );
-                                        report << "external_xrEndFrame(empty_fallback)="
-                                               << resultText(endFrameResult) << "\n";
-                                        report << "external_projection_layer_submission=NOT_SUBMITTED\n";
+                                if (XR_SUCCEEDED(waitFrameResult)) {
+                                    XrFrameBeginInfo frameBeginInfo{};
+                                    frameBeginInfo.type = XR_TYPE_FRAME_BEGIN_INFO;
+                                    const XrResult beginFrameResult = xrBeginFrame(
+                                        session, &frameBeginInfo
+                                    );
+                                    frameReport << "external_xrBeginFrame="
+                                           << resultText(beginFrameResult) << "\n";
+
+                                    if (XR_SUCCEEDED(beginFrameResult)) {
+                                        bool frameEndCalled = false;
+                                        bool imageReleased = false;
+                                        std::uint32_t imageIndex = 0;
+
+                                        if (XR_SUCCEEDED(spaceResult) &&
+                                            frameState.shouldRender == XR_TRUE) {
+                                            XrSwapchainImageAcquireInfo acquireInfo{};
+                                            acquireInfo.type = XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO;
+                                            const XrResult acquireResult = xrAcquireSwapchainImage(
+                                                swapchain, &acquireInfo, &imageIndex
+                                            );
+                                            frameReport << "external_xrAcquireSwapchainImage="
+                                                   << resultText(acquireResult)
+                                                   << " index=" << imageIndex << "\n";
+
+                                            if (XR_SUCCEEDED(acquireResult)) {
+                                                XrSwapchainImageWaitInfo imageWaitInfo{};
+                                                imageWaitInfo.type = XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO;
+                                                imageWaitInfo.timeout = XR_INFINITE_DURATION;
+                                                const XrResult waitImageResult = xrWaitSwapchainImage(
+                                                    swapchain, &imageWaitInfo
+                                                );
+                                                frameReport << "external_xrWaitSwapchainImage="
+                                                       << resultText(waitImageResult) << "\n";
+
+                                                bool patternRendered = false;
+                                                if (XR_SUCCEEDED(waitImageResult) &&
+                                                    imageIndex < swapchainImages.size()) {
+                                                    patternRendered = renderSideBySideTestPattern(
+                                                        swapchainImages[imageIndex].image, frameReport
+                                                    );
+                                                    frameReport << "external_projection_test_pattern="
+                                                           << (patternRendered ? "RENDERED" : "FAILED")
+                                                           << "\n";
+                                                }
+
+                                                if (XR_SUCCEEDED(waitImageResult)) {
+                                                    XrSwapchainImageReleaseInfo releaseInfo{};
+                                                    releaseInfo.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
+                                                    const XrResult releaseResult = xrReleaseSwapchainImage(
+                                                        swapchain, &releaseInfo
+                                                    );
+                                                    imageReleased = XR_SUCCEEDED(releaseResult);
+                                                    frameReport << "external_xrReleaseSwapchainImage="
+                                                           << resultText(releaseResult) << "\n";
+                                                }
+
+                                                if (patternRendered && imageReleased) {
+                                                    XrViewLocateInfo locateInfo{};
+                                                    locateInfo.type = XR_TYPE_VIEW_LOCATE_INFO;
+                                                    locateInfo.viewConfigurationType =
+                                                        XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                                                    locateInfo.displayTime = frameState.predictedDisplayTime;
+                                                    locateInfo.space = localSpace;
+
+                                                    XrViewState viewState{};
+                                                    viewState.type = XR_TYPE_VIEW_STATE;
+                                                    std::array<XrView, 2> locatedViews{};
+                                                    for (auto& view : locatedViews) {
+                                                        view.type = XR_TYPE_VIEW;
+                                                        view.next = nullptr;
+                                                    }
+                                                    std::uint32_t locatedViewCount = 0;
+                                                    const XrResult locateViewsResult = xrLocateViews(
+                                                        session,
+                                                        &locateInfo,
+                                                        &viewState,
+                                                        static_cast<std::uint32_t>(locatedViews.size()),
+                                                        &locatedViewCount,
+                                                        locatedViews.data()
+                                                    );
+                                                    frameReport << "external_xrLocateViews="
+                                                           << resultText(locateViewsResult)
+                                                           << " count=" << locatedViewCount << "\n";
+
+                                                    if (XR_SUCCEEDED(locateViewsResult) &&
+                                                        locatedViewCount == 2) {
+                                                        std::array<XrCompositionLayerProjectionView, 2>
+                                                            projectionViews{};
+                                                        for (auto& view : projectionViews) {
+                                                            view.type =
+                                                                XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+                                                            view.next = nullptr;
+                                                            view.subImage.swapchain = swapchain;
+                                                            view.subImage.imageArrayIndex = 0;
+                                                            view.subImage.imageRect.offset = {0, 0};
+                                                            view.subImage.imageRect.extent = {64, 64};
+                                                        }
+                                                        projectionViews[0].pose = locatedViews[0].pose;
+                                                        projectionViews[0].fov = locatedViews[0].fov;
+                                                        projectionViews[1].pose = locatedViews[1].pose;
+                                                        projectionViews[1].fov = locatedViews[1].fov;
+                                                        projectionViews[1].subImage.imageRect.offset = {64, 0};
+
+                                                        XrCompositionLayerProjection projectionLayer{};
+                                                        projectionLayer.type =
+                                                            XR_TYPE_COMPOSITION_LAYER_PROJECTION;
+                                                        projectionLayer.next = nullptr;
+                                                        projectionLayer.layerFlags = 0;
+                                                        projectionLayer.space = localSpace;
+                                                        projectionLayer.viewCount = 2;
+                                                        projectionLayer.views = projectionViews.data();
+
+                                                        const XrCompositionLayerBaseHeader* layers[] = {
+                                                            reinterpret_cast<const XrCompositionLayerBaseHeader*>(
+                                                                &projectionLayer
+                                                            )
+                                                        };
+                                                        XrFrameEndInfo frameEndInfo{};
+                                                        frameEndInfo.type = XR_TYPE_FRAME_END_INFO;
+                                                        frameEndInfo.displayTime =
+                                                            frameState.predictedDisplayTime;
+                                                        frameEndInfo.environmentBlendMode =
+                                                            selectedEnvironmentBlendMode;
+                                                        frameEndInfo.layerCount = 1;
+                                                        frameEndInfo.layers = layers;
+                                                        frameEndCalled = true;
+                                                        const XrResult endFrameResult = xrEndFrame(
+                                                            session, &frameEndInfo
+                                                        );
+                                                        frameReport << "external_xrEndFrame(projection)="
+                                                               << resultText(endFrameResult) << "\n";
+                                                        projectionReady = XR_SUCCEEDED(endFrameResult);
+                                                        if (projectionReady) {
+                                                            frameReport << "external_projection_layer_submission=PASS\n";
+                                                        } else {
+                                                            frameReport << "external_projection_layer_submission="
+                                                                      "REJECTED_BY_RUNTIME\n";
+                                                        }
+                                                    } else {
+                                                        frameReport << "external_projection_layer=SKIPPED "
+                                                                  "(xrLocateViews did not return two stereo views)\n";
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (!frameEndCalled) {
+                                            XrFrameEndInfo frameEndInfo{};
+                                            frameEndInfo.type = XR_TYPE_FRAME_END_INFO;
+                                            frameEndInfo.displayTime = frameState.predictedDisplayTime;
+                                            frameEndInfo.environmentBlendMode =
+                                                selectedEnvironmentBlendMode;
+                                            frameEndInfo.layerCount = 0;
+                                            frameEndInfo.layers = nullptr;
+                                            const XrResult endFrameResult = xrEndFrame(
+                                                session, &frameEndInfo
+                                            );
+                                            frameReport << "external_xrEndFrame(empty_fallback)="
+                                                   << resultText(endFrameResult) << "\n";
+                                            frameReport << "external_projection_layer_submission=NOT_SUBMITTED\n";
+                                        }
                                     }
                                 }
+                                return projectionReady;
+                            };
+                            if (runFrame(report, true)) {
+                                if (replaceCurrentPbuffer(display, config, context, surface, report)) {
+                                    std::ostringstream recoveryFrame;
+                                    const bool recovered = runFrame(recoveryFrame, false);
+                                    report << "external_surface_recovery="
+                                           << (recovered ? "PASS" : "FAIL")
+                                           << " (frame after EGL surface replacement in the same XR session)\n";
+                                    std::istringstream lines(recoveryFrame.str());
+                                    for (std::string line; std::getline(lines, line);) {
+                                        report << "surface_recovery_frame." << line << "\n";
+                                    }
+                                } else {
+                                    report << "external_surface_recovery=FAIL (EGL surface replacement)\n";
+                                }
+                            } else {
+                                report << "external_surface_recovery=SKIPPED (initial projection not submitted)\n";
                             }
                             if (localSpace != XR_NULL_HANDLE) {
                                 report << "external_xrDestroyReferenceSpace="

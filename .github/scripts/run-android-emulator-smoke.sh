@@ -105,7 +105,7 @@ if [[ -s ci-results/device-artifacts/endxr-openxr-latest.log ]]; then
 elif [[ -s ci-results/device-artifacts/endxr-openxr-latest.log.txt ]]; then
   cp ci-results/device-artifacts/endxr-openxr-latest.log.txt ci-results/diagnostics/endxr-openxr-latest.log
 fi
-for report in runtime-broker-probe.txt external-client-probe.txt openxr-loader-client-probe.txt external-openxr-compatibility.json; do
+for report in runtime-broker-probe.txt external-client-probe.txt openxr-loader-client-probe.txt openxr-foreground-recovery.txt external-openxr-compatibility.json; do
   if [[ -s "ci-results/device-artifacts/$report" ]]; then
     cp "ci-results/device-artifacts/$report" ci-results/diagnostics/
   fi
@@ -146,6 +146,10 @@ if [[ "$test_exit" -eq 0 ]]; then
   }
   test -s ci-results/diagnostics/openxr-loader-client-probe.txt || {
     echo "Instrumentation tests passed but the official Khronos loader report is missing."
+    test_exit=1
+  }
+  test -s ci-results/diagnostics/openxr-foreground-recovery.txt || {
+    echo "Instrumentation tests passed but the external foreground recovery report is missing."
     test_exit=1
   }
   test -s ci-results/diagnostics/external-openxr-compatibility.json || {

@@ -30,11 +30,67 @@ class ProbeActivity : Activity() {
     internal var historyComparisonText: String = ""
         private set
 
+    internal var foregroundProbeRuns: Int = 0
+        private set
+
+    private lateinit var reportView: TextView
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(14, 17, 23))
+        }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(12, 8, 12, 8)
+        }
+        actions.addView(Button(this).apply {
+            text = "COPY REPORT"
+            setOnClickListener { copyTextReport() }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        actions.addView(Button(this).apply {
+            text = "SHARE JSON"
+            setOnClickListener { shareJsonReport() }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(actions, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+
+        reportView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(14, 17, 23))
+            setPadding(24, 16, 24, 24)
+            gravity = Gravity.TOP
+            setTextIsSelectable(true)
+        }
+        root.addView(ScrollView(this).apply {
+            isFillViewport = true
+            addView(reportView)
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+        setContentView(root)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        foregroundProbeRuns++
+        refreshReports()
+    }
+
+    private fun refreshReports() {
         serviceReportText = ExternalRuntimeClientProbe.inspect(this).toDisplayText()
-        loaderReportText = OpenXrLoaderProbe.inspect(this)
+        loaderReportText = buildString {
+            appendLine("activity_foreground_probe_run=$foregroundProbeRuns")
+            append(OpenXrLoaderProbe.inspect(this@ProbeActivity))
+        }
         val assessment = ExternalOpenXrCompatibilityAssessment.analyze(
             serviceReport = serviceReportText,
             loaderReport = loaderReportText
@@ -67,47 +123,7 @@ class ProbeActivity : Activity() {
             appendLine("=== Official Khronos OpenXR loader ===")
             append(loaderReportText)
         }
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(14, 17, 23))
-        }
-        val actions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(12, 8, 12, 8)
-        }
-        actions.addView(Button(this).apply {
-            text = "COPY REPORT"
-            setOnClickListener { copyTextReport() }
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        actions.addView(Button(this).apply {
-            text = "SHARE JSON"
-            setOnClickListener { shareJsonReport() }
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(actions, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-
-        val body = TextView(this).apply {
-            text = combinedReportText
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.rgb(14, 17, 23))
-            setPadding(24, 16, 24, 24)
-            gravity = Gravity.TOP
-            setTextIsSelectable(true)
-        }
-        root.addView(ScrollView(this).apply {
-            isFillViewport = true
-            addView(body)
-        }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            0,
-            1f
-        ))
-        setContentView(root)
+        reportView.text = combinedReportText
     }
 
     private fun copyTextReport() {

@@ -557,9 +557,26 @@ static std::string runEndXrOpenXrAndroidSelfTestImpl(
     swapchainInfo.faceCount = 1;
     swapchainInfo.arraySize = 1;
     swapchainInfo.mipCount = 1;
+    GLint previousTexture = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
+    GLuint clientTexture = 0;
+    glGenTextures(1, &clientTexture);
+    glBindTexture(GL_TEXTURE_2D, clientTexture);
+    if (clientTexture == 0 || glGetError() != GL_NO_ERROR) {
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
+        glDeleteTextures(1, &clientTexture);
+        return fail("create GLES client texture sentinel", XR_ERROR_RUNTIME_FAILURE);
+    }
     result = api.createSwapchain(session, &swapchainInfo, &swapchain);
+    GLint textureAfterCreate = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &textureAfterCreate);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
+    glDeleteTextures(1, &clientTexture);
     if (result != XR_SUCCESS || swapchain == XR_NULL_HANDLE) {
         return fail("xrCreateSwapchain / GLES texture allocation", result);
+    }
+    if (static_cast<GLuint>(textureAfterCreate) != clientTexture) {
+        return fail("xrCreateSwapchain changed the GLES client texture binding", XR_ERROR_RUNTIME_FAILURE);
     }
 
     std::uint32_t imageCount = 0;
@@ -752,15 +769,36 @@ static std::string runEndXrOpenXrAndroidSelfTestImpl(
     evidence.publish(CapabilityId::StereoProjection, CapabilityState::Active,
                      CapabilitySource::GraphicsBackend, CapabilityReason::ActiveEvidence);
 
+    const EGLSurface readSurface = eglGetCurrentSurface(EGL_READ);
+    if (eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT) != EGL_TRUE) {
+        return fail("detach EGL context before teardown", XR_ERROR_RUNTIME_FAILURE);
+    }
     const std::string cleanupResult = cleanup();
+    const bool contextStayedDetached =
+        eglGetCurrentContext() == EGL_NO_CONTEXT && eglGetCurrentDisplay() == EGL_NO_DISPLAY;
+    if (eglMakeCurrent(display, surface, readSurface, context) != EGL_TRUE) {
+        return "OpenXR probe: FAIL · restore Sandbox EGL context after teardown";
+    }
     if (!cleanupResult.empty()) {
-        return "OpenXR probe: FAIL · teardown · " + cleanupResult;
+        const std::string retryResult = cleanup();
+        std::string message = "OpenXR probe: FAIL · teardown with no current EGL context · " + cleanupResult;
+        if (!retryResult.empty()) message += " · retry: " + retryResult;
+        return message;
+    }
+    if (!contextStayedDetached) {
+        return fail("teardown did not restore the detached EGL state", XR_ERROR_RUNTIME_FAILURE);
+    }
+    if (std::any_of(images.begin(), images.end(),
+                    [](const XrSwapchainImageOpenGLESKHR& image) { return glIsTexture(image.image) == GL_TRUE; })) {
+        return fail("teardown left GLES swapchain textures in the owning context", XR_ERROR_RUNTIME_FAILURE);
     }
 
     std::ostringstream success;
     success << "OpenXR probe: PASS · runtime negotiation · GLES session · 2 stereo views · "
             << "3 swapchain images · acquire/wait/release · locate pose · projection layer "
             << "composition + pixel readback · teardown\n";
+    success << "gles_swapchain_preserves_client_texture_binding=PASS\n";
+    success << "gles_teardown_without_current_context=PASS\n";
     success << "projection_layer_left_pixel_rgba="
             << static_cast<unsigned int>(leftPixel[0]) << ","
             << static_cast<unsigned int>(leftPixel[1]) << ","
