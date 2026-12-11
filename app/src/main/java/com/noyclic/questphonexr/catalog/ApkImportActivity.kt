@@ -30,6 +30,7 @@ import androidx.core.content.FileProvider
 import com.noyclic.questphonexr.runtime.AndroidRuntimeBrokerContract
 import com.noyclic.questphonexr.runtime.AndroidRuntimeBrokerProbe
 import com.noyclic.questphonexr.runtime.EndXrHandTrackingService
+import com.noyclic.questphonexr.runtime.EndXrLaunchCapture
 import com.noyclic.questphonexr.runtime.EndXrInputAccessManager
 import com.noyclic.questphonexr.runtime.EndXrRuntimeEventContentProvider
 import com.noyclic.questphonexr.runtime.EndXrRuntimeTraceJournal
@@ -57,7 +58,7 @@ class ApkImportActivity : ComponentActivity() {
     private var awaitingInstallPermissionForInfoId: String? = null
     private var pendingInstallResultInfoId: String? = null
     private var pendingRuntimeTelemetryPackage: String? = null
-    private var pendingRuntimeTelemetryBaselineSequence: Long = 0L
+    private var pendingRuntimeTelemetryBaselineSequence: Long? = null
     private var pendingRuntimeTraceGranted: Boolean = false
     private var runtimeTelemetryCheckGeneration: Long = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -84,14 +85,13 @@ class ApkImportActivity : ComponentActivity() {
         val runtimePid: Int,
         val instanceId: String,
         val sessionId: String,
-        val instanceCreated: Boolean,
-        val sessionCreated: Boolean,
         val sessionRunning: Boolean,
-        val instanceSeen: Boolean,
         val sessionSeen: Boolean,
         val sessionEverRunning: Boolean,
         val frameCount: Long,
-        val traceJsonLines: String
+        val traceJsonLines: String,
+        val lifecycleSequence: Long,
+        val instanceCreationSequence: Long
     )
 
     private val endXrCameraPermission = registerForActivityResult(
@@ -1323,7 +1323,7 @@ class ApkImportActivity : ComponentActivity() {
             appendLine("camera_tracking_status=$trackingStatus")
             appendLine("camera_tracking_fps=${EndXrHandTrackingService.diagnosticFps()}")
             appendLine("camera_tracking_state=${EndXrHandTrackingService.diagnosticState()}")
-            appendLine("game_xr_runtime_connection=NOT_CONFIRMED")
+            appendLine("game_xr_runtime_connection_before_launch=NOT_CONFIRMED")
             appendLine("A real game connection still requires evidence from xrCreateInstance/xrCreateSession in that game process.")
         }
         runCatching {
@@ -1331,7 +1331,7 @@ class ApkImportActivity : ComponentActivity() {
             runtimeTelemetryCheckGeneration += 1L
             pendingRuntimeTelemetryPackage = info.packageName
             pendingRuntimeTelemetryBaselineSequence =
-                readLatestRuntimeTelemetry()?.sequence ?: 0L
+                readLatestRuntimeTelemetry().map { it?.sequence ?: 0L }.getOrNull()
             pendingLaunchReport = buildLaunchReport(
                 info,
                 assessment,
@@ -1371,7 +1371,7 @@ class ApkImportActivity : ComponentActivity() {
             pendingLaunchReport = null
             runtimeTelemetryCheckGeneration += 1L
             pendingRuntimeTelemetryPackage = null
-            pendingRuntimeTelemetryBaselineSequence = 0L
+            pendingRuntimeTelemetryBaselineSequence = null
             pendingRuntimeTraceGranted = false
             val report = buildLaunchReport(
                 info,
@@ -1447,21 +1447,38 @@ class ApkImportActivity : ComponentActivity() {
     private fun pollRuntimeTelemetryAfterReturn(
         title: String,
         report: String,
-        expectedPackage: String?,
-        baselineSequence: Long,
+        expectedPackage: String,
+        baselineSequence: Long?,
         generation: Long,
         attempt: Int
     ) {
         if (isFinishing || isDestroyed || generation != runtimeTelemetryCheckGeneration) return
 
-        val telemetry = readLatestRuntimeTelemetry()
-        val telemetryMatchesLaunch = telemetry != null &&
-            telemetry.sequence > baselineSequence &&
-            telemetry.callerPackage == expectedPackage &&
-            telemetry.instanceSeen
-        if (!telemetryMatchesLaunch && attempt < 8) {
+        val readResult = readLatestRuntimeTelemetry()
+        val telemetry = readResult.getOrNull()
+        val lifecycle = telemetry?.takeIf { it.callerPackage == expectedPackage }
+        val trace = if (pendingRuntimeTraceGranted && baselineSequence != null) {
+            EndXrRuntimeTraceJournal.filterByCallerPackage(
+                telemetry?.traceJsonLines, expectedPackage, baselineSequence
+            )
+        } else {
+            ""
+        }
+        val capture = EndXrLaunchCapture.classify(
+            baselineSequence = baselineSequence,
+            telemetryAvailable = readResult.isSuccess,
+            hasNewTrace = trace.isNotBlank(),
+            matchingLifecycleSequence = lifecycle?.lifecycleSequence ?: 0L,
+            instanceCreationSequence = lifecycle?.instanceCreationSequence ?: 0L,
+            sessionSeen = lifecycle?.sessionSeen == true,
+            sessionEverRunning = lifecycle?.sessionEverRunning == true,
+            frameCount = lifecycle?.frameCount ?: 0L
+        )
+        if (capture != EndXrLaunchCapture.PROJECTION_COMPOSITED &&
+            capture != EndXrLaunchCapture.BASELINE_UNAVAILABLE && attempt < 8
+        ) {
             statusView.text =
-                "Игра закрылась. Ожидаем финальные события EndXR… ${(attempt + 1) * 250} мс"
+                "Ожидаем финальные события EndXR… ${(attempt + 1) * 250} мс"
             mainHandler.postDelayed({
                 pollRuntimeTelemetryAfterReturn(
                     title,
@@ -1478,30 +1495,21 @@ class ApkImportActivity : ComponentActivity() {
         val telemetryReport = buildRuntimeTelemetryReturnReport(
             expectedPackage,
             baselineSequence,
-            telemetry,
-            telemetryMatchesLaunch,
+            lifecycle,
+            capture,
+            trace,
             traceConsentGranted = pendingRuntimeTraceGranted
         )
-        val captureLevel = when {
-            !telemetryMatchesLaunch || telemetry == null -> 0
-            telemetry.sessionSeen && telemetry.frameCount > 0L -> 3
-            telemetry.sessionSeen -> 2
-            else -> 1
-        }
-        showLaunchDiagnostic(
-            title,
-            report + telemetryReport,
-            runtimeCaptureLevel = captureLevel
-        )
+        showLaunchDiagnostic(title, report + telemetryReport, capture)
         pendingRuntimeTelemetryPackage = null
-        pendingRuntimeTelemetryBaselineSequence = 0L
+        pendingRuntimeTelemetryBaselineSequence = null
         pendingRuntimeTraceGranted = false
     }
 
-    private fun readLatestRuntimeTelemetry(): RuntimeTelemetrySnapshot? {
+    private fun readLatestRuntimeTelemetry(): Result<RuntimeTelemetrySnapshot?> {
         val uri = Uri.parse(EndXrRuntimeEventContentProvider.CONTENT_URI)
         return runCatching {
-            contentResolver.query(
+            val cursor = checkNotNull(contentResolver.query(
                 uri,
                 arrayOf(
                     "sequence",
@@ -1511,19 +1519,19 @@ class ApkImportActivity : ComponentActivity() {
                     "runtime_pid",
                     "instance_id",
                     "session_id",
-                    "instance_created",
-                    "session_created",
                     "session_running",
-                    "instance_seen",
                     "session_seen",
                     "session_ever_running",
                     "frame_count",
-                    "trace_jsonl"
+                    "trace_jsonl",
+                    "lifecycle_sequence",
+                    "instance_creation_sequence"
                 ),
                 null,
                 null,
                 null
-            )?.use { cursor ->
+            )) { "EndXR telemetry provider returned no cursor." }
+            cursor.use {
                 if (!cursor.moveToFirst()) return@use null
                 RuntimeTelemetrySnapshot(
                     sequence = cursor.getLong(0),
@@ -1533,99 +1541,89 @@ class ApkImportActivity : ComponentActivity() {
                     runtimePid = cursor.getInt(4),
                     instanceId = cursor.getString(5).orEmpty(),
                     sessionId = cursor.getString(6).orEmpty(),
-                    instanceCreated = cursor.getInt(7) != 0,
-                    sessionCreated = cursor.getInt(8) != 0,
-                    sessionRunning = cursor.getInt(9) != 0,
-                    instanceSeen = cursor.getInt(10) != 0,
-                    sessionSeen = cursor.getInt(11) != 0,
-                    sessionEverRunning = cursor.getInt(12) != 0,
-                    frameCount = cursor.getLong(13),
-                    traceJsonLines = cursor.getString(14).orEmpty()
+                    sessionRunning = cursor.getInt(7) != 0,
+                    sessionSeen = cursor.getInt(8) != 0,
+                    sessionEverRunning = cursor.getInt(9) != 0,
+                    frameCount = cursor.getLong(10),
+                    traceJsonLines = cursor.getString(11).orEmpty(),
+                    lifecycleSequence = cursor.getLong(12),
+                    instanceCreationSequence = cursor.getLong(13)
                 )
             }
-        }.getOrNull()
+        }
     }
 
     private fun buildRuntimeTelemetryReturnReport(
-        expectedPackage: String?,
-        baselineSequence: Long,
+        expectedPackage: String,
+        baselineSequence: Long?,
         telemetry: RuntimeTelemetrySnapshot?,
-        matchesLaunch: Boolean,
+        capture: EndXrLaunchCapture,
+        trace: String,
         traceConsentGranted: Boolean
     ): String = buildString {
         appendLine()
         appendLine("[ENDXR RUNTIME TELEMETRY]")
-        appendLine("Expected game package: ${expectedPackage ?: "unknown"}")
-        appendLine("Baseline sequence before launch: $baselineSequence")
+        appendLine("endxr_capture_status=${if (capture.level > 0) "CAUGHT" else "NOT_CONFIRMED"}")
+        appendLine("endxr_capture_stage=${capture.name}")
+        appendLine("Expected game package: $expectedPackage")
+        appendLine("Baseline sequence before launch: ${baselineSequence ?: "unavailable"}")
+        if (capture.level > 0 && telemetry != null) {
+            appendLine("Runtime process PID: ${telemetry.runtimePid}")
+            appendLine("Last lifecycle event: ${telemetry.eventName}")
+            val eventAgeMs = (
+                SystemClock.elapsedRealtimeNanos() - telemetry.eventElapsedRealtimeNanos
+            ).coerceAtLeast(0L) / 1_000_000L
+            appendLine("Age of last runtime event: $eventAgeMs ms")
+            appendLine("Instance created during this launch: true")
+            appendLine("Session created during this launch: ${telemetry.sessionSeen}")
+            appendLine("Session began during this launch: ${telemetry.sessionEverRunning}")
+            appendLine("Session state at last event: ${if (telemetry.sessionRunning) "RUNNING" else "NOT RUNNING"}")
+            appendLine("Successfully composited game projection frames: ${telemetry.frameCount}")
+            appendLine("Runtime instance id: ${telemetry.instanceId}")
+            appendLine("Runtime session id: ${telemetry.sessionId.ifBlank { "none" }}")
+        } else {
+            appendLine(
+                when (capture) {
+                    EndXrLaunchCapture.BASELINE_UNAVAILABLE ->
+                        "Telemetry could not be read before launch. New game activity cannot be attributed to this attempt."
+                    EndXrLaunchCapture.TELEMETRY_UNAVAILABLE ->
+                        "The telemetry provider could not be read after launch."
+                    EndXrLaunchCapture.TRACE_ONLY ->
+                        "The game sent fresh detailed trace events. No new lifecycle event was confirmed."
+                    EndXrLaunchCapture.EXISTING_INSTANCE_ACTIVITY ->
+                        "The game sent a fresh lifecycle event for a previously observed instance."
+                    else -> "No new authorized EndXR event was received from this package."
+                }
+            )
+        }
+
         appendLine()
         appendLine("[ENDXR LOW-LEVEL TRACE]")
         when {
-            !traceConsentGranted -> appendLine("Status: NOT ENABLED — separate detailed-trace consent was not granted.")
-            !matchesLaunch || telemetry == null ->
-                appendLine("Status: NO NEW TRACE — the game did not submit a confirmed EndXR instance event during this launch.")
-            else -> {
-                val packageTrace = EndXrRuntimeTraceJournal.filterByCallerPackage(
-                    telemetry.traceJsonLines,
-                    expectedPackage.orEmpty()
-                )
-                val packageTraceCount = EndXrRuntimeTraceJournal.count(packageTrace)
-                if (packageTraceCount <= 0) {
-                    appendLine("Status: CONSENT ENABLED, BUT NO TRACE EVENTS FOR THIS GAME WERE RECEIVED.")
-                } else {
-                    appendLine("Status: ENABLED · current game package only")
-                    append(EndXrRuntimeTraceJournal.formatText(
-                        expectedPackage,
-                        telemetry.runtimePid,
-                        packageTraceCount,
-                        EndXrRuntimeTraceJournal.firstFailureStage(packageTrace),
-                        EndXrRuntimeTraceJournal.lastSuccessfulStage(packageTrace),
-                        packageTrace
-                    ))
-                    appendLine()
-                }
-            }
+            !traceConsentGranted -> appendLine("Status: NOT ENABLED (separate opt-in)")
+            baselineSequence == null -> appendLine("Status: LAUNCH BASELINE UNAVAILABLE")
+            trace.isBlank() -> appendLine("Status: NO NEW TRACE FOR THIS PACKAGE")
+            else -> append(EndXrRuntimeTraceJournal.formatText(
+                expectedPackage,
+                telemetry?.runtimePid?.takeIf { capture.level > 0 },
+                EndXrRuntimeTraceJournal.count(trace),
+                EndXrRuntimeTraceJournal.firstFailureStage(trace),
+                EndXrRuntimeTraceJournal.lastSuccessfulStage(trace),
+                trace
+            ))
         }
-        if (!matchesLaunch || telemetry == null) {
-            appendLine("Status: NO NEW AUTHORIZED RUNTIME EVENT RECEIVED")
-            appendLine("The game may not have loaded EndXR, may not have reached xrCreateInstance, or may not have runtime-event permission.")
-            return@buildString
-        }
-        appendLine("Caller package: ${telemetry.callerPackage}")
-        appendLine("Runtime process PID: ${telemetry.runtimePid}")
-        appendLine("Last event: ${telemetry.eventName}")
-        val eventAgeMs = (
-            SystemClock.elapsedRealtimeNanos() - telemetry.eventElapsedRealtimeNanos
-        ).coerceAtLeast(0L) / 1_000_000L
-        appendLine("Age of last runtime event: ${eventAgeMs} ms")
-        appendLine("Instance created during this launch: ${telemetry.instanceSeen}")
-        appendLine("Session created during this launch: ${telemetry.sessionSeen}")
-        appendLine("Session began during this launch: ${telemetry.sessionEverRunning}")
-        appendLine("Session state at last event: ${if (telemetry.sessionRunning) "RUNNING" else "NOT RUNNING"}")
-        appendLine("Successfully composited game projection frames: ${telemetry.frameCount}")
-        appendLine("Runtime instance id: ${telemetry.instanceId}")
-        appendLine("Runtime session id: ${telemetry.sessionId.ifBlank { "none" }}")
-        appendLine(
-            "Capture level: " + when {
-                telemetry.instanceSeen && telemetry.sessionSeen && telemetry.frameCount > 0L ->
-                    "XR INSTANCE + SESSION + FRAME SUBMISSION CONFIRMED"
-                telemetry.instanceSeen && telemetry.sessionSeen ->
-                    "XR INSTANCE + SESSION CONFIRMED; NO SUCCESSFUL FRAME OBSERVED"
-                telemetry.instanceSeen ->
-                    "XR INSTANCE CONFIRMED; SESSION NOT CREATED"
-                else -> "PARTIAL EVENT ONLY"
-            }
-        )
     }
 
     private fun showLaunchDiagnostic(
         title: String,
         report: String,
-        runtimeCaptureLevel: Int = 0
+        capture: EndXrLaunchCapture? = null
     ) {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
+        val runtimeCaptureLevel = capture?.level ?: 0
         val captureHeader = when (runtimeCaptureLevel) {
             3 -> "ENDXR RUNTIME: ИЗОБРАЖЕНИЕ ИГРЫ СКОМПОЗИРОВАНО"
             2 -> "ENDXR RUNTIME: XR-СЕССИЯ СОЗДАНА"
@@ -1641,7 +1639,15 @@ class ApkImportActivity : ComponentActivity() {
             3 -> "EndXR получил событие из процесса игры, увидел создание XR-сессии и успешно скомпозировал projection layer игры. Число подтверждённых изображений указано ниже."
             2 -> "EndXR получил xrCreateInstance и xrCreateSession из процесса игры, но ещё не подтвердил композицию изображения игры."
             1 -> "Процесс игры действительно вызвал xrCreateInstance в EndXR, однако создание XR-сессии пока не подтверждено."
-            else -> "NextVRera не получила новое событие xrCreateInstance от процесса выбранной игры. Это не доказывает несовместимость: игра могла не дойти до OpenXR или не иметь разрешения на telemetry URI."
+            else -> when (capture) {
+                EndXrLaunchCapture.TRACE_ONLY ->
+                    "Получена трассировка процесса игры. Новый XR-инстанс ещё не подтверждён."
+                EndXrLaunchCapture.EXISTING_INSTANCE_ACTIVITY ->
+                    "Игра прислала событие уже известного XR-инстанса."
+                EndXrLaunchCapture.BASELINE_UNAVAILABLE, EndXrLaunchCapture.TELEMETRY_UNAVAILABLE ->
+                    "Данные EndXR для этой попытки прочитать не удалось."
+                else -> "NextVRera не получила новое событие xrCreateInstance от выбранной игры."
+            }
         }
         content.addView(text(
             captureHeader,

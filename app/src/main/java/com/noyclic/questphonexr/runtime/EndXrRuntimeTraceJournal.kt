@@ -78,13 +78,21 @@ internal object EndXrRuntimeTraceJournal {
     fun count(jsonLines: String?): Int =
         jsonLines.orEmpty().lineSequence().count { it.isNotBlank() }
 
-    /** Keeps only entries attributed to the selected Android package. */
-    fun filterByCallerPackage(jsonLines: String?, packageName: String): String {
+    /** Retains diagnostics from this package and from after the launch baseline. */
+    fun filterByCallerPackage(
+        jsonLines: String?,
+        packageName: String,
+        afterSequence: Long = 0L
+    ): String {
         if (packageName.isBlank()) return ""
         val marker = "\"caller_package\":\"$packageName\""
         return jsonLines.orEmpty().lineSequence()
             .map { it.trim() }
-            .filter { it.isNotEmpty() && it.contains(marker) }
+            .filter { line ->
+                line.contains(marker) &&
+                    (SEQUENCE_PATTERN.find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0L) >
+                    afterSequence
+            }
             .joinToString("\n")
     }
 
@@ -100,6 +108,7 @@ internal object EndXrRuntimeTraceJournal {
             if (resultCode != null && resultCode >= 0) STAGE_PATTERN.find(line)?.groupValues?.getOrNull(1) else null
         }.lastOrNull()
 
+    private val SEQUENCE_PATTERN = Regex("""^\{"sequence":([0-9]+),""")
     private val STAGE_PATTERN = Regex("\"stage\":\"([A-Z][A-Z0-9_]*)\"")
     private val RESULT_CODE_PATTERN = Regex("\"result_code\":(-?[0-9]+)")
 
@@ -111,7 +120,7 @@ internal object EndXrRuntimeTraceJournal {
 
     fun formatText(
         callerPackage: String?,
-        pid: Int,
+        pid: Int?,
         traceCount: Int,
         firstFailureStage: String?,
         lastSuccessfulStage: String?,
@@ -119,7 +128,7 @@ internal object EndXrRuntimeTraceJournal {
     ): String = buildString {
         append("ENDXR LOW-LEVEL RUNTIME TRACE\n")
         append("caller_package=").append(callerPackage ?: "unknown").append('\n')
-        append("runtime_pid=").append(pid).append('\n')
+        append("runtime_pid=").append(pid ?: "unknown").append('\n')
         append("events_retained=").append(traceCount).append('/').append(MAX_EVENTS).append('\n')
         append("first_failure_stage=").append(firstFailureStage ?: "NONE_RECORDED").append('\n')
         append("last_successful_stage=").append(lastSuccessfulStage ?: "NONE_RECORDED").append('\n')

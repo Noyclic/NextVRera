@@ -128,6 +128,12 @@ The frame counter is intentionally described as successful EndXR projection comp
 
 The APK still runs as its own Android application/process. NextVRera can initiate and supervise the launch, grant package-scoped EndXR input/lifecycle access after explicit confirmation, and show session evidence on return; it cannot re-parent an arbitrary third-party Quest Activity into its own Activity. Android's Activity Embedding API is restricted to activities in the host task and same process, so it is not a general foreign-APK embedding mechanism. A true single-window presentation would require a separately engineered capture/compositor path or OS-level privileges and is not claimed by this patch.
 
+The managed launch report records a telemetry sequence before requesting the Android Activity.
+`endxr_capture_status=CAUGHT` requires a new instance lifecycle event attributed to the selected
+package after that sequence. `endxr_capture_stage` distinguishes a new instance, session creation,
+session start and successful projection composition. Fresh trace lines and events from a previously
+observed instance are reported separately. An absent event leaves capture unconfirmed.
+
 The Game Host panel is read-only and does not auto-grant permissions, start the camera, alter the selected camera, or change runtime selection. Ordinary launch remains separate from the managed EndXR preflight. Existing MediaPipe, FP16, and INT8 tracking routes are untouched.
 
 

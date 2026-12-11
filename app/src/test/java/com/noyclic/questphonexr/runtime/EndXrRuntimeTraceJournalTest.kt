@@ -58,6 +58,19 @@ class EndXrRuntimeTraceJournalTest {
     }
 
     @Test
+    fun traceMustBelongToThePackageAndArriveAfterLaunchBaseline() {
+        val old = event(2, "LOADER").toJson()
+        val other = event(3).copy(callerPackage = "org.example.other").toJson()
+        val fresh = event(4, "SESSION").toJson()
+        val filtered = EndXrRuntimeTraceJournal.filterByCallerPackage(
+            listOf(old, other, fresh).joinToString("\n"),
+            "com.example.game",
+            afterSequence = 2L
+        )
+        assertEquals(fresh, filtered)
+    }
+
+    @Test
     fun packageScopedFailureSummaryUsesOnlySelectedGameEvents() {
         val selectedFailure = event(1, "LOADER").copy(
             result = "XR_ERROR_RUNTIME_UNAVAILABLE",

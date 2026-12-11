@@ -1,5 +1,10 @@
 ## 2026-12-11
 
+### EndXR Stage 7 — evidence for a specific Quest APK launch
+- Separate lifecycle and instance-creation sequences from trace sequence so trace-only activity cannot confirm runtime capture or carry forward previously composed frames.
+- Filter copied per-launch traces by package and by the sequence captured before the launch.
+- Report distinct stages for a previously seen instance, a newly confirmed instance, session creation, session start and successful projection composition. Wait briefly for queued events after return.
+
 ### EndXR Stage 6 — external client foreground and surface recovery
 - Run a fresh Khronos loader diagnostic when the external probe Activity returns from the stopped state.
 - After the first successful stereo submission, replace the EGL pbuffer and verify another submitted stereo projection in the same XR session.
