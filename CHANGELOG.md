@@ -1,5 +1,10 @@
 ## 2026-12-11
 
+### EndXR Stage 7 — installed APK identity
+- Compare the imported APK's SHA-256 with Android's installed base APK before dispatching a launch. Record both hashes and the presence of installed split APKs in the copied report.
+- Stop a managed EndXR launch when the base APK differs despite a matching version code. Ordinary Android launch remains available and reports the mismatch.
+- Read hashes off the UI thread and invalidate the result if the package changes during the read.
+
 ### EndXR Stage 7 — ABI-specific OpenXR preflight
 - Evaluate native OpenXR evidence against the installed package's ABI or the device's preferred ABI for the imported APK.
 - Keep an x86-only OpenXR loader from enabling managed OpenXR launch for ARM. Recognize matching client imports and entry-point markers alongside bundled loader filenames.

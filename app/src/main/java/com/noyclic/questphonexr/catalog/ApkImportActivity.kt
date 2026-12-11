@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -61,6 +62,7 @@ class ApkImportActivity : ComponentActivity() {
     private var pendingRuntimeTelemetryBaselineSequence: Long? = null
     private var pendingRuntimeTraceGranted: Boolean = false
     private var runtimeTelemetryCheckGeneration: Long = 0L
+    private var launchVerificationGeneration: Long = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private val returnToShellAfterLaunchReport: Boolean by lazy {
         intent.getBooleanExtra(EXTRA_RETURN_TO_SHELL, false)
@@ -211,6 +213,11 @@ class ApkImportActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStop() {
+        launchVerificationGeneration++
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -718,6 +725,22 @@ class ApkImportActivity : ComponentActivity() {
         assessment: ApkRuntimeAssessment,
         brokerReport: String
     ) {
+        verifyInstalledApkForLaunch(info) { identity ->
+            if (identity.status == InstalledApkIdentityStatus.INSTALLATION_CHANGED) {
+                showApkIdentityLaunchBlock(info, assessment, brokerReport, identity)
+                return@verifyInstalledApkForLaunch
+            }
+            dispatchOrdinaryLaunch(info, launchIntent, assessment, brokerReport, identity)
+        }
+    }
+
+    private fun dispatchOrdinaryLaunch(
+        info: ImportedApkInfo,
+        launchIntent: Intent,
+        assessment: ApkRuntimeAssessment,
+        brokerReport: String,
+        identity: InstalledApkIdentity
+    ) {
         // Ordinary Android launch is not an implicit consent to expose EndXR input.
         // Use the dedicated NextVRera + EndXR preflight for a scoped, user-approved URI grant.
         val ipcGranted = false
@@ -726,10 +749,12 @@ class ApkImportActivity : ComponentActivity() {
             pendingLaunchTitle = "Отчёт после запуска: ${info.displayName}"
             pendingLaunchReport = buildLaunchReport(
                 info, assessment, brokerReport, true, ipcGranted, null,
-                "Android принял запрос startActivity."
+                "Android принял запрос startActivity.", installedIdentity = identity
             )
             startActivity(launchIntent)
             val message = when {
+                identity.status == InstalledApkIdentityStatus.DIFFERENT_BASE ->
+                    "Android открыл установленную сборку. Её base APK отличается от импортированного."
                 assessment.route == ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE ->
                     "Это обычный запуск Android без подготовки EndXR. Для Broker-проверки, разрешения ввода и фонового трекинга используй «Запустить через NextVRera + EndXR»."
                 else ->
@@ -742,7 +767,7 @@ class ApkImportActivity : ComponentActivity() {
             val message = error.message ?: error.javaClass.simpleName
             val report = buildLaunchReport(
                 info, assessment, brokerReport, true, ipcGranted,
-                message, "Android отклонил запуск Activity."
+                message, "Android отклонил запуск Activity.", installedIdentity = identity
             )
             statusView.text = "Android не смог открыть ${info.displayName}: ${message}"
             showLaunchDiagnostic("Ошибка запуска APK", report)
@@ -853,6 +878,7 @@ class ApkImportActivity : ComponentActivity() {
         endXrPrepDialog = dialog
         dialog.setOnDismissListener {
             if (endXrPrepDialog === dialog) {
+                launchVerificationGeneration++
                 endXrPrepDialog = null
                 endXrPrepActionButton = null
                 endXrPrepRows.clear()
@@ -1294,6 +1320,29 @@ class ApkImportActivity : ComponentActivity() {
             return
         }
         if (!ensureImportedVersionInstalled(info)) return
+        verifyInstalledApkForLaunch(info) { identity ->
+            if (identity.status == InstalledApkIdentityStatus.DIFFERENT_BASE ||
+                identity.status == InstalledApkIdentityStatus.INSTALLATION_CHANGED
+            ) {
+                endXrPrepDialog?.dismiss()
+                showApkIdentityLaunchBlock(
+                    info, assessment, pending.brokerReport, identity, pending.inputIpcGranted
+                )
+                return@verifyInstalledApkForLaunch
+            }
+            dispatchManagedLaunch(info, pending, launchIntent, assessment, trackingStarted, trackingStatus, identity)
+        }
+    }
+
+    private fun dispatchManagedLaunch(
+        info: ImportedApkInfo,
+        pending: PendingEndXrLaunch,
+        launchIntent: Intent,
+        assessment: ApkRuntimeAssessment,
+        trackingStarted: Boolean,
+        trackingStatus: String,
+        identity: InstalledApkIdentity
+    ) {
         val broker = runCatching { AndroidRuntimeBrokerProbe.inspect(this, runtimeAbiFor(info)) }.getOrNull()
         if (broker?.endXrIsLikelySelected != true) {
             statusView.text = "RuntimeBroker больше не подтверждает EndXR. Игра не запущена; повтори preflight."
@@ -1337,7 +1386,8 @@ class ApkImportActivity : ComponentActivity() {
                 inputIpcGranted = pending.inputIpcGranted,
                 launchError = null,
                 launchResult = "NextVRera preflight passed; Android accepted startActivity.",
-                runtimeTraceGranted = traceGranted
+                runtimeTraceGranted = traceGranted,
+                installedIdentity = identity
             ) + launchDetails
             updateEndXrPrepStep("launch", "Передаём запрос запуска в Android…")
             startActivity(launchIntent)
@@ -1378,7 +1428,8 @@ class ApkImportActivity : ComponentActivity() {
                 inputIpcGranted = pending.inputIpcGranted,
                 launchError = error.message ?: error.javaClass.simpleName,
                 launchResult = "NextVRera preflight passed, but Android rejected startActivity.",
-                runtimeTraceGranted = traceGranted
+                runtimeTraceGranted = traceGranted,
+                installedIdentity = identity
             ) + launchDetails
             statusView.text = "Не удалось запустить ${info.displayName}: ${error.message ?: error.javaClass.simpleName}"
             showLaunchDiagnostic("Ошибка NextVRera / EndXR запуска", report)
@@ -1393,7 +1444,9 @@ class ApkImportActivity : ComponentActivity() {
         inputIpcGranted: Boolean,
         launchError: String?,
         launchResult: String,
-        runtimeTraceGranted: Boolean = false
+        runtimeTraceGranted: Boolean = false,
+        installedIdentity: InstalledApkIdentity? = null,
+        identityBlockedLaunch: Boolean = false
     ): String = buildString {
         appendLine("NextVRera / EndXR — Quest APK launch diagnostic")
         appendLine("Time: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}")
@@ -1411,6 +1464,7 @@ class ApkImportActivity : ComponentActivity() {
         appendLine("[STATIC XR ROUTE]")
         appendLine("imported_apk_sha256=${info.sha256.ifBlank { "unknown" }}")
         ApkDevelopmentReportGenerator.appendLaunchRouteEvidence(this, assessment)
+        installedIdentity?.appendReport(this)
         appendLine()
         appendLine("[ANDROID LAUNCH]")
         appendLine("Launcher Activity: ${if (launcherActivityFound) "FOUND" else "NOT FOUND"}")
@@ -1424,10 +1478,10 @@ class ApkImportActivity : ComponentActivity() {
         appendLine("These scoped grants do not select the OpenXR runtime and do not prove the game consumes controller data.")
         appendLine()
         appendLine("[OPENXR CAPTURE]")
-        if (inputIpcGranted) {
-            appendLine("Status: awaiting package-scoped EndXR runtime telemetry after the game returns.")
-        } else {
-            appendLine("Status: NOT ENABLED — this launch has no package-scoped runtime_event write grant; game-process telemetry cannot be collected.")
+        when {
+            identityBlockedLaunch -> appendLine("Status: NOT LAUNCHED (installed APK identity check).")
+            inputIpcGranted -> appendLine("Status: awaiting package-scoped EndXR runtime telemetry after the game returns.")
+            else -> appendLine("Status: NOT ENABLED — this launch has no package-scoped runtime_event write grant; game-process telemetry cannot be collected.")
         }
         appendLine("Runtime selection, xrCreateInstance, xrCreateSession and successfully composited projection images are tracked as separate evidence levels.")
         appendLine()
@@ -1439,6 +1493,9 @@ class ApkImportActivity : ComponentActivity() {
         appendLine()
         appendLine("[NEXT STEP]")
         when {
+            identityBlockedLaunch -> appendLine(
+                "Install the imported APK or import the installed build, then repeat the launch."
+            )
             inputIpcGranted -> appendLine(
                 "Return from the game to collect its latest EndXR lifecycle events."
             )
@@ -1691,24 +1748,83 @@ class ApkImportActivity : ComponentActivity() {
         dialog.show()
     }
 
-    private fun installedPackageVersionCode(packageName: String): Long? {
-        val installed = runCatching {
-            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                packageManager.getPackageInfo(
-                    packageName,
-                    PackageManager.PackageInfoFlags.of(0L)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                packageManager.getPackageInfo(packageName, 0)
-            }
-        }.getOrNull() ?: return null
-        return if (android.os.Build.VERSION.SDK_INT >= 28) {
-            installed.longVersionCode
+    private fun readInstalledPackage(packageName: String): PackageInfo? = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
         } else {
             @Suppress("DEPRECATION")
-            installed.versionCode.toLong()
+            packageManager.getPackageInfo(packageName, 0)
         }
+    }.getOrNull()
+
+    private fun installedPackageVersionCode(packageName: String): Long? =
+        readInstalledPackage(packageName)?.longVersionCode
+
+    private fun installedApkFiles(packageName: String): InstalledApkFiles? {
+        val installed = readInstalledPackage(packageName) ?: return null
+        val app = installed.applicationInfo ?: return null
+        return InstalledApkFiles(
+            versionCode = installed.longVersionCode,
+            lastUpdateTime = installed.lastUpdateTime,
+            basePath = app.sourceDir.orEmpty(),
+            splitPaths = app.splitSourceDirs.orEmpty().sorted()
+        )
+    }
+
+    private fun verifyInstalledApkForLaunch(
+        info: ImportedApkInfo,
+        onChecked: (InstalledApkIdentity) -> Unit
+    ) {
+        val generation = ++launchVerificationGeneration
+        val installed = installedApkFiles(info.packageName)
+        if (installed == null || installed.versionCode != info.versionCode) {
+            onChecked(InstalledApkIdentity(InstalledApkIdentityStatus.INSTALLATION_CHANGED))
+            return
+        }
+
+        statusView.text = "Сверяем APK, установленный Android…"
+        updateEndXrPrepStep("apk", "Сверяем SHA-256 импортированного APK и установленного base APK…")
+        importExecutor.execute {
+            val imported = File(filesDir, "imported-apks/${info.fileName}")
+            val checked = InstalledApkIdentity.compare(imported, info.sha256, installed)
+            runOnUiThread {
+                if (generation != launchVerificationGeneration || isFinishing || isDestroyed) return@runOnUiThread
+                if (store.getAll().none { it.id == info.id }) {
+                    statusView.text = "APK удалён из NextVRera; запуск отменён."
+                    return@runOnUiThread
+                }
+                onChecked(checked.afterInstallationCheck(installed, installedApkFiles(info.packageName)))
+            }
+        }
+    }
+
+    private fun showApkIdentityLaunchBlock(
+        info: ImportedApkInfo,
+        assessment: ApkRuntimeAssessment,
+        brokerReport: String,
+        identity: InstalledApkIdentity,
+        inputIpcGranted: Boolean = false
+    ) {
+        val reason = when (identity.status) {
+            InstalledApkIdentityStatus.DIFFERENT_BASE ->
+                "Установленный base APK отличается от импортированного, хотя номер версии совпадает."
+            else -> "Android изменил установленный пакет во время подготовки запуска."
+        }
+        statusView.text = reason
+        showLaunchDiagnostic(
+            "Запуск остановлен",
+            buildLaunchReport(
+                info,
+                assessment,
+                brokerReport,
+                launcherActivityFound = true,
+                inputIpcGranted = inputIpcGranted,
+                launchError = null,
+                launchResult = reason,
+                installedIdentity = identity,
+                identityBlockedLaunch = true
+            )
+        )
     }
 
     private fun ensureImportedVersionInstalled(info: ImportedApkInfo): Boolean {

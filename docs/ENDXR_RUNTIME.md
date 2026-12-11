@@ -141,6 +141,12 @@ OpenXR evidence known only for a different ABI cannot qualify the target for man
 A same-ABI VrApi import/export match describes the APK's link contract. Runtime behavior still
 requires a device launch.
 
+The launch report compares the imported archive hash with the installed base APK. A known mismatch
+blocks managed EndXR launch. An ordinary Android launch can still open the installed build and
+reports the mismatch. If either hash is unavailable, the report says so. A matching base hash does
+not verify installed split APKs. NextVRera checks the package snapshot again after reading its hash
+and stops the launch if Android changed the installation during the check.
+
 The Game Host panel is read-only and does not auto-grant permissions, start the camera, alter the selected camera, or change runtime selection. Ordinary launch remains separate from the managed EndXR preflight. Existing MediaPipe, FP16, and INT8 tracking routes are untouched.
 
 
