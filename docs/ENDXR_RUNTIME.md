@@ -134,6 +134,11 @@ package after that sequence. `endxr_capture_stage` distinguishes a new instance,
 session start and successful projection composition. Fresh trace lines and events from a previously
 observed instance are reported separately. An absent event leaves capture unconfirmed.
 
+The launch dialog can save a ZIP with the complete captured report in `launch-report.txt`.
+When per-launch detailed trace was collected, the same ZIP also includes `openxr-trace.jsonl`.
+The export uses Android's file picker and preserves the consent and event retention of the
+underlying report.
+
 The static launch report also records the imported APK hash and its predicted target ABI. When the
 installed version matches the imported version code, the package manager's native library directory
 supplies ABI evidence. Otherwise the analyzer uses the device preference and the inspected APK.

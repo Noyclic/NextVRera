@@ -1,3 +1,9 @@
+## 2026-12-12
+
+### EndXR launch diagnostic ZIP
+- Save the complete launch report from the diagnostic dialog through Android's file picker.
+- Include the retained per-launch JSONL trace as a separate entry when the user has enabled tracing and the runtime sent events.
+
 ## 2026-12-11
 
 ### EndXR Stage 7 — installed APK identity

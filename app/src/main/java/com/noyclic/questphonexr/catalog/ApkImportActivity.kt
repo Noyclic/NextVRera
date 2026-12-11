@@ -26,8 +26,10 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModel
 import com.noyclic.questphonexr.runtime.AndroidRuntimeBrokerContract
 import com.noyclic.questphonexr.runtime.AndroidRuntimeBrokerProbe
 import com.noyclic.questphonexr.runtime.EndXrHandTrackingService
@@ -45,6 +47,10 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 
+internal class LaunchDiagnosticExportState : ViewModel() {
+    var pending: LaunchDiagnosticArchive? = null
+}
+
 /** Imports APK archives into app-private storage and displays static compatibility reports. */
 class ApkImportActivity : ComponentActivity() {
     private lateinit var entriesContainer: LinearLayout
@@ -52,6 +58,7 @@ class ApkImportActivity : ComponentActivity() {
     private val store by lazy { ImportedApkStore(this) }
     private val importExecutor = Executors.newSingleThreadExecutor()
     private val pendingAuditIds = mutableSetOf<String>()
+    private val launchDiagnosticExport by viewModels<LaunchDiagnosticExportState>()
     private var pendingLaunchReport: String? = null
     private var pendingLaunchTitle: String = "Диагностика запуска Quest APK"
     private var awaitingBrokerReturnForEndXrId: String? = null
@@ -110,6 +117,31 @@ class ApkImportActivity : ComponentActivity() {
             info,
             pending.copy(cameraPermissionGranted = granted)
         )
+    }
+
+    private val launchZipDestination = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val archive = launchDiagnosticExport.pending
+        launchDiagnosticExport.pending = null
+        if (uri == null || archive == null) return@registerForActivityResult
+
+        importExecutor.execute {
+            val result = runCatching {
+                val output = checkNotNull(contentResolver.openOutputStream(uri, "wt")) {
+                    "Android не открыл выбранный файл."
+                }
+                archive.writeTo(output)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val message = result.fold(
+                    onSuccess = { "ZIP с диагностикой сохранён." },
+                    onFailure = { "Не удалось сохранить ZIP: " + (it.localizedMessage ?: "ошибка записи") }
+                )
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private val documentPicker = registerForActivityResult(
@@ -1564,7 +1596,7 @@ class ApkImportActivity : ComponentActivity() {
             trace,
             traceConsentGranted = pendingRuntimeTraceGranted
         )
-        showLaunchDiagnostic(title, report + telemetryReport, capture)
+        showLaunchDiagnostic(title, report + telemetryReport, capture, trace)
         pendingRuntimeTelemetryPackage = null
         pendingRuntimeTelemetryBaselineSequence = null
         pendingRuntimeTraceGranted = false
@@ -1681,7 +1713,8 @@ class ApkImportActivity : ComponentActivity() {
     private fun showLaunchDiagnostic(
         title: String,
         report: String,
-        capture: EndXrLaunchCapture? = null
+        capture: EndXrLaunchCapture? = null,
+        traceJsonLines: String = ""
     ) {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1730,8 +1763,19 @@ class ApkImportActivity : ComponentActivity() {
             .setView(scroll)
             .setPositiveButton("Закрыть", null)
             .setNeutralButton("Копировать лог", null)
+            .setNegativeButton("Сохранить ZIP", null)
             .create()
         dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                if (launchDiagnosticExport.pending != null) return@setOnClickListener
+                launchDiagnosticExport.pending = LaunchDiagnosticArchive(report, traceJsonLines)
+                val timestamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                runCatching { launchZipDestination.launch("NextVRera-launch-$timestamp.zip") }
+                    .onFailure {
+                        launchDiagnosticExport.pending = null
+                        Toast.makeText(this, "Не удалось открыть выбор файла для ZIP.", Toast.LENGTH_LONG).show()
+                    }
+            }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("NextVRera OpenXR launch log", report))
