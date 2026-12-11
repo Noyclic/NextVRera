@@ -2,7 +2,7 @@ name: Android CI — build, unit tests and emulator smoke test
 
 on:
   push:
-    branches: [main, "tracking/**", "integration/**"]
+    branches: [main, "tracking/**", "integration/**", "dot/nextvrera-night-cycle-20261211"]
   pull_request:
     branches: [main, "integration/**", "refactor/**"]
   workflow_dispatch:
