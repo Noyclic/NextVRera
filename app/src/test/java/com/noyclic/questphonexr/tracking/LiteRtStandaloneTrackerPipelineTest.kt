@@ -88,6 +88,24 @@ class LiteRtStandaloneTrackerPipelineTest {
     }
 
     @Test
+    fun rejectedLandmarkOutputStillCountsActualModelWork() {
+        val detector = FakePalmDetector(listOf(region(0.5f, HandSide.UNKNOWN)))
+        val landmarker = LiteRtHandLandmarkEstimator { _, roi ->
+            predictionFor(roi).copy(
+                presenceScore = 0.1f,
+                preprocessingLatencyMs = 7L,
+                inferenceLatencyMs = 50L
+            )
+        }
+        val tracker = LiteRtStandaloneTracker(detector, landmarker)
+        val frame = tracker.process(cameraFrame(100L))
+
+        assertTrue(frame.hands.isEmpty())
+        assertEquals(8L, frame.preprocessingLatencyMs)
+        assertTrue(frame.pipelineLatencyMs >= 53L)
+    }
+
+    @Test
     fun resetClearsIdentityAndTimestampState() {
         val detector = FakePalmDetector(listOf(region(0.5f, HandSide.UNKNOWN)))
         val tracker = LiteRtStandaloneTracker(detector, FakeLandmarker())
