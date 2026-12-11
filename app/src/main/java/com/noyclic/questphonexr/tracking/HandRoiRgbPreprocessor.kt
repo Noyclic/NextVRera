@@ -28,10 +28,9 @@ object HandRoiRgbPreprocessor {
         val rawWidth = rawWidthFor(crop, rotation)
         val rawHeight = rawHeightFor(crop, rotation)
         val requiredSourcePixels = rawWidth.toLong() * rawHeight.toLong()
-        val requiredDestinationValues =
-            outputWidthPx.toLong() * outputHeightPx.toLong() * CHANNELS_PER_PIXEL
+        val outputPixels = outputWidthPx.toLong() * outputHeightPx.toLong()
         if (requiredSourcePixels > sourceArgb.size.toLong() ||
-            requiredDestinationValues > destinationRgb.size.toLong()
+            outputPixels > destinationRgb.size.toLong() / CHANNELS_PER_PIXEL
         ) return false
 
         val cropRight = crop.leftPx + crop.sizePx - 1
@@ -98,39 +97,55 @@ object HandRoiRgbPreprocessor {
         val requiredSourcePixels = rawWidth.toLong() * rawHeight.toLong()
         val planeSizeLong = outputSizePx.toLong() * outputSizePx.toLong()
         if (requiredSourcePixels > sourceArgb.size.toLong() ||
-            planeSizeLong * CHANNELS_PER_PIXEL > destinationNchw.size.toLong() ||
-            planeSizeLong > Int.MAX_VALUE
+            planeSizeLong > destinationNchw.size.toLong() / CHANNELS_PER_PIXEL
         ) return false
 
         val planeSize = planeSizeLong.toInt()
+        // Raw camera addresses are affine for right-angle rotations. Resolve the
+        // origin and two strides once, rather than mapping four neighbours per pixel.
+        val origin = when (rotation) {
+            90 -> (rawHeight - 1) * rawWidth
+            180 -> requiredSourcePixels.toInt() - 1
+            270 -> rawWidth - 1
+            else -> 0
+        }
+        val stepX = when (rotation) {
+            90 -> -rawWidth
+            180 -> -1
+            270 -> rawWidth
+            else -> 1
+        }
+        val stepY = when (rotation) {
+            90 -> 1
+            180 -> -rawWidth
+            270 -> -1
+            else -> rawWidth
+        }
         val cropRight = crop.leftPx + crop.sizePx - 1
         val cropBottom = crop.topPx + crop.sizePx - 1
         for (outputY in 0 until outputSizePx) {
             val sourceY = (
                 crop.topPx + (outputY + 0.5f) * crop.sizePx / outputSizePx.toFloat() - 0.5f
                 ).coerceIn(crop.topPx.toFloat(), cropBottom.toFloat())
-            val y0 = floor(sourceY).toInt().coerceIn(crop.topPx, cropBottom)
+            // Coordinates are already clamped to a nonnegative crop, so truncation equals floor.
+            val y0 = sourceY.toInt().coerceIn(crop.topPx, cropBottom)
             val y1 = (y0 + 1).coerceAtMost(cropBottom)
             val yWeight = (sourceY - y0).coerceIn(0f, 1f)
+            val row0 = origin + y0 * stepY
+            val row1 = origin + y1 * stepY
             for (outputX in 0 until outputSizePx) {
                 val sourceX = (
                     crop.leftPx + (outputX + 0.5f) * crop.sizePx / outputSizePx.toFloat() - 0.5f
                     ).coerceIn(crop.leftPx.toFloat(), cropRight.toFloat())
-                val x0 = floor(sourceX).toInt().coerceIn(crop.leftPx, cropRight)
+                val x0 = sourceX.toInt().coerceIn(crop.leftPx, cropRight)
                 val x1 = (x0 + 1).coerceAtMost(cropRight)
                 val xWeight = (sourceX - x0).coerceIn(0f, 1f)
-                val topLeft = argbAtRotated(
-                    sourceArgb, rawWidth, rawHeight, x0, y0, rotation
-                )
-                val topRight = argbAtRotated(
-                    sourceArgb, rawWidth, rawHeight, x1, y0, rotation
-                )
-                val bottomLeft = argbAtRotated(
-                    sourceArgb, rawWidth, rawHeight, x0, y1, rotation
-                )
-                val bottomRight = argbAtRotated(
-                    sourceArgb, rawWidth, rawHeight, x1, y1, rotation
-                )
+                val col0 = x0 * stepX
+                val col1 = x1 * stepX
+                val topLeft = sourceArgb[row0 + col0]
+                val topRight = sourceArgb[row0 + col1]
+                val bottomLeft = sourceArgb[row1 + col0]
+                val bottomRight = sourceArgb[row1 + col1]
                 val pixelIndex = outputY * outputSizePx + outputX
                 val red = interpolateChannel(
                     topLeft ushr 16 and 0xff, topRight ushr 16 and 0xff,
