@@ -63,6 +63,13 @@ The Sandbox probe checks that allocating its swapchain preserves a client textur
 detaches its EGL context before teardown, checks that teardown leaves it detached and rebinds it to
 verify the swapchain textures were deleted.
 
+The standalone probe reruns the official Khronos loader when its Android Activity returns from the
+stopped state. Each foreground run opens and closes its own probe session. Within a run that submits
+a stereo projection, it then replaces its EGL pbuffer and attempts another stereo submission using
+the same context, session and swapchain. `external_surface_recovery` records this separate result.
+An Android image without an active OpenXR runtime can exercise the Activity restart and loader
+initialization. The stereo surface-replacement check requires an active runtime.
+
 ## Important limitations
 
 EndXR does not currently provide:

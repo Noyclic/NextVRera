@@ -1,5 +1,10 @@
 ## 2026-12-11
 
+### EndXR Stage 6 — external client foreground and surface recovery
+- Run a fresh Khronos loader diagnostic when the external probe Activity returns from the stopped state.
+- After the first successful stereo submission, replace the EGL pbuffer and verify another submitted stereo projection in the same XR session.
+- Archive the foreground-return report in Android smoke CI. Require the replacement-frame evidence when the loader reaches a first stereo submission.
+
 ### EndXR Stage 6 — GLES swapchain and context ownership
 - Restore the application's texture binding after allocating GLES swapchain images, including allocation failure paths.
 - Delete swapchain textures and the compositor framebuffer in the session's EGL context. Restore the caller's prior EGL binding after temporary cleanup.

@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Intent
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -186,6 +188,8 @@ class ExternalRuntimeClientDiscoveryTest {
                 loaderReport.contains("runtime_loaded=")
             )
 
+            assertSurfaceRecoveryIfProjectionSubmitted(loaderReport)
+
             // CI devices without an active RuntimeBroker stop before instance creation.
             // When a runtime is selected, exercise the extension from this separate APK.
             if (loaderReport.contains("runtime_instance_created=YES") &&
@@ -229,6 +233,50 @@ class ExternalRuntimeClientDiscoveryTest {
             }
         } finally {
             activity.finish()
+        }
+    }
+
+    @Test
+    fun foregroundReturnRunsTheOfficialLoaderAgain() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        ActivityScenario.launch(ProbeActivity::class.java).use { scenario ->
+            lateinit var initialActivity: ProbeActivity
+            scenario.onActivity { activity ->
+                initialActivity = activity
+                assertEquals(1, activity.foregroundProbeRuns)
+                assertTrue(activity.loaderReportText.contains("activity_foreground_probe_run=1"))
+            }
+
+            scenario.moveToState(Lifecycle.State.CREATED)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+
+            scenario.onActivity { activity ->
+                val report = activity.loaderReportText
+                val file = File(context.cacheDir, "openxr-foreground-recovery.txt")
+                file.writeText(report)
+                publishReport(context, file, "openxr-foreground-recovery.txt")
+                assertTrue("The same activity should restart its probe", initialActivity === activity)
+                assertEquals(2, activity.foregroundProbeRuns)
+                assertTrue(report.contains("activity_foreground_probe_run=2"))
+                assertTrue(
+                    "The second probe did not initialize the loader and attempt instance creation:\n$report",
+                    report.contains("xrInitializeLoaderKHR call=XR_SUCCESS") &&
+                        report.contains("xrCreateInstance=")
+                )
+                assertSurfaceRecoveryIfProjectionSubmitted(report)
+            }
+        }
+    }
+
+    private fun assertSurfaceRecoveryIfProjectionSubmitted(report: String) {
+        if (report.contains("\nexternal_projection_layer_submission=PASS\n")) {
+            assertTrue(
+                "The active XR session did not submit another stereo frame after EGL surface replacement:\n$report",
+                report.contains("external_surface_recovery=PASS") &&
+                    report.contains("external_surface_recovery_egl=old_surface_destroyed") &&
+                    report.contains("width=80 height=72") &&
+                    report.contains("surface_recovery_frame.external_projection_layer_submission=PASS")
+            )
         }
     }
 
