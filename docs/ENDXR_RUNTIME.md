@@ -40,6 +40,18 @@ The emulator test confirms that the official loader initializes and returns a di
 
 See [OPENXR_LOADER_VALIDATION.md](OPENXR_LOADER_VALIDATION.md) for the probe stages and how to interpret the report.
 
+The Sandbox **Copy EndXR diagnostics** report includes `capability_evidence.<capability>.<source>`
+lines for the current bundled OpenXR self-test. A Vulkan hardware declaration comes from Android
+PackageManager. The Vulkan runtime line comes from the bundled runtime's extension list and reports
+whether it advertises a Vulkan binding. The two observations can coexist. The hardware version is
+Android's packed Vulkan API version, while the runtime-enumeration version is the OpenXR extension
+revision.
+
+GLES instance and session lines are recorded after successful creation. Stereo projection becomes
+active evidence after both eyes pass readback for all 30 frames and the three swapchain images rotate.
+These records describe the probe run. It tears down its session before publishing the report.
+The separate-package OpenXR client probe remains the check for an external loader and RuntimeBroker.
+
 ## Important limitations
 
 EndXR does not currently provide:

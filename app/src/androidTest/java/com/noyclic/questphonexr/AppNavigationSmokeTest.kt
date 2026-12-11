@@ -293,6 +293,17 @@ class AppNavigationSmokeTest {
                 report.contains("gles_last_texture_allocation_error=")
         )
 
+        assertTrue(
+            "Capability report did not preserve independent hardware and runtime observations:\n" + report,
+            report.contains("capability_evidence_scope=sandbox_openxr_self_test") &&
+                report.contains("capability_evidence.vulkan.hardware_probe=") &&
+                report.contains("capability_evidence.vulkan.runtime_enumeration=unavailable;reason=not_advertised") &&
+                report.contains("capability_evidence.opengles.runtime_enumeration=advertised") &&
+                report.contains("capability_evidence.opengles.runtime_instance=enabled") &&
+                report.contains("capability_evidence.opengles.runtime_session=available") &&
+                report.contains("capability_evidence.stereo_projection.graphics_backend=active")
+        )
+
         val trackingSourceLabel = "Источник трекинга · AUTO / ручной"
         val trackingSourceButton = By.text(trackingSourceLabel)
 

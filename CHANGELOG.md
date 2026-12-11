@@ -1,3 +1,10 @@
+## 2026-12-11
+
+### EndXR CapabilityRegistry — Sandbox probe evidence
+- Include Android’s Vulkan hardware declaration, bundled OpenXR graphics-extension enumeration, GLES instance/session results, and verified stereo readback in the existing copyable Sandbox report.
+- Keep observations scoped to one probe run. An early failure preserves completed checks without carrying evidence over from an earlier Sandbox run.
+- Verify in Android smoke tests that Vulkan hardware evidence and runtime binding status both appear alongside the GLES and stereo results.
+
 ## 2026-12-09
 
 ### EndXR CapabilityRegistry — source-layer evidence retention

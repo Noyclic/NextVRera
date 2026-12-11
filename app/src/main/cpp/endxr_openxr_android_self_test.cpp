@@ -1,5 +1,6 @@
 #include "endxr_openxr_android_self_test.hpp"
 
+#include "endxr_capability_registry.hpp"
 #include "endxr_openxr_runtime.hpp"
 
 #include <EGL/egl.h>
@@ -12,9 +13,16 @@
 #include <cstdlib>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
+
+using endxr::CapabilityId;
+using endxr::CapabilityReason;
+using endxr::CapabilityRegistry;
+using endxr::CapabilitySource;
+using endxr::CapabilityState;
 
 std::string formatResult(XrResult result) {
     char value[24]{};
@@ -38,6 +46,65 @@ bool loadFunction(PFN_xrGetInstanceProcAddr getProc,
     if (result != XR_SUCCESS || raw == nullptr) return false;
     *function = reinterpret_cast<Function>(raw);
     return true;
+}
+
+void observeGraphicsExtensions(PFN_xrGetInstanceProcAddr getProc, CapabilityRegistry& evidence) {
+    const auto recordProbeFailure = [&evidence] {
+        for (const auto id : {CapabilityId::OpenGles, CapabilityId::Vulkan}) {
+            evidence.publish(id, CapabilityState::Unknown, CapabilitySource::RuntimeEnumeration,
+                             CapabilityReason::ProbeFailed, 0, 0, false);
+        }
+    };
+    PFN_xrEnumerateInstanceExtensionProperties enumerate = nullptr;
+    std::uint32_t count = 0;
+    if (!loadFunction(getProc, XR_NULL_HANDLE, "xrEnumerateInstanceExtensionProperties", &enumerate) ||
+        enumerate(nullptr, 0, &count, nullptr) != XR_SUCCESS) {
+        recordProbeFailure();
+        return;
+    }
+
+    XrExtensionProperties properties{};
+    properties.type = XR_TYPE_EXTENSION_PROPERTIES;
+    std::vector<XrExtensionProperties> extensions(count, properties);
+    if (count != 0 && (enumerate(nullptr, count, &count, extensions.data()) != XR_SUCCESS ||
+                       count > extensions.size())) {
+        recordProbeFailure();
+        return;
+    }
+    extensions.resize(count);
+
+    const auto observeBinding = [&](CapabilityId id, auto matches) {
+        const auto extension = std::find_if(extensions.begin(), extensions.end(),
+            [&](const XrExtensionProperties& entry) { return matches(entry.extensionName); });
+        if (extension != extensions.end()) {
+            evidence.publish(id, CapabilityState::Advertised, CapabilitySource::RuntimeEnumeration,
+                             CapabilityReason::None, extension->extensionVersion);
+        } else {
+            evidence.publish(id, CapabilityState::Unavailable, CapabilitySource::RuntimeEnumeration,
+                             CapabilityReason::NotAdvertised);
+        }
+    };
+    observeBinding(CapabilityId::OpenGles, [](std::string_view name) {
+        return name == ENDXR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME;
+    });
+    observeBinding(CapabilityId::Vulkan, [](std::string_view name) {
+        return name == "XR_KHR_vulkan_enable" || name == "XR_KHR_vulkan_enable2";
+    });
+}
+
+void writeCapabilityEvidence(std::ostream& out, const CapabilityRegistry& registry) {
+    out << "capability_evidence_scope=sandbox_openxr_self_test\n";
+    for (const auto& capability : registry.snapshot().evidence) {
+        for (const auto& evidence : capability) {
+            if (evidence.sequence == 0) continue;
+            out << "capability_evidence." << capabilityIdName(evidence.id) << '.'
+                << capabilitySourceName(evidence.source) << '='
+                << capabilityStateName(evidence.state)
+                << ";reason=" << capabilityReasonName(evidence.reason)
+                << ";version=" << evidence.version
+                << ";verified=" << (evidence.verified ? "true" : "false") << '\n';
+        }
+    }
 }
 
 struct RuntimeApi {
@@ -133,7 +200,9 @@ bool paintStereoDiagnosticPattern(GLuint texture, GLsizei width, GLsizei height)
 
 } // namespace
 
-static std::string runEndXrOpenXrAndroidSelfTestImpl(JavaVM* vm, jobject activity) {
+static std::string runEndXrOpenXrAndroidSelfTestImpl(
+    JavaVM* vm, jobject activity, CapabilityRegistry& evidence
+) {
     if (vm == nullptr || activity == nullptr) {
         return "OpenXR probe: FAIL · Android VM/activity missing";
     }
@@ -203,7 +272,12 @@ static std::string runEndXrOpenXrAndroidSelfTestImpl(JavaVM* vm, jobject activit
         return failure("runtime negotiation", negotiation);
     }
 
+    evidence.publish(CapabilityId::OpenXrRuntime, CapabilityState::Available,
+                     CapabilitySource::RuntimeEnumeration, CapabilityReason::None,
+                     runtimeRequest.runtimeInterfaceVersion);
+
     const PFN_xrGetInstanceProcAddr getProc = runtimeRequest.getInstanceProcAddr;
+    observeGraphicsExtensions(getProc, evidence);
     PFN_xrCreateInstance createInstance = nullptr;
     if (!loadFunction(getProc, XR_NULL_HANDLE, "xrCreateInstance", &createInstance)) {
         return "OpenXR probe: FAIL · xrCreateInstance entrypoint missing";
@@ -237,6 +311,9 @@ static std::string runEndXrOpenXrAndroidSelfTestImpl(JavaVM* vm, jobject activit
     if (result != XR_SUCCESS || instance == XR_NULL_HANDLE) {
         return failure("xrCreateInstance", result);
     }
+
+    evidence.publish(CapabilityId::OpenGles, CapabilityState::Enabled,
+                     CapabilitySource::RuntimeInstance, CapabilityReason::None);
 
     RuntimeApi api{};
     XrSession session = XR_NULL_HANDLE;
@@ -423,6 +500,9 @@ static std::string runEndXrOpenXrAndroidSelfTestImpl(JavaVM* vm, jobject activit
     if (result != XR_SUCCESS || session == XR_NULL_HANDLE) {
         return fail("xrCreateSession (current EGL context)", result);
     }
+
+    evidence.publish(CapabilityId::OpenGles, CapabilityState::Available,
+                     CapabilitySource::RuntimeSession, CapabilityReason::None);
 
     std::uint32_t viewCount = 0;
     result = api.enumerateViewConfigurationViews(
@@ -669,6 +749,9 @@ static std::string runEndXrOpenXrAndroidSelfTestImpl(JavaVM* vm, jobject activit
                     XR_ERROR_RUNTIME_FAILURE);
     }
 
+    evidence.publish(CapabilityId::StereoProjection, CapabilityState::Active,
+                     CapabilitySource::GraphicsBackend, CapabilityReason::ActiveEvidence);
+
     const std::string cleanupResult = cleanup();
     if (!cleanupResult.empty()) {
         return "OpenXR probe: FAIL · teardown · " + cleanupResult;
@@ -724,17 +807,34 @@ std::string endxrDiagnosticGlString(GLenum key) {
 }
 } // namespace
 
-std::string runEndXrOpenXrAndroidSelfTest(JavaVM* vm, jobject activity) {
+std::string runEndXrOpenXrAndroidSelfTest(
+    JavaVM* vm, jobject activity, std::int64_t vulkanHardwareVersion
+) {
+    // Each run owns its evidence, including observations collected before an early failure.
+    CapabilityRegistry evidence;
+    if (vulkanHardwareVersion >= 0) {
+        evidence.publish(CapabilityId::Vulkan, CapabilityState::Detected,
+                         CapabilitySource::HardwareProbe, CapabilityReason::None,
+                         static_cast<std::uint32_t>(vulkanHardwareVersion));
+    } else if (vulkanHardwareVersion == -1) {
+        evidence.publish(CapabilityId::Vulkan, CapabilityState::Unknown,
+                         CapabilitySource::HardwareProbe, CapabilityReason::HardwareFeatureMissing);
+    } else {
+        evidence.publish(CapabilityId::Vulkan, CapabilityState::Unknown,
+                         CapabilitySource::HardwareProbe, CapabilityReason::ProbeFailed, 0, 0, false);
+    }
+
     const EGLDisplay display = eglGetCurrentDisplay();
     const EGLContext context = eglGetCurrentContext();
     const EGLSurface surface = eglGetCurrentSurface(EGL_DRAW);
     std::ostringstream out;
-    const std::string nativeResult = runEndXrOpenXrAndroidSelfTestImpl(vm, activity);
+    const std::string nativeResult = runEndXrOpenXrAndroidSelfTestImpl(vm, activity, evidence);
     out << nativeResult << '\n';
     out << "diagnostic_schema=4\n";
     out << "probe_scope=direct bundled runtime call on Sandbox GLSurfaceView EGL context\n";
     out << "runtime_broker_discovery=NOT_TESTED\n";
     out << "third_party_game_process=NOT_TESTED\n";
+    writeCapabilityEvidence(out, evidence);
     const bool probePassed = nativeResult.rfind("OpenXR probe: PASS", 0) == 0;
     const bool projectionLayerAttempted =
         nativeResult.find("projection layer") != std::string::npos;

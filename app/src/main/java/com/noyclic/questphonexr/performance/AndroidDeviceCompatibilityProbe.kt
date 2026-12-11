@@ -23,10 +23,7 @@ object AndroidDeviceCompatibilityProbe {
             ?: sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
         val encodedGlVersion = activityManager.deviceConfigurationInfo?.reqGlEsVersion ?: 0
-        val vulkanVersionRaw = findFeatureVersion(
-            packageManager,
-            PackageManager.FEATURE_VULKAN_HARDWARE_VERSION
-        )
+        val vulkanVersionRaw = vulkanHardwareVersion(packageManager)
         val vulkanLevelRaw = findFeatureVersion(
             packageManager,
             PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL
@@ -68,6 +65,9 @@ object AndroidDeviceCompatibilityProbe {
             )
         )
     }
+
+    internal fun vulkanHardwareVersion(packageManager: PackageManager): Int? =
+        findFeatureVersion(packageManager, PackageManager.FEATURE_VULKAN_HARDWARE_VERSION)
 
     private fun findFeatureVersion(packageManager: PackageManager, featureName: String): Int? =
         packageManager.systemAvailableFeatures

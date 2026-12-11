@@ -236,7 +236,8 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_noyclic_questphonexr_runtime_EndXrRuntimeBridge_nativeRunOpenXrSelfTest(
     JNIEnv* env,
     jobject,
-    jobject activity
+    jobject activity,
+    jlong vulkanHardwareVersion
 ) {
     if (activity == nullptr) {
         return env->NewStringUTF("OpenXR probe: FAIL · Activity is null");
@@ -252,7 +253,7 @@ Java_com_noyclic_questphonexr_runtime_EndXrRuntimeBridge_nativeRunOpenXrSelfTest
         return env->NewStringUTF("OpenXR probe: FAIL · Activity reference allocation failed");
     }
 
-    const std::string result = runEndXrOpenXrAndroidSelfTest(vm, activityReference);
+    const std::string result = runEndXrOpenXrAndroidSelfTest(vm, activityReference, vulkanHardwareVersion);
     env->DeleteGlobalRef(activityReference);
     return env->NewStringUTF(result.c_str());
 }

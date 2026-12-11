@@ -82,6 +82,8 @@ struct CapabilitySnapshot {
 
 const char* capabilityIdName(CapabilityId id);
 const char* capabilityStateName(CapabilityState state);
+const char* capabilitySourceName(CapabilitySource source);
+const char* capabilityReasonName(CapabilityReason reason);
 
 /**
  * Conservative process-local capability ledger.

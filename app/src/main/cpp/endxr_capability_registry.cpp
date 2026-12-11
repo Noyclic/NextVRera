@@ -45,6 +45,41 @@ const char* capabilityStateName(CapabilityState state) {
     return "unknown";
 }
 
+const char* capabilitySourceName(CapabilitySource source) {
+    switch (source) {
+        case CapabilitySource::None: return "none";
+        case CapabilitySource::HardwareProbe: return "hardware_probe";
+        case CapabilitySource::BuildConfiguration: return "build_configuration";
+        case CapabilitySource::RuntimeEnumeration: return "runtime_enumeration";
+        case CapabilitySource::RuntimeInstance: return "runtime_instance";
+        case CapabilitySource::RuntimeSession: return "runtime_session";
+        case CapabilitySource::TrackingHub: return "tracking_hub";
+        case CapabilitySource::GraphicsBackend: return "graphics_backend";
+        case CapabilitySource::Count: break;
+    }
+    return "unknown";
+}
+
+const char* capabilityReasonName(CapabilityReason reason) {
+    switch (reason) {
+        case CapabilityReason::None: return "none";
+        case CapabilityReason::NotProbed: return "not_probed";
+        case CapabilityReason::HardwareFeatureMissing: return "hardware_feature_missing";
+        case CapabilityReason::NotCompiled: return "not_compiled";
+        case CapabilityReason::NotAdvertised: return "not_advertised";
+        case CapabilityReason::NotEnabledByApplication: return "not_enabled_by_application";
+        case CapabilityReason::MissingPrerequisite: return "missing_prerequisite";
+        case CapabilityReason::SessionNotCreated: return "session_not_created";
+        case CapabilityReason::SessionNotRunning: return "session_not_running";
+        case CapabilityReason::InputDataStale: return "input_data_stale";
+        case CapabilityReason::BackendNotInitialized: return "backend_not_initialized";
+        case CapabilityReason::ProbeFailed: return "probe_failed";
+        case CapabilityReason::ExplicitlyDisabled: return "explicitly_disabled";
+        case CapabilityReason::ActiveEvidence: return "active_evidence";
+    }
+    return "unknown";
+}
+
 CapabilityRegistry::CapabilityRegistry() {
     for (std::size_t i = 0; i < snapshot_.records.size(); ++i) {
         const auto id = static_cast<CapabilityId>(i);

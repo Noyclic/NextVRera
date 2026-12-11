@@ -2,6 +2,7 @@ package com.noyclic.questphonexr.runtime
 
 import android.app.Activity
 import android.os.Build
+import com.noyclic.questphonexr.performance.AndroidDeviceCompatibilityProbe
 
 data class EndXrFrameTiming(
     val frameIndex: Long,
@@ -58,7 +59,12 @@ class EndXrRuntimeBridge {
     fun runOpenXrSelfTest(activity: Activity): String {
         if (!isAvailable) return "OpenXR probe: FAIL · ${nativeLoadError ?: "native library unavailable"}"
         return try {
-            nativeRunOpenXrSelfTest(activity)
+            // A missing declaration and an unsuccessful query are distinct observations.
+            val vulkanHardwareVersion = runCatching {
+                AndroidDeviceCompatibilityProbe.vulkanHardwareVersion(activity.packageManager)
+                    ?.toUInt()?.toLong() ?: -1L
+            }.getOrDefault(-2L)
+            nativeRunOpenXrSelfTest(activity, vulkanHardwareVersion)
                 ?: "OpenXR probe: FAIL · native self-test returned no result"
         } catch (error: LinkageError) {
             "OpenXR probe: FAIL · ${error.message ?: error.javaClass.simpleName}"
@@ -157,7 +163,7 @@ class EndXrRuntimeBridge {
         catch (error: RuntimeException) { error.message ?: error.javaClass.simpleName }
     }
     private external fun nativeInitialize(width: Int, height: Int, targetFps: Int): String?
-    private external fun nativeRunOpenXrSelfTest(activity: Activity): String?
+    private external fun nativeRunOpenXrSelfTest(activity: Activity, vulkanHardwareVersion: Long): String?
     private external fun nativeCreateSession(): String?
     private external fun nativeBeginSession(): String?
     private external fun nativeSetHeadOrientation(x: Float, y: Float, z: Float, w: Float)
