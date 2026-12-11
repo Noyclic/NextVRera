@@ -248,17 +248,9 @@ class AppNavigationSmokeTest {
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         context.startActivity(sandboxIntent)
 
-        // Android 15 shows a one-time immersive-mode education overlay the first
-        // time this fullscreen Activity is opened. It sits above the app and steals
-        // taps even though UiAutomator can still see the underlying Sandbox views.
-        val immersiveModePrompt = By.text("Got it")
-        if (device.wait(Until.hasObject(immersiveModePrompt), 5_000)) {
-            device.findObject(immersiveModePrompt).click()
-            assertTrue(
-                "Android immersive-mode education overlay did not dismiss",
-                device.wait(Until.gone(immersiveModePrompt), 2_000)
-            )
-        }
+        // Android 15 may show this education overlay on every transition into
+        // immersive mode, including when the OpenXR diagnostic returns to Sandbox.
+        dismissImmersiveModePrompt(device, 5_000)
 
         // The status label includes a human-readable summary after the PASS prefix.
         // Match the prefix rather than requiring the whole TextView to equal it.
@@ -283,6 +275,10 @@ class AppNavigationSmokeTest {
             "Sandbox did not pass the OpenXR runtime probe. Full diagnostic:\n" + report,
             probePassed
         )
+        // Re-entering Sandbox after the loader-facing probe can trigger Android's
+        // fullscreen education sheet again. Clear the system window before querying UI.
+        dismissImmersiveModePrompt(device)
+
         assertTrue(
             "OpenXR probe did not persist a schema-v4 30-frame projection-layer report:\n" + report,
             report.contains("diagnostic_schema=4") &&
@@ -295,6 +291,17 @@ class AppNavigationSmokeTest {
                 report.contains("projection_layer_right_pixel_rgba=") &&
                 report.contains("gl_renderer=") &&
                 report.contains("gles_last_texture_allocation_error=")
+        )
+
+        assertTrue(
+            "Capability report did not preserve independent hardware and runtime observations:\n" + report,
+            report.contains("capability_evidence_scope=sandbox_openxr_self_test") &&
+                report.contains("capability_evidence.vulkan.hardware_probe=") &&
+                report.contains("capability_evidence.vulkan.runtime_enumeration=unavailable;reason=not_advertised") &&
+                report.contains("capability_evidence.opengles.runtime_enumeration=advertised") &&
+                report.contains("capability_evidence.opengles.runtime_instance=enabled") &&
+                report.contains("capability_evidence.opengles.runtime_session=available") &&
+                report.contains("capability_evidence.stereo_projection.graphics_backend=active")
         )
 
         val trackingSourceLabel = "Источник трекинга · AUTO / ручной"
@@ -361,6 +368,13 @@ class AppNavigationSmokeTest {
         assertTrue(
             "Tracking provider selector is missing or could not be scrolled into view in Sandbox settings",
             trackingSourceVisible
+        )
+        // Re-check immediately before tapping: Android may recreate the overlay
+        // after a fullscreen surface resumes or its first accessibility snapshot.
+        dismissImmersiveModePrompt(device)
+        assertTrue(
+            "Sandbox was not restored after dismissing Android's fullscreen education overlay",
+            device.wait(Until.hasObject(hideSettingsButton), 3_000)
         )
         device.findObject(trackingSourceButton).click()
         // The title includes the active selection mode (AUTO or MANUAL). Do not bind
@@ -563,6 +577,21 @@ class AppNavigationSmokeTest {
             "EndXR diagnostics action did not complete setPrimaryClip. Log:\n" + copyLog,
             copyLog.contains("Clipboard setPrimaryClip completed")
         )
+    }
+
+    private fun dismissImmersiveModePrompt(
+        device: UiDevice,
+        waitForPromptMs: Long = 1_000
+    ) {
+        val prompt = By.text("Got it")
+        if (!device.wait(Until.hasObject(prompt), waitForPromptMs)) return
+
+        device.findObject(prompt)?.click()
+        assertTrue(
+            "Android immersive-mode education overlay did not dismiss",
+            device.wait(Until.gone(prompt), 3_000)
+        )
+        device.waitForIdle()
     }
 
     private fun dismissSystemNotRespondingDialog(device: UiDevice) {

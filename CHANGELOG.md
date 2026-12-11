@@ -1,3 +1,57 @@
+## 2026-12-11
+
+### EndXR CapabilityRegistry — Sandbox probe evidence
+- Include Android’s Vulkan hardware declaration, bundled OpenXR graphics-extension enumeration, GLES instance/session results, and verified stereo readback in the existing copyable Sandbox report.
+- Keep observations scoped to one probe run. An early failure preserves completed checks without carrying evidence over from an earlier Sandbox run.
+- Verify in Android smoke tests that Vulkan hardware evidence and runtime binding status both appear alongside the GLES and stereo results.
+
+## 2026-12-09
+
+### EndXR CapabilityRegistry — source-layer evidence retention
+- Reject zero-timestamp publications after a source has established a timestamped observation, so an unordered update cannot bypass stale-evidence protection.
+- Preserve independent evidence records per capability and source alongside the latest-observation summary.
+- Apply stale-observation ordering per source and clear only dynamic evidence during reset.
+- Rebuild summary records from retained hardware/build facts and test simultaneous hardware detection plus runtime unavailability.
+
+
+### EndXR CapabilityRegistry — Stage 5 compile correction
+- Fix dynamic reset to restore the retained `staticFacts_` record array; the previous identifier did not exist and prevented native compilation.
+- Keep hardware-probe and build-configuration evidence available after runtime observations are cleared.
+
+
+### EndXR SpaceSystem — Stage 4
+- Extract rigid-pose validation, quaternion normalization, composition/inversion and LOCAL/VIEW/STAGE reference-frame conversion into a platform-independent shared SpaceSystem.
+- Validate and normalize reference-space and action-space offsets at creation; reject non-finite positions and degenerate quaternions instead of allowing malformed transforms into later locate calls.
+- Route `xrLocateSpace` reference-frame conversion through the shared transform system and require fresh head orientation for cross-frame VIEW transforms.
+- Keep the existing estimated stage-floor offset explicitly separate from calibrated floor tracking; no SLAM, metric 6DoF or room-boundary capability is claimed.
+- Add host-native SpaceSystem regression coverage and run it in CI with strict compiler warnings.
+
+### EndXR InputRouter — Stage 3
+- Extract controller, hand-only and hybrid interaction routing into a platform-independent native InputRouter shared by the JNI/OpenXR runtime build and host tests.
+- Select an interaction profile only when its required input source is fresh: hand-interaction accepts a complete fresh hand sample, or a fresh palm pose paired with an active controller-style channel for joint-stream dropouts; controller-style profiles accept an active controller or a complete fresh hand sample for virtual emulation.
+- Preserve the upstream trigger/grip values in hybrid mode and derive hand-only pinch/grasp from joints, while retaining standard Touch binding emulation and avoiding fabricated physical sticks/buttons.
+- Allow fresh hand pose actions to activate independently of `controller.active`, without synthesizing gamepad sticks or face buttons for hand-only tracking.
+- Add strict hand-path boundary matching, standalone native routing tests and an OpenXR API regression for hand-only profile, pinch and pose activation.
+
+### Android 15 Sandbox smoke-test recovery
+- Reuse one explicit immersive-mode education-overlay handler at Sandbox entry and after the loader-facing OpenXR probe returns.
+- Recheck and dismiss the Android 15 “Got it” system sheet before interacting with the tracking-provider selector, then verify the Sandbox settings panel is restored.
+- Keep the failure tied to the actual system overlay instead of retrying or weakening the OpenXR runtime assertions.
+
+### EndXR TrackingHub — Stage 2
+- Extract controller, palm-pose and 26-joint input state from the OpenXR frontend into a platform-independent, thread-safe TrackingHub shared by the JNI producer and loader-facing OpenXR consumer.
+- Give controller, palm-pose and joint channels independent monotonic freshness clocks and update sequences, preventing a fresh channel from extending the lifetime of stale data in another.
+- Invalidate old joint coordinates whenever a newer palm pose arrives, preventing pose/joint samples from adjacent provider polls from being combined.
+- Preserve the exported EndXR input C ABI and existing 300 ms acceptance window while centralizing finite-value/range validation, quaternion normalization and atomic 26 × 8 joint publication.
+- Add native regression coverage for left/right isolation, independent channel expiry/clearing, invalid and partial input rejection, normalized quaternions and concurrent publishers.
+
+### EndXR shared authoritative session/frame core — Stage 1
+- Extract the platform-independent RuntimeCore implementation into a reusable position-independent target linked by both the JNI lifecycle bridge and loader-facing OpenXR runtime.
+- Give each OpenXR session its own core instance and route session lifecycle plus wait/begin/end frame transitions through the shared state machine.
+- Preserve the existing JNI frame-clock behavior while adding an explicit one-period-ahead prediction mode for the OpenXR frontend.
+- Keep Khronos event semantics, handles, GLES resources/composition and Android IPC in their respective frontends; this is staged core convergence, not a compositor rewrite.
+- Add native regression coverage for frame phase identity, one-period prediction, duplicate begin rejection, and in-flight frame completion while stopping.
+
 ## 2026-12-05
 
 ### RTMPose camera crop parity
