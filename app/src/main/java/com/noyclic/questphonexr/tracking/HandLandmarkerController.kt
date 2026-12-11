@@ -111,7 +111,6 @@ class HandLandmarkerController(
     private var sourceWidth = 0
     private var sourceHeight = 0
     private var packedPixels: ByteBuffer? = null
-    private var rowScratch: ByteArray? = null
     private var modelBitmap: Bitmap? = null
     private var modelCanvas: Canvas? = null
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -346,7 +345,6 @@ class HandLandmarkerController(
             sourceWidth = width
             sourceHeight = height
             packedPixels = null
-            rowScratch = null
         }
 
         val bitmap = checkNotNull(sourceBitmap)
@@ -359,20 +357,12 @@ class HandLandmarkerController(
             input.limit(initialPosition + requiredBytes)
             bitmap.copyPixelsFromBuffer(input)
         } else {
-            // Preserve support for padded camera rows on devices with unusual strides.
+            // Bulk-copy directly from the duplicated plane into the reusable packed buffer.
             if (packedPixels == null || packedPixels?.capacity() != requiredBytes) {
                 packedPixels = ByteBuffer.allocateDirect(requiredBytes)
-                rowScratch = ByteArray(rowBytes)
             }
             val packed = checkNotNull(packedPixels)
-            val scratch = checkNotNull(rowScratch)
-            packed.clear()
-            for (row in 0 until height) {
-                input.position(initialPosition + row * plane.rowStride)
-                input.get(scratch, 0, rowBytes)
-                packed.put(scratch, 0, rowBytes)
-            }
-            packed.flip()
+            PaddedRgbaRows.pack(input, packed, rowBytes, plane.rowStride, height)
             bitmap.copyPixelsFromBuffer(packed)
         }
         updateFrameSignalMetrics(bitmap)
@@ -679,7 +669,6 @@ class HandLandmarkerController(
             modelBitmap = null
             modelCanvas = null
             packedPixels = null
-            rowScratch = null
         }
 
         val executor = ownerExecutor
