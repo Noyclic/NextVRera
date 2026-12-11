@@ -31,7 +31,7 @@
 
 #if defined(__ANDROID__)
 #include <jni.h>
-#include <EGL/egl.h>
+#include "endxr_egl_config.hpp"
 #include <GLES3/gl3.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -1261,8 +1261,9 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrGetOpenGLESGraphicsRequirementsKHRImpl(
     return XR_SUCCESS;
 }
 
-XRAPI_ATTR XrResult XRAPI_CALL endxrCreateSessionImpl(
-    XrInstance instance, const XrSessionCreateInfo* createInfo, XrSession* session
+static XrResult endxrCreateSessionImpl(
+    XrInstance instance, const XrSessionCreateInfo* createInfo, XrSession* session,
+    const char*& configSource
 ) {
     XrInstance_T* owner = getInstance(instance);
     if (owner == nullptr) return XR_ERROR_HANDLE_INVALID;
@@ -1276,17 +1277,30 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrCreateSessionImpl(
     if (!owner->glesRequirementsQueried) return XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING;
     const auto* binding = findGlesBinding(createInfo->next);
     if (binding == nullptr ||
-        binding->type != XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR ||
-        binding->display == nullptr || binding->config == nullptr ||
-        binding->context == nullptr) {
+        binding->type != XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR) {
+        configSource = "missing_gles_binding";
         return XR_ERROR_GRAPHICS_DEVICE_INVALID;
     }
-#if defined(__ANDROID__)
-    if (eglGetCurrentDisplay() != reinterpret_cast<EGLDisplay>(binding->display) ||
-        eglGetCurrentContext() != reinterpret_cast<EGLContext>(binding->context)) {
+    if (binding->display == nullptr || binding->context == nullptr) {
+        configSource = "missing_display_or_context";
         return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    }
+    const auto display = reinterpret_cast<EGLDisplay>(binding->display);
+    const auto context = reinterpret_cast<EGLContext>(binding->context);
+    auto config = reinterpret_cast<EGLConfig>(binding->config);
+    configSource = config != nullptr ? "provided" : "missing";
+#if defined(__ANDROID__)
+    if (eglGetCurrentDisplay() != display || eglGetCurrentContext() != context) {
+        configSource = "context_not_current";
+        return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    }
+    if (config == nullptr) {
+        const auto recovered = endxr::recoverCurrentGlesEglConfig(display, context);
+        config = recovered.config;
+        configSource = recovered.source;
     }
 #endif
+    if (config == nullptr) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
     {
         std::lock_guard<std::mutex> lock(g_sessionMutex);
         for (const auto& entry : g_sessions) {
@@ -1298,9 +1312,9 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrCreateSessionImpl(
     created->owner = instance;
     created->telemetryId = g_nextTelemetryIdentity.fetch_add(1, std::memory_order_relaxed);
     created->systemId = createInfo->systemId;
-    created->display = reinterpret_cast<EGLDisplay>(binding->display);
-    created->config = reinterpret_cast<EGLConfig>(binding->config);
-    created->context = reinterpret_cast<EGLContext>(binding->context);
+    created->display = display;
+    created->config = config;
+    created->context = context;
 #if defined(__ANDROID__)
     created->lastDrawSurface = eglGetCurrentSurface(EGL_DRAW);
     created->lastReadSurface = eglGetCurrentSurface(EGL_READ);
@@ -4102,12 +4116,14 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrCreateSession(
     const auto* binding = createInfo == nullptr ? nullptr : findGlesBinding(createInfo->next);
     bool currentContextMatches = binding != nullptr;
 #if defined(__ANDROID__)
-    currentContextMatches = binding != nullptr &&
+    currentContextMatches = binding != nullptr && binding->display != nullptr &&
+        binding->context != nullptr &&
         eglGetCurrentDisplay() == reinterpret_cast<EGLDisplay>(binding->display) &&
         eglGetCurrentContext() == reinterpret_cast<EGLContext>(binding->context);
 #endif
     const auto startedAt = std::chrono::steady_clock::now();
-    const XrResult result = endxrCreateSessionImpl(instance, createInfo, session);
+    const char* configSource = "not_checked";
+    const XrResult result = endxrCreateSessionImpl(instance, createInfo, session, configSource);
     XrSession_T* created = result == XR_SUCCESS && session != nullptr
         ? getSession(*session) : nullptr;
     const std::uint64_t sessionId = created == nullptr ? 0 : created->telemetryId;
@@ -4115,9 +4131,15 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrCreateSession(
         std::to_string(createInfo == nullptr ? 0 : createInfo->systemId) +
         ";egl_binding_present=" + (binding == nullptr ? "false" : "true") +
         ";egl_current_match=" + (currentContextMatches ? "true" : "false");
-    if (binding != nullptr) details += ";display_config_context_non_null=" +
-        std::string(binding->display != nullptr && binding->config != nullptr &&
-            binding->context != nullptr ? "true" : "false");
+    if (binding != nullptr) {
+        details += ";display_config_context_non_null=" +
+            std::string(binding->display != nullptr && binding->config != nullptr &&
+                binding->context != nullptr ? "true" : "false");
+        details += std::string(";egl_display_present=") + (binding->display ? "true" : "false") +
+            ";egl_config_present=" + (binding->config ? "true" : "false") +
+            ";egl_context_present=" + (binding->context ? "true" : "false");
+    }
+    details += std::string(";egl_config_source=") + configSource;
     recordOpenXrTrace(owner, sessionId, "SESSION", "xrCreateSession", result,
         openXrTraceElapsedNs(startedAt), 0, details);
     return result;

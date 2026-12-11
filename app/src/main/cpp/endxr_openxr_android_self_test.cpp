@@ -498,7 +498,18 @@ static std::string runEndXrOpenXrAndroidSelfTestImpl(
     sessionInfo.systemId = systemId;
     result = api.createSession(instance, &sessionInfo, &session);
     if (result != XR_SUCCESS || session == XR_NULL_HANDLE) {
-        return fail("xrCreateSession (current EGL context)", result);
+        return fail("xrCreateSession (explicit EGLConfig)", result);
+    }
+    result = api.destroySession(session);
+    if (result != XR_SUCCESS) return fail("xrDestroySession (explicit EGLConfig)", result);
+    session = XR_NULL_HANDLE;
+
+    // Exercise the same null-config binding seen in Godot GLES clients. The
+    // stereo readback below must run on this recovered session, not the control.
+    graphicsBinding.config = nullptr;
+    result = api.createSession(instance, &sessionInfo, &session);
+    if (result != XR_SUCCESS || session == XR_NULL_HANDLE) {
+        return fail("xrCreateSession (recover EGLConfig)", result);
     }
 
     evidence.publish(CapabilityId::OpenGles, CapabilityState::Available,
@@ -797,6 +808,7 @@ static std::string runEndXrOpenXrAndroidSelfTestImpl(
     success << "OpenXR probe: PASS · runtime negotiation · GLES session · 2 stereo views · "
             << "3 swapchain images · acquire/wait/release · locate pose · projection layer "
             << "composition + pixel readback · teardown\n";
+    success << "gles_missing_egl_config_recovered=PASS\n";
     success << "gles_swapchain_preserves_client_texture_binding=PASS\n";
     success << "gles_teardown_without_current_context=PASS\n";
     success << "projection_layer_left_pixel_rgba="

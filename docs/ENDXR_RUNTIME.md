@@ -30,6 +30,20 @@ EndXR is an early, minimal runtime implementation. It is not yet a conformant, g
 
 The Sandbox result is scoped to the Sandbox EGL context. It does not establish that an unrelated game process has created an instance, session or frame.
 
+### Android GLES clients with an omitted EGLConfig
+
+Some Android Godot GLES clients send a null config in `XrGraphicsBindingOpenGLESAndroidKHR`. EndXR accepts this compatibility case only when the non-null display and context match the calling thread, EGL confirms this is an OpenGL ES context and reports a positive `EGL_CONFIG_ID`, and the config found on that display has the same ID. It does not select an arbitrary config or accept a context that was created without an identifiable config. The ordinary explicit-config path is unchanged.
+
+The `xrCreateSession` trace records the presence of the display, context and supplied config separately and includes `egl_config_source` (for example `provided` or `recovered_from_current_context`). It does not record EGL handles. The Sandbox self-test first creates and destroys a session with an explicit config, then completes its stereo readback and teardown using the recovered-config session. This tests the Android path; actual BoredSaber session creation and submitted frames on Redmi must still be verified separately.
+
+The EGL lookup may also be tested on a Linux host with EGL development headers and Mesa installed:
+
+```sh
+c++ -std=c++17 -Wall -Wextra -Werror -I app/src/main/cpp \
+  app/src/test/cpp/endxr_egl_config_recovery_test.cpp -lEGL -o /tmp/endxr-egl-config-test
+EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/endxr-egl-config-test
+```
+
 ## Android runtime selection is a separate stage
 
 EndXR's exported runtime service and native library can be discovered by a separate Android package. That is not the same as selecting EndXR as the active runtime.

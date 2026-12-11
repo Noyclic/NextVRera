@@ -305,8 +305,9 @@ class AppNavigationSmokeTest {
         )
 
         assertTrue(
-            "OpenXR probe did not verify GLES texture binding and detached-context teardown:\n" + report,
-            report.contains("gles_swapchain_preserves_client_texture_binding=PASS") &&
+            "OpenXR probe did not verify config recovery, GLES texture binding and teardown:\n" + report,
+            report.contains("gles_missing_egl_config_recovered=PASS") &&
+                report.contains("gles_swapchain_preserves_client_texture_binding=PASS") &&
                 report.contains("gles_teardown_without_current_context=PASS")
         )
 
