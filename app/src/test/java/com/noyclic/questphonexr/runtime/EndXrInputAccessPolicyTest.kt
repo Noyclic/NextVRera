@@ -179,6 +179,38 @@ class EndXrInputAccessPolicyTest {
     }
 
     @Test
+    fun legacyTraceGrantCannotEnablePixelSignal() {
+        val record = EndXrInputGrantCodec.decode(setOf("com.example.vrgame|$fingerprint|1|1")).single()
+
+        assertTrue(record.runtimeTraceGranted)
+        assertFalse(record.runtimeFrameSignalGranted)
+    }
+
+    @Test
+    fun frameSignalRequiresSeparateGrantAndIsClearedWhenTraceIsRevoked() {
+        val client = EndXrInputClient("com.example.vrgame", "Example", fingerprint)
+        val ordinary = EndXrInputGrantRecord(client.packageName, fingerprint, true, true)
+        val granted = EndXrInputGrantCodec.withRuntimeFrameSignalConsent(listOf(ordinary), client).single()
+        val decoded = EndXrInputGrantCodec.decode(EndXrInputGrantCodec.encode(listOf(granted))).single()
+
+        assertTrue(decoded.runtimeFrameSignalGranted)
+        assertFalse(EndXrInputGrantCodec.withRuntimeTraceConsent(listOf(decoded), client, false)
+            .single().runtimeFrameSignalGranted)
+        assertFalse(EndXrInputGrantCodec.clearRuntimeTraceConsent(listOf(decoded))
+            .single().runtimeFrameSignalGranted)
+        assertTrue(runCatching {
+            EndXrInputGrantCodec.withRuntimeFrameSignalConsent(
+                listOf(ordinary.copy(runtimeTraceGranted = false)), client
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            EndXrInputGrantCodec.withRuntimeFrameSignalConsent(
+                listOf(ordinary), EndXrInputClient(client.packageName, client.label, "a".repeat(64))
+            )
+        }.isFailure)
+    }
+
+    @Test
     fun malformedTelemetryConsentFlagIsIgnored() {
         val decoded = EndXrInputGrantCodec.decode(
             setOf("com.example.vrgame|$fingerprint|yes")

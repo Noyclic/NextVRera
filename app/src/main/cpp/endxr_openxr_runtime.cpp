@@ -32,6 +32,7 @@
 #if defined(__ANDROID__)
 #include <jni.h>
 #include "endxr_egl_config.hpp"
+#include "endxr_gles_frame_probe.hpp"
 #include <GLES3/gl3.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -141,6 +142,8 @@ struct XrInstance_T {
     std::deque<PendingRuntimeTelemetry> pendingRuntimeTelemetry;
     std::chrono::steady_clock::time_point runtimeTelemetryRetryAt{};
     std::atomic<bool> runtimeTelemetryUnavailableLogged{false};
+    // Refreshed only by the worker after a positive package-scoped trace receipt.
+    std::atomic<std::int64_t> lastTraceConsentReceiptMs{0};
     std::atomic<std::uint64_t> externalInputPollCount{0};
 #else
     void* applicationVm = nullptr;
@@ -775,6 +778,17 @@ bool compositeProjectionLayer(XrSession_T* session,
 
     bool success = true;
     const GLint halfWidth = screenWidth / 2;
+    const auto sampleFrameIndex = session->telemetryFrameCount + 1;
+    auto* sampleOwner = (sampleFrameIndex == 30 || sampleFrameIndex % 120 == 0)
+        ? getInstance(session->owner) : nullptr;
+    const bool sampleFrame = sampleOwner != nullptr &&
+        swapchains[0]->fboValidated && swapchains[1]->fboValidated && endxr::allowFrameSample(
+        sampleFrameIndex, sampleOwner->lastTraceConsentReceiptMs.load(std::memory_order_relaxed),
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    endxr::ScopedGlesFrameProbe frameProbe(sampleFrame);
+    std::array<endxr::SampleSignal, 2> sourceSignals{};
+    std::array<endxr::SampleSignal, 2> targetSignals{};
     for (std::uint32_t eye = 0; eye < 2; ++eye) {
         const auto& subImage = projection->views[eye].subImage;
         const auto& rect = subImage.imageRect;
@@ -818,6 +832,38 @@ bool compositeProjectionLayer(XrSession_T* session,
         if (!swapchains[eye]->fboValidated && glGetError() != GL_NO_ERROR) {
             success = false;
             break;
+        }
+        if (sampleFrame) {
+            sourceSignals[eye] = frameProbe.sample(rect.offset.x, rect.offset.y,
+                                                  rect.extent.width, rect.extent.height);
+        }
+    }
+    if (sampleFrame && success) {
+        const bool sameReadSurface = session->lastReadSurface == surface;
+        if (sameReadSurface) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            targetSignals[0] = frameProbe.sample(0, 0, halfWidth, screenHeight);
+            targetSignals[1] = frameProbe.sample(halfWidth, 0, screenWidth - halfWidth, screenHeight);
+        }
+        EGLint surfaceBuffer = EGL_NONE;
+        const bool surfaceKnown = eglQuerySurface(
+            session->display, surface, EGL_RENDER_BUFFER, &surfaceBuffer) == EGL_TRUE;
+        const char* surfaceMode = !surfaceKnown ? "unknown" :
+            surfaceBuffer == EGL_BACK_BUFFER ? "back_buffer" :
+            surfaceBuffer == EGL_SINGLE_BUFFER ? "single_buffer" : "unknown";
+        try {
+            const std::string details = std::string("src_left=") +
+                endxr::sampleSignalName(sourceSignals[0]) + ";src_right=" +
+                endxr::sampleSignalName(sourceSignals[1]) + ";target_left=" +
+                endxr::sampleSignalName(targetSignals[0]) + ";target_right=" +
+                endxr::sampleSignalName(targetSignals[1]) + ";surface_read_matches_draw=" +
+                (sameReadSurface ? "true" : "false") + ";surface_buffer=" + surfaceMode +
+                ";surface_size=" + std::to_string(screenWidth) + "x" + std::to_string(screenHeight) +
+                ";present=not_observed";
+            enqueueRuntimeTrace(sampleOwner, session->telemetryId, "COMPOSITOR",
+                "endxrFrameSignal", XR_SUCCESS, 0, session->diagnosticFrameIndex, details.c_str());
+        } catch (...) {
+            // Diagnostics must not change the result of xrEndFrame.
         }
     }
     if (success) {
@@ -2994,6 +3040,9 @@ bool flushRuntimeTelemetryImpl(XrInstance_T* instance) {
                 "(Ljava/lang/String;)Landroid/net/Uri;"
             );
             if (parseUri == nullptr || env->ExceptionCheck()) break;
+            const jmethodID lastPathSegment = env->GetMethodID(
+                uriClass, "getLastPathSegment", "()Ljava/lang/String;");
+            if (env->ExceptionCheck()) env->ExceptionClear();
             jstring uriText = env->NewStringUTF(kRuntimeTelemetryUri);
             if (uriText == nullptr || env->ExceptionCheck()) break;
             jobject uri = env->CallStaticObjectMethod(uriClass, parseUri, uriText);
@@ -3086,6 +3135,26 @@ bool flushRuntimeTelemetryImpl(XrInstance_T* instance) {
                 if (itemOk) {
                     inserted = env->CallObjectMethod(resolver, insert, uri, values);
                     itemOk = inserted != nullptr && !env->ExceptionCheck();
+                }
+                if (event.eventName == "xr_trace") {
+                    std::int64_t consentReceiptMs = 0;
+                    if (itemOk && lastPathSegment != nullptr) {
+                        auto segment = static_cast<jstring>(
+                            env->CallObjectMethod(inserted, lastPathSegment));
+                        if (segment != nullptr && !env->ExceptionCheck()) {
+                            const char* value = env->GetStringUTFChars(segment, nullptr);
+                            if (value != nullptr) {
+                                if (std::strcmp(value, "trace-frame-signal") == 0) {
+                                    consentReceiptMs = std::chrono::duration_cast<
+                                        std::chrono::milliseconds>(
+                                            std::chrono::steady_clock::now().time_since_epoch()
+                                        ).count();
+                                }
+                                env->ReleaseStringUTFChars(segment, value);
+                            }
+                        }
+                    }
+                    instance->lastTraceConsentReceiptMs.store(consentReceiptMs, std::memory_order_relaxed);
                 }
                 if (env->ExceptionCheck()) env->ExceptionClear();
                 env->PopLocalFrame(nullptr);

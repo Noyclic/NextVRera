@@ -44,6 +44,19 @@ c++ -std=c++17 -Wall -Wextra -Werror -I app/src/main/cpp \
 EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/endxr-egl-config-test
 ```
 
+### External GLES black-screen diagnostics
+
+In Games → EndXR access, first enable detailed tracing for the target game. Select the same game again, choose black-screen diagnostics, and confirm the additional package- and signer-bound frame sampling permission. Prior trace grants do not enable readback. Revoking detailed tracing also revokes sampling. The renderer does no readback without a recent positive receipt from the telemetry provider and never calls `eglSwapBuffers` on the game's behalf.
+
+An opt-in `endxrFrameSignal` trace entry classifies a few points in each submitted eye texture and in each half of the composed EGL draw buffer. `nonblack` means at least one sampled point had RGB above the near-black threshold; `near_black` describes the sampled points only; `unavailable` is not a black frame. If the read and draw surfaces differ, target samples are unavailable. The entry records the EGL buffer mode separately and always uses `present=not_observed`, because neither a back-buffer sample nor a successful blit proves physical display output. No actual pixel values, screenshots, saved files, or video are retained.
+
+Host Mesa integration test (requires EGL/GLES development headers and libraries):
+```sh
+c++ -std=c++17 -Wall -Wextra -Werror -I app/src/main/cpp \
+  app/src/test/cpp/endxr_gles_frame_probe_test.cpp -lEGL -lGLESv2 -o /tmp/endxr-frame-probe
+EGL_PLATFORM=surfaceless /tmp/endxr-frame-probe
+```
+
 ## Android runtime selection is a separate stage
 
 EndXR's exported runtime service and native library can be discovered by a separate Android package. That is not the same as selecting EndXR as the active runtime.

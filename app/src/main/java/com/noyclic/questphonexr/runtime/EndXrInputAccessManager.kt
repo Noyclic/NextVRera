@@ -93,6 +93,21 @@ class EndXrInputAccessManager(context: Context) {
                 it.runtimeTelemetryGranted && it.runtimeTraceGranted
         }
 
+    fun isRuntimeFrameSignalAuthorized(client: EndXrInputClient): Boolean =
+        readRecords().any {
+            EndXrInputGrantCodec.matches(it, client) &&
+                it.runtimeTelemetryGranted && it.runtimeTraceGranted && it.runtimeFrameSignalGranted
+        }
+
+    fun authorizeRuntimeFrameSignal(packageName: String) {
+        require(EndXrInputGrantCodec.isValidPackageName(packageName))
+        val client = installedLaunchableClient(packageName)
+            ?: throw IllegalStateException("Установленное приложение не найдено или его подпись не подтверждена.")
+        synchronized(GRANT_STATE_LOCK) {
+            writeRecords(EndXrInputGrantCodec.withRuntimeFrameSignalConsent(readRecords(), client))
+        }
+    }
+
     /** Enables detailed OpenXR tracing only after its dedicated UI confirmation. */
     fun authorizeRuntimeTrace(packageName: String): EndXrInputClient {
         require(EndXrInputGrantCodec.isValidPackageName(packageName)) {
@@ -135,10 +150,12 @@ class EndXrInputAccessManager(context: Context) {
         packageName: String,
         callingUid: Int,
         requireRuntimeTelemetry: Boolean,
-        requireRuntimeTrace: Boolean = false
+        requireRuntimeTrace: Boolean = false,
+        requireRuntimeFrameSignal: Boolean = false
     ): Boolean {
         if (!EndXrInputGrantCodec.isValidPackageName(packageName)) return false
         val cacheKey = "$packageName|$callingUid|" + when {
+            requireRuntimeFrameSignal -> "frame_signal"
             requireRuntimeTrace -> "trace"
             requireRuntimeTelemetry -> "telemetry"
             else -> "input"
@@ -159,6 +176,7 @@ class EndXrInputAccessManager(context: Context) {
             null
         }
         val allowed = client != null && when {
+            requireRuntimeFrameSignal -> isRuntimeFrameSignalAuthorized(client)
             requireRuntimeTrace -> isRuntimeTraceAuthorized(client)
             requireRuntimeTelemetry -> isRuntimeTelemetryAuthorized(client)
             else -> isAuthorized(client)
@@ -227,9 +245,9 @@ class EndXrInputAccessManager(context: Context) {
             )
 
         synchronized(GRANT_STATE_LOCK) {
-            val existingTraceConsent = readRecords().firstOrNull {
+            val existingApproval = readRecords().firstOrNull {
                 EndXrInputGrantCodec.matches(it, client)
-            }?.runtimeTraceGranted == true
+            }
             try {
                 appContext.grantUriPermission(
                     client.packageName,
@@ -247,7 +265,8 @@ class EndXrInputAccessManager(context: Context) {
                             client.packageName,
                             client.signingCertificateSha256,
                             runtimeTelemetryGranted = true,
-                            runtimeTraceGranted = existingTraceConsent
+                            runtimeTraceGranted = existingApproval?.runtimeTraceGranted == true,
+                            runtimeFrameSignalGranted = existingApproval?.runtimeFrameSignalGranted == true
                         )
                 )
             } catch (error: Throwable) {
@@ -398,7 +417,8 @@ internal data class EndXrInputGrantRecord(
     val packageName: String,
     val signingCertificateSha256: String,
     val runtimeTelemetryGranted: Boolean = false,
-    val runtimeTraceGranted: Boolean = false
+    val runtimeTraceGranted: Boolean = false,
+    val runtimeFrameSignalGranted: Boolean = false
 )
 
 internal object EndXrInputGrantCodec {
@@ -417,7 +437,7 @@ internal object EndXrInputGrantCodec {
     /** Old combined approvals are reset once so detailed tracing must be explicitly re-confirmed. */
     fun clearRuntimeTraceConsent(
         records: Collection<EndXrInputGrantRecord>
-    ): List<EndXrInputGrantRecord> = records.map { it.copy(runtimeTraceGranted = false) }
+    ): List<EndXrInputGrantRecord> = records.map { it.copy(runtimeTraceGranted = false, runtimeFrameSignalGranted = false) }
 
     /** Updates only the detailed-trace scope; a matching lifecycle grant is mandatory. */
     fun withRuntimeTraceConsent(
@@ -431,7 +451,23 @@ internal object EndXrInputGrantCodec {
             "Detailed runtime tracing requires an existing package- and signer-bound lifecycle consent."
         }
         return records.map { record ->
-            if (matches(record, client)) record.copy(runtimeTraceGranted = enabled) else record
+            if (matches(record, client)) record.copy(
+                runtimeTraceGranted = enabled,
+                runtimeFrameSignalGranted = enabled && record.runtimeFrameSignalGranted
+            ) else record
+        }
+    }
+
+    /** A separate scope; existing detailed trace never implies frame sampling. */
+    fun withRuntimeFrameSignalConsent(
+        records: Collection<EndXrInputGrantRecord>,
+        client: EndXrInputClient
+    ): List<EndXrInputGrantRecord> {
+        require(records.any { matches(it, client) && it.runtimeTelemetryGranted && it.runtimeTraceGranted }) {
+            "Диагностика изображения требует подробной трассировки для этого пакета и подписи."
+        }
+        return records.map { record ->
+            if (matches(record, client)) record.copy(runtimeFrameSignalGranted = true) else record
         }
     }
 
@@ -445,14 +481,16 @@ internal object EndXrInputGrantCodec {
             .map {
                 it.packageName + "|" + it.signingCertificateSha256 + "|" +
                     (if (it.runtimeTelemetryGranted) "1" else "0") + "|" +
-                    (if (it.runtimeTraceGranted && it.runtimeTelemetryGranted) "1" else "0")
+                    (if (it.runtimeTraceGranted && it.runtimeTelemetryGranted) "1" else "0") +
+                    (if (it.runtimeFrameSignalGranted && it.runtimeTraceGranted &&
+                        it.runtimeTelemetryGranted) "|1" else "")
             }
             .toSet()
 
     fun decode(values: Set<String>?): List<EndXrInputGrantRecord> =
         values.orEmpty().mapNotNull { value ->
             val parts = value.split('|')
-            if (parts.size !in 2..4) return@mapNotNull null
+            if (parts.size !in 2..5) return@mapNotNull null
             val packageName = parts[0]
             val fingerprint = parts[1]
             if (!isValidPackageName(packageName) || !isValidFingerprint(fingerprint)) {
@@ -470,6 +508,11 @@ internal object EndXrInputGrantCodec {
                 "1" -> telemetryGranted
                 else -> return@mapNotNull null
             }
-            EndXrInputGrantRecord(packageName, fingerprint, telemetryGranted, traceGranted)
+            val frameSignalGranted = when (parts.getOrNull(4)) {
+                null, "0" -> false
+                "1" -> traceGranted
+                else -> return@mapNotNull null
+            }
+            EndXrInputGrantRecord(packageName, fingerprint, telemetryGranted, traceGranted, frameSignalGranted)
         }.distinctBy { it.packageName }
 }
