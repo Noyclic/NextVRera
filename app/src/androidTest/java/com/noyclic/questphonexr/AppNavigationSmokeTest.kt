@@ -304,6 +304,12 @@ class AppNavigationSmokeTest {
                 report.contains("capability_evidence.stereo_projection.graphics_backend=active")
         )
 
+        assertTrue(
+            "OpenXR probe did not verify GLES texture binding and detached-context teardown:\n" + report,
+            report.contains("gles_swapchain_preserves_client_texture_binding=PASS") &&
+                report.contains("gles_teardown_without_current_context=PASS")
+        )
+
         val trackingSourceLabel = "Источник трекинга · AUTO / ручной"
         val trackingSourceButton = By.text(trackingSourceLabel)
 

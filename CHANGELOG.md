@@ -1,5 +1,10 @@
 ## 2026-12-11
 
+### EndXR Stage 6 — GLES swapchain and context ownership
+- Restore the application's texture binding after allocating GLES swapchain images, including allocation failure paths.
+- Delete swapchain textures and the compositor framebuffer in the session's EGL context. Restore the caller's prior EGL binding after temporary cleanup.
+- Extend the Sandbox smoke probe to verify client binding preservation, 30 stereo frames and cleanup started with no EGL context current.
+
 ### EndXR CapabilityRegistry — Sandbox probe evidence
 - Include Android’s Vulkan hardware declaration, bundled OpenXR graphics-extension enumeration, GLES instance/session results, and verified stereo readback in the existing copyable Sandbox report.
 - Keep observations scoped to one probe run. An early failure preserves completed checks without carrying evidence over from an earlier Sandbox run.

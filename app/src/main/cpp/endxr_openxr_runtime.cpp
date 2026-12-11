@@ -176,6 +176,10 @@ struct XrSession_T {
     EGLDisplay display = nullptr;
     EGLConfig config = nullptr;
     EGLContext context = nullptr;
+#if defined(__ANDROID__)
+    EGLSurface lastDrawSurface = EGL_NO_SURFACE;
+    EGLSurface lastReadSurface = EGL_NO_SURFACE;
+#endif
     XrSessionState state = XR_SESSION_STATE_IDLE;
     endxr::RuntimeCore runtimeCore;
     endxr::FrameTiming activeFrameTiming{};
@@ -550,6 +554,46 @@ bool graphicsContextIsCurrent(const XrSession_T* session) {
         session->config != nullptr && session->context != nullptr;
 #endif
 }
+template <typename DeleteResources>
+bool deleteSessionGraphicsResources(XrSession_T* session, DeleteResources deleteResources) {
+#if defined(__ANDROID__)
+    if (graphicsContextIsCurrent(session)) {
+        deleteResources();
+        return true;
+    }
+
+    const EGLDisplay previousDisplay = eglGetCurrentDisplay();
+    const EGLContext previousContext = eglGetCurrentContext();
+    const EGLSurface previousDraw = eglGetCurrentSurface(EGL_DRAW);
+    const EGLSurface previousRead = eglGetCurrentSurface(EGL_READ);
+
+    // Cleanup needs a context, but no surface. Try the last rendering surfaces
+    // on EGL drivers or contexts that do not support surfaceless binding.
+    if (eglMakeCurrent(session->display, EGL_NO_SURFACE, EGL_NO_SURFACE, session->context) != EGL_TRUE) {
+        eglGetError();
+        if (session->lastDrawSurface == EGL_NO_SURFACE ||
+            session->lastReadSurface == EGL_NO_SURFACE ||
+            eglMakeCurrent(session->display, session->lastDrawSurface, session->lastReadSurface,
+                           session->context) != EGL_TRUE) {
+            eglGetError();
+            return false;
+        }
+    }
+
+    deleteResources();
+    const EGLDisplay restoreDisplay =
+        previousDisplay == EGL_NO_DISPLAY ? session->display : previousDisplay;
+    if (eglMakeCurrent(restoreDisplay, previousDraw, previousRead, previousContext) != EGL_TRUE) {
+        eglGetError();
+        return false;
+    }
+#else
+    (void)session;
+    deleteResources();
+#endif
+    return true;
+}
+
 bool createGlesTexture(
     std::uint32_t width,
     std::uint32_t height,
@@ -568,9 +612,22 @@ bool createGlesTexture(
     const GLenum target = arraySize > 1 ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
     const GLenum filter = isDepthSwapchainFormat(format) ? GL_NEAREST : GL_LINEAR;
     const GLenum internalFormat = static_cast<GLenum>(format);
+    const GLenum bindingQuery = arraySize > 1 ? GL_TEXTURE_BINDING_2D_ARRAY : GL_TEXTURE_BINDING_2D;
+    GLint previousBinding = 0;
+    glGetIntegerv(bindingQuery, &previousBinding);
+    if (captureError() != GL_NO_ERROR) return false;
+    struct TextureBinding {
+        GLenum target;
+        GLuint previous;
+        ~TextureBinding() { glBindTexture(target, previous); }
+    } binding{target, static_cast<GLuint>(previousBinding)};
+
     GLuint texture = 0;
     glGenTextures(1, &texture);
-    if (captureError() != GL_NO_ERROR || texture == 0) return false;
+    if (captureError() != GL_NO_ERROR || texture == 0) {
+        if (texture != 0) glDeleteTextures(1, &texture);
+        return false;
+    }
     glBindTexture(target, texture);
     if (captureError() != GL_NO_ERROR) { glDeleteTextures(1, &texture); return false; }
     glTexParameteri(target, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(filter));
@@ -606,12 +663,14 @@ void destroyGlesTexture(GLuint texture) {
     (void)texture;
 #endif
 }
-void destroySessionFramebuffer(XrSession_T* session) {
-    if (session == nullptr || session->compositorFramebuffer == 0) return;
+bool destroySessionFramebuffer(XrSession_T* session) {
+    if (session->compositorFramebuffer == 0) return true;
+    return deleteSessionGraphicsResources(session, [&] {
 #if defined(__ANDROID__)
-    glDeleteFramebuffers(1, &session->compositorFramebuffer);
+        glDeleteFramebuffers(1, &session->compositorFramebuffer);
 #endif
-    session->compositorFramebuffer = 0;
+        session->compositorFramebuffer = 0;
+    });
 }
 bool compositeProjectionLayer(XrSession_T* session,
                               const XrCompositionLayerProjection* projection,
@@ -691,6 +750,8 @@ bool compositeProjectionLayer(XrSession_T* session,
         return false;
     }
 
+    session->lastDrawSurface = surface;
+    session->lastReadSurface = eglGetCurrentSurface(EGL_READ);
     GLint previousReadFramebuffer = 0;
     GLint previousDrawFramebuffer = 0;
     GLint previousScissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
@@ -1240,6 +1301,10 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrCreateSessionImpl(
     created->display = reinterpret_cast<EGLDisplay>(binding->display);
     created->config = reinterpret_cast<EGLConfig>(binding->config);
     created->context = reinterpret_cast<EGLContext>(binding->context);
+#if defined(__ANDROID__)
+    created->lastDrawSurface = eglGetCurrentSurface(EGL_DRAW);
+    created->lastReadSurface = eglGetCurrentSurface(EGL_READ);
+#endif
     std::string coreError;
     if (!created->runtimeCore.initialize(
             endxr::RuntimeConfig{kRecommendedEyeWidth, kRecommendedEyeHeight, 30},
@@ -1274,7 +1339,11 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrDestroySessionImpl(XrSession session) {
             !object->handTrackers.empty()) {
             return XR_ERROR_CALL_ORDER_INVALID;
         }
-        g_sessions.erase(found);
+    }
+    if (!destroySessionFramebuffer(object)) return XR_ERROR_RUNTIME_FAILURE;
+    {
+        std::lock_guard<std::mutex> lock(g_sessionMutex);
+        g_sessions.erase(session);
     }
 #if defined(__ANDROID__)
     if (XrInstance_T* owner = getInstance(object->owner)) {
@@ -1290,7 +1359,6 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrDestroySessionImpl(XrSession session) {
             }
         }
     }
-    destroySessionFramebuffer(object);
     object->runtimeCore.shutdown();
     delete object;
     return XR_SUCCESS;
@@ -1824,20 +1892,25 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrCreateSwapchainImpl(
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL endxrDestroySwapchain(XrSwapchain swapchain) {
-    XrSwapchain_T* object = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_swapchainMutex);
-        const auto found = g_swapchains.find(swapchain);
-        if (found == g_swapchains.end()) return XR_ERROR_HANDLE_INVALID;
-        object = found->second;
-        if (object->acquiredIndex != std::numeric_limits<std::uint32_t>::max()) {
-            return XR_ERROR_CALL_ORDER_INVALID;
-        }
-        g_swapchains.erase(found);
+    auto* object = getSwapchain(swapchain);
+    if (object == nullptr) return XR_ERROR_HANDLE_INVALID;
+    if (object->acquiredIndex != std::numeric_limits<std::uint32_t>::max()) {
+        return XR_ERROR_CALL_ORDER_INVALID;
     }
     XrSession_T* owner = getSession(object->owner);
-    if (owner != nullptr) owner->swapchains.erase(swapchain);
-    for (GLuint texture : object->images) destroyGlesTexture(texture);
+    if (owner == nullptr || !deleteSessionGraphicsResources(owner, [&] {
+            for (auto& texture : object->images) {
+                destroyGlesTexture(texture);
+                texture = 0;
+            }
+        })) {
+        return XR_ERROR_RUNTIME_FAILURE;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_swapchainMutex);
+        g_swapchains.erase(swapchain);
+    }
+    owner->swapchains.erase(swapchain);
     delete object;
     return XR_SUCCESS;
 }

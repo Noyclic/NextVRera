@@ -52,6 +52,17 @@ active evidence after both eyes pass readback for all 30 frames and the three sw
 These records describe the probe run. It tears down its session before publishing the report.
 The separate-package OpenXR client probe remains the check for an external loader and RuntimeBroker.
 
+GLES swapchain allocation restores the client's previous texture binding on the active texture unit.
+Teardown releases swapchain images and the compositor framebuffer in the EGL context recorded at
+session creation. When teardown starts on a thread without that context current, EndXR temporarily
+binds it for cleanup and restores the thread's previous EGL binding. The session's last rendering
+surfaces are a fallback for EGL contexts that require a surface. If teardown cannot bind its context,
+the call returns a runtime failure and retains the handle so the caller can retry.
+
+The Sandbox probe checks that allocating its swapchain preserves a client texture binding. It then
+detaches its EGL context before teardown, checks that teardown leaves it detached and rebinds it to
+verify the swapchain textures were deleted.
+
 ## Important limitations
 
 EndXR does not currently provide:
