@@ -230,7 +230,8 @@ class HandLandmarkerController(
         lastFrameWidthPx = imageProxy.width
         lastFrameHeightPx = imageProxy.height
         lastFrameFormat = imageProxy.format
-        lastFrameRotationDegrees = imageProxy.imageInfo.rotationDegrees
+        val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+        lastFrameRotationDegrees = rotationDegrees
         imageProxy.planes.firstOrNull()?.let { plane ->
             lastFrameRowStride = plane.rowStride
             lastFramePixelStride = plane.pixelStride
@@ -264,14 +265,19 @@ class HandLandmarkerController(
         inFlightStartedAtNanos.set(startedAtNanos)
         inFlightSourceWidth.set(imageProxy.width.toLong())
         inFlightSourceHeight.set(imageProxy.height.toLong())
-        inFlightRotationDegrees.set(imageProxy.imageInfo.rotationDegrees.toLong())
+        inFlightRotationDegrees.set(rotationDegrees.toLong())
 
         var requestTicket: InFlightFrameGate.Ticket<MPImage>? = null
         try {
-            val source = copyRgbaFrame(imageProxy)
+            val source = copyAndReleaseCameraFrame(release = { imageProxy.close() }) {
+                copyRgbaFrame(imageProxy)
+            }
+            // Only our own bitmap is used past this point; let CameraX recycle its
+            // source buffer while this thread prepares and submits inference.
+            updateFrameSignalMetrics(source)
             val transform = drawModelInput(
                 source = source,
-                rotationDegrees = imageProxy.imageInfo.rotationDegrees,
+                rotationDegrees = rotationDegrees,
                 mirror = mirrorFrontCamera
             )
             inFlightTransform.set(transform)
@@ -318,8 +324,6 @@ class HandLandmarkerController(
             publishMetrics(force = true)
             Log.e(TAG, "Could not process camera frame", error)
             onError(error.message ?: "MediaPipe could not process the camera frame.")
-        } finally {
-            imageProxy.close()
         }
     }
 
@@ -365,7 +369,6 @@ class HandLandmarkerController(
             PaddedRgbaRows.pack(input, packed, rowBytes, plane.rowStride, height)
             bitmap.copyPixelsFromBuffer(packed)
         }
-        updateFrameSignalMetrics(bitmap)
         return bitmap
     }
 
