@@ -124,6 +124,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
     private var sandboxSettingsToggle: Button? = null
     private var dockGameHud: View? = null
     private var dockGameHudText: TextView? = null
+    private var dockGameRestartButton: Button? = null
     private var restoreSettingsAfterBrowser = false
     private var sandboxBrowserVisible = false
     private var lastBrowserTextureUpdateMs = 0L
@@ -943,7 +944,10 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             )
             buttons.addView(
-                controlButton("Сбросить") { resetScene() },
+                controlButton("Сбросить") {
+                    if (simulation.snapshot().dockGame != null) startDockGame(restart = true)
+                    else resetScene()
+                },
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             )
             addView(buttons)
@@ -1341,9 +1345,10 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         dockHud.addView(dockHudText)
-        dockHud.addView(controlButton("Заново") { startDockGame() }.apply {
+        dockGameRestartButton = controlButton("Заново") { startDockGame(restart = true) }.apply {
             contentDescription = "Начать Орбиты заново"
-        })
+            dockHud.addView(this)
+        }
         dockHud.addView(controlButton("Свободный режим") { resetScene() })
         dockGameHud = dockHud
         dockGameHudText = dockHudText
@@ -2608,18 +2613,20 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             .show()
     }
 
-    private fun startDockGame() {
+    private fun startDockGame(restart: Boolean = false) {
         if (sandboxBrowserVisible) toggleSandboxBrowser()
         simulation.startDockGame()
         setSandboxSettingsVisible(false)
         glView.queueEvent {
-            renderer.recenterHead()
+            if (!restart) renderer.recenterHead()
             renderer.updateScene(simulation.snapshot())
         }
         glView.requestRender()
         updateStatus()
-        Toast.makeText(this, "Поднеси золотой шар к кольцу. Когда оно станет зелёным, отпусти щипок или курок.",
-            Toast.LENGTH_LONG).show()
+        if (!restart) {
+            Toast.makeText(this, "Поднеси золотой шар к кольцу. Когда оно станет зелёным, отпусти щипок или курок.",
+                Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun updateDockGameHud(scene: SandboxSceneSnapshot) {
@@ -2637,8 +2644,12 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             game.feedback == SandboxDockFeedback.DELIVERED -> "Доставлено! Следующий шар"
             else -> "Возьми шар щипком или курком"
         }
-        val label = "ОРБИТЫ · ${game.delivered}/${game.goal} · промахи: ${game.misses}\n$action"
+        val firstLine = if (game.completed) "ОРБИТЫ · ФИНИШ" else "ОРБИТЫ"
+        val best = game.sessionBestMisses?.let { " · рекорд: $it" }.orEmpty()
+        val label = "$firstLine · ${game.delivered}/${game.goal} · промахи: ${game.misses}$best\n$action"
         dockGameHudText?.let { if (it.text != label) it.text = label }
+        val restartLabel = if (game.completed) "Ещё раз" else "Заново"
+        dockGameRestartButton?.let { if (it.text != restartLabel) it.text = restartLabel }
     }
 
     private fun toggleSandboxBrowser() {

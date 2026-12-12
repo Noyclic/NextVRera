@@ -255,7 +255,9 @@ data class SandboxDockSnapshot(
     val goal: Int,
     val misses: Int,
     val aligned: Boolean,
-    val feedback: SandboxDockFeedback
+    val feedback: SandboxDockFeedback,
+    /** Lowest miss count from a finished run in this simulation session. */
+    val sessionBestMisses: Int? = null
 ) {
     val completed: Boolean get() = delivered >= goal
 }
@@ -339,6 +341,9 @@ class SandboxSimulation {
     private var score = 0
     private var dockGameActive = false
     private var dockMisses = 0
+    private var dockSessionBestMisses: Int? = null
+    private var dockWaitForLeftRelease = false
+    private var dockWaitForRightRelease = false
     private var dockFeedback = SandboxDockFeedback.READY
     private var playerPosition = ZERO
 
@@ -350,6 +355,8 @@ class SandboxSimulation {
     fun reset() {
         dockGameActive = false
         dockMisses = 0
+        dockWaitForLeftRelease = false
+        dockWaitForRightRelease = false
         dockFeedback = SandboxDockFeedback.READY
         objects.clear()
         nextObjectId = 1
@@ -403,8 +410,14 @@ class SandboxSimulation {
     /** A fixed reach plane keeps this mini-game independent of camera depth calibration. */
     @Synchronized
     fun startDockGame() {
+        // A restart while still squeezing is not a new pickup. Keep the
+        // live input latch across repeated restarts until that hand opens.
+        val waitLeft = dockGameActive && (leftGrabbing || dockWaitForLeftRelease)
+        val waitRight = dockGameActive && (rightGrabbing || dockWaitForRightRelease)
         reset()
         dockGameActive = true
+        dockWaitForLeftRelease = waitLeft
+        dockWaitForRightRelease = waitRight
         resetDockRound()
     }
 
@@ -432,6 +445,9 @@ class SandboxSimulation {
             interrupted -> SandboxDockFeedback.INTERRUPTED
             isInDock(position) -> {
                 score += 1
+                if (score == DOCK_POSITIONS.size) {
+                    dockSessionBestMisses = minOf(dockSessionBestMisses ?: dockMisses, dockMisses)
+                }
                 SandboxDockFeedback.DELIVERED
             }
             else -> {
@@ -549,13 +565,18 @@ class SandboxSimulation {
             right.pinching -> PRECISION_GRAB_DISTANCE
             else -> MAX_GRAB_DISTANCE
         }
+        // An absent hand or browser interception isn't an observed release.
+        if (dockGameActive && !browserInteractionMode) {
+            if (left.connected && !left.grabbing) dockWaitForLeftRelease = false
+            if (right.connected && !right.grabbing) dockWaitForRightRelease = false
+        }
         updateGrab(
-            HandSide.LEFT, left.grabbing, interactionPlane(leftGrabAnchor), dt,
+            HandSide.LEFT, left.grabbing && !dockWaitForLeftRelease, interactionPlane(leftGrabAnchor), dt,
             left.trackingLost || (dockGameActive && (!left.connected || browserInteractionMode)),
             leftGrabDistance, left.graspRotationRadians
         )
         updateGrab(
-            HandSide.RIGHT, right.grabbing, interactionPlane(rightGrabAnchor), dt,
+            HandSide.RIGHT, right.grabbing && !dockWaitForRightRelease, interactionPlane(rightGrabAnchor), dt,
             right.trackingLost || (dockGameActive && (!right.connected || browserInteractionMode)),
             rightGrabDistance, right.graspRotationRadians
         )
@@ -602,7 +623,8 @@ class SandboxSimulation {
                     goal = DOCK_POSITIONS.size,
                     misses = dockMisses,
                     aligned = objects.any { it.heldBy != null && isInDock(it.position) },
-                    feedback = dockFeedback
+                    feedback = dockFeedback,
+                    sessionBestMisses = dockSessionBestMisses
                 )
             } else null
         )

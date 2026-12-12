@@ -83,6 +83,77 @@ class SandboxDockGameTest {
         assertEquals(2, scene.snapshot().objects.size)
     }
 
+    @Test fun bestUsesOnlyCompleteRunsAndSurvivesRestartOrFreePlay() {
+        val scene = SandboxSimulation()
+        scene.startDockGame()
+        deliverAtCurrentDock(scene)
+        assertNull(scene.snapshot().dockGame!!.sessionBestMisses)
+
+        // The abandoned zero-miss run isn't a record.
+        scene.startDockGame()
+        repeat(2) { missAtFirstDock(scene) }
+        repeat(5) { deliverAtCurrentDock(scene) }
+        assertEquals(2, scene.snapshot().dockGame!!.sessionBestMisses)
+
+        scene.startDockGame()
+        assertEquals(0, scene.snapshot().dockGame!!.delivered)
+        assertEquals(0, scene.snapshot().dockGame!!.misses)
+        assertEquals(2, scene.snapshot().dockGame!!.sessionBestMisses)
+        repeat(3) { missAtFirstDock(scene) }
+        repeat(5) { deliverAtCurrentDock(scene) }
+        assertEquals(3, scene.snapshot().dockGame!!.misses)
+        assertEquals(2, scene.snapshot().dockGame!!.sessionBestMisses)
+
+        scene.reset()
+        scene.startDockGame()
+        assertEquals(2, scene.snapshot().dockGame!!.sessionBestMisses)
+        repeat(5) { deliverAtCurrentDock(scene) }
+        val finished = scene.snapshot().dockGame!!
+        assertEquals(0, finished.sessionBestMisses)
+        assertEquals(5, finished.delivered)
+        assertNull(SandboxSimulation().apply { startDockGame() }.snapshot().dockGame!!.sessionBestMisses)
+    }
+
+    @Test fun pauseAndRestartCannotCreditOrCarryAnAlignedHeldOrb() {
+        val scene = SandboxSimulation()
+        scene.startDockGame()
+        fun holdAligned() {
+            val dock = scene.snapshot().objects.single { it.type == SandboxObjectType.TARGET }.position
+            scene.update(listOf(right(grip = true)), 0.02f)
+            scene.update(listOf(right(grip = true, dock)), 0.02f)
+            assertTrue(scene.snapshot().dockGame!!.aligned)
+        }
+        holdAligned()
+        scene.cancelDockGrab()
+        scene.update(listOf(right(grip = false)), 0.02f)
+        assertEquals(0, scene.snapshot().score)
+        assertEquals(0, scene.snapshot().dockGame!!.misses)
+        assertNull(scene.snapshot().dockGame!!.sessionBestMisses)
+        holdAligned()
+        scene.startDockGame()
+        scene.update(emptyList(), 0.02f) // stale/unavailable input does not prove a release
+        scene.startDockGame()
+        scene.update(listOf(right(grip = true)), 0.02f)
+        assertEquals(0, scene.snapshot().grabbedObjectCount)
+        scene.update(listOf(right(grip = false)), 0.02f)
+        assertEquals(0, scene.snapshot().score)
+        assertEquals(0, scene.snapshot().dockGame!!.misses)
+        deliverAtCurrentDock(scene)
+        assertEquals(1, scene.snapshot().score)
+    }
+
+    private fun missAtFirstDock(scene: SandboxSimulation) {
+        scene.update(listOf(right(grip = true)), 0.02f)
+        scene.update(listOf(right(grip = false)), 0.02f)
+    }
+
+    private fun deliverAtCurrentDock(scene: SandboxSimulation) {
+        val dock = scene.snapshot().objects.single { it.type == SandboxObjectType.TARGET }.position
+        scene.update(listOf(right(grip = true)), 0.02f)
+        scene.update(listOf(right(grip = true, dock)), 0.02f)
+        scene.update(listOf(right(grip = false)), 0.02f)
+    }
+
     private fun right(grip: Boolean, target: SandboxVector3? = null) =
         PhysicalControllerSnapshot(
             deviceId = 2,
