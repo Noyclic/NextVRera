@@ -32,6 +32,8 @@
 #if defined(__ANDROID__)
 #include <jni.h>
 #include "endxr_egl_config.hpp"
+#include "endxr_egl_draw_target.hpp"
+#include "endxr_godot_window.hpp"
 #include "endxr_gles_frame_probe.hpp"
 #include <GLES3/gl3.h>
 #include <sys/resource.h>
@@ -182,6 +184,7 @@ struct XrSession_T {
 #if defined(__ANDROID__)
     EGLSurface lastDrawSurface = EGL_NO_SURFACE;
     EGLSurface lastReadSurface = EGL_NO_SURFACE;
+    endxr::GodotWindowOutput godotWindow;
 #endif
     XrSessionState state = XR_SESSION_STATE_IDLE;
     endxr::RuntimeCore runtimeCore;
@@ -755,6 +758,37 @@ bool compositeProjectionLayer(XrSession_T* session,
 
     session->lastDrawSurface = surface;
     session->lastReadSurface = eglGetCurrentSurface(EGL_READ);
+
+    // Godot Android in OpenXR mode deliberately binds a 16x16 pbuffer rather
+    // than connecting its GLES SurfaceView to EGL. Use that view's own native
+    // window as the presentable destination, without changing its render context.
+    endxr::ScopedEglDrawTarget windowBinding;
+    const bool godotPbufferCandidate = screenWidth == 16 && screenHeight == 16;
+    bool useGodotWindow = false;
+    if (godotPbufferCandidate) {
+        auto* owner = getInstance(session->owner);
+        if (owner != nullptr) {
+            EGLSurface output = session->godotWindow.refresh(
+                session->display, session->config, owner->applicationVm, owner->applicationActivity);
+            if (output != EGL_NO_SURFACE) {
+                EGLint windowWidth = 0;
+                EGLint windowHeight = 0;
+                if (eglQuerySurface(session->display, output, EGL_WIDTH, &windowWidth) == EGL_TRUE &&
+                    eglQuerySurface(session->display, output, EGL_HEIGHT, &windowHeight) == EGL_TRUE &&
+                    windowWidth > 16 && windowHeight > 16 &&
+                    windowBinding.bind(session->display, session->context, output)) {
+                    surface = output;
+                    screenWidth = windowWidth;
+                    screenHeight = windowHeight;
+                    useGodotWindow = true;
+                } else {
+                    eglGetError();
+                    session->godotWindow.reset();
+                }
+            }
+        }
+    }
+
     GLint previousReadFramebuffer = 0;
     GLint previousDrawFramebuffer = 0;
     GLint previousScissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
@@ -838,13 +872,24 @@ bool compositeProjectionLayer(XrSession_T* session,
                                                   rect.extent.width, rect.extent.height);
         }
     }
+    const bool sameReadSurface = useGodotWindow || session->lastReadSurface == surface;
+    if (sampleFrame && success && sameReadSurface) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        targetSignals[0] = frameProbe.sample(0, 0, halfWidth, screenHeight);
+        targetSignals[1] = frameProbe.sample(halfWidth, 0, screenWidth - halfWidth, screenHeight);
+    }
+
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previousReadFramebuffer));
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(previousDrawFramebuffer));
+    glColorMask(previousColorMask[0], previousColorMask[1],
+                previousColorMask[2], previousColorMask[3]);
+    if (previousScissorEnabled == GL_TRUE) glEnable(GL_SCISSOR_TEST);
+    else glDisable(GL_SCISSOR_TEST);
+
+    // The usual client-managed surfaces are never swapped by EndXR. Swap
+    // only the EGL window surface that EndXR itself opened for the Godot view.
+    const bool submitted = success && useGodotWindow && windowBinding.swap();
     if (sampleFrame && success) {
-        const bool sameReadSurface = session->lastReadSurface == surface;
-        if (sameReadSurface) {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-            targetSignals[0] = frameProbe.sample(0, 0, halfWidth, screenHeight);
-            targetSignals[1] = frameProbe.sample(halfWidth, 0, screenWidth - halfWidth, screenHeight);
-        }
         EGLint surfaceBuffer = EGL_NONE;
         const bool surfaceKnown = eglQuerySurface(
             session->display, surface, EGL_RENDER_BUFFER, &surfaceBuffer) == EGL_TRUE;
@@ -859,7 +904,10 @@ bool compositeProjectionLayer(XrSession_T* session,
                 endxr::sampleSignalName(targetSignals[1]) + ";surface_read_matches_draw=" +
                 (sameReadSurface ? "true" : "false") + ";surface_buffer=" + surfaceMode +
                 ";surface_size=" + std::to_string(screenWidth) + "x" + std::to_string(screenHeight) +
-                ";present=not_observed";
+                ";output=" + (useGodotWindow ? "godot_window" :
+                    godotPbufferCandidate ? "client_16x16" : "client_surface") +
+                ";present=" + (useGodotWindow ? (submitted ? "egl_swap_accepted" :
+                    "egl_swap_failed") : "not_observed");
             enqueueRuntimeTrace(sampleOwner, session->telemetryId, "COMPOSITOR",
                 "endxrFrameSignal", XR_SUCCESS, 0, session->diagnosticFrameIndex, details.c_str());
         } catch (...) {
@@ -871,12 +919,14 @@ bool compositeProjectionLayer(XrSession_T* session,
         swapchains[1]->fboValidated = true;
     }
 
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previousReadFramebuffer));
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(previousDrawFramebuffer));
-    glColorMask(previousColorMask[0], previousColorMask[1],
-                previousColorMask[2], previousColorMask[3]);
-    if (previousScissorEnabled == GL_TRUE) glEnable(GL_SCISSOR_TEST);
-    else glDisable(GL_SCISSOR_TEST);
+    if (useGodotWindow) {
+        const bool restored = windowBinding.restore();
+        if (!submitted || !restored) session->godotWindow.reset();
+        if (!restored) {
+            if (error != nullptr) *error = XR_ERROR_GRAPHICS_DEVICE_INVALID;
+            return false;
+        }
+    }
 
     if (!success) {
         if (error != nullptr) *error = XR_ERROR_RUNTIME_FAILURE;
