@@ -345,6 +345,30 @@ class AppNavigationSmokeTest {
             settingsReady && device.wait(Until.hasObject(hideSettingsButton), 3_000)
         )
 
+        val gamesButton = By.text("Игры")
+        for (attempt in 0 until 5) {
+            val node = device.findObject(gamesButton)
+            if (node != null && !node.visibleBounds.isEmpty) break
+            device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
+                device.displayWidth / 2, device.displayHeight / 3, 24)
+            device.waitForIdle()
+        }
+        assertTrue("Sandbox games menu button is missing", device.hasObject(gamesButton))
+        device.findObject(gamesButton).click()
+        val orbitMode = By.text("Орбиты · пять доставок")
+        assertTrue("Playable Orbits entry is missing", device.wait(Until.hasObject(orbitMode), 5_000))
+        device.findObject(orbitMode).click()
+        val orbitHud = By.textContains("ОРБИТЫ · 0/5")
+        assertTrue("Orbits did not start or show its score", device.wait(Until.hasObject(orbitHud), 5_000))
+        saveScreenshot(context, device, "sandbox-orbits.png")
+        val returnToPhysics = By.text("Свободный режим")
+        assertTrue("Orbits exit is missing", device.wait(Until.hasObject(returnToPhysics), 5_000))
+        device.findObject(returnToPhysics).click()
+        assertTrue("Leaving Orbits did not reset its HUD", device.wait(Until.gone(orbitHud), 5_000))
+        assertTrue("Settings toggle missing after Orbits", device.wait(Until.hasObject(showSettingsButton), 3_000))
+        device.findObject(showSettingsButton).click()
+        assertTrue("Settings did not return after Orbits", device.wait(Until.hasObject(hideSettingsButton), 3_000))
+
         // UiScrollable.scrollIntoView() first calls scrollToBeginning(), which throws
         // UiObjectNotFoundException when Android does not expose this ScrollView as a
         // SCROLLABLE accessibility node (for example when its content currently fits).

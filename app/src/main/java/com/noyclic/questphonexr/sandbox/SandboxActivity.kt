@@ -121,6 +121,9 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
     private lateinit var renderer: SandboxRenderer
     private lateinit var browserPanel: SandboxBrowserPanelView
     private var browserSettingsPanel: View? = null
+    private var sandboxSettingsToggle: Button? = null
+    private var dockGameHud: View? = null
+    private var dockGameHudText: TextView? = null
     private var restoreSettingsAfterBrowser = false
     private var sandboxBrowserVisible = false
     private var lastBrowserTextureUpdateMs = 0L
@@ -1297,17 +1300,14 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         )
 
         // Keep a small always-visible toggle so the scene can be used without UI clutter.
-        lateinit var settingsToggle: Button
-        settingsToggle = controlButton("Скрыть настройки") {
-            val willShow = topPanel.visibility != View.VISIBLE
-            topPanel.visibility = if (willShow) View.VISIBLE else View.GONE
-            settingsToggle.text = if (willShow) "Скрыть настройки" else "Показать настройки"
-            settingsToggle.contentDescription =
-                if (willShow) "Hide sandbox settings" else "Show sandbox settings"
+        val settingsToggle = controlButton("Скрыть настройки") {
+            setSandboxSettingsVisible(topPanel.visibility != View.VISIBLE)
+            updateStatus()
         }.apply {
             contentDescription = "Hide sandbox settings"
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
+        sandboxSettingsToggle = settingsToggle
         root.addView(
             settingsToggle,
             FrameLayout.LayoutParams(
@@ -1319,6 +1319,33 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
                 marginEnd = dp(12)
             }
         )
+
+        val dockHud = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(10), 0, dp(4), 0)
+            setBackgroundColor(0xE6101923.toInt())
+        }
+        val dockHudText = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            maxLines = 2
+            setPadding(0, dp(4), dp(8), dp(4))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        dockHud.addView(dockHudText)
+        dockHud.addView(controlButton("Заново") { startDockGame() }.apply {
+            contentDescription = "Начать Орбиты заново"
+        })
+        dockHud.addView(controlButton("Свободный режим") { resetScene() })
+        dockGameHud = dockHud
+        dockGameHudText = dockHudText
+        root.addView(dockHud, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ).apply { topMargin = dp(8) })
 
         root.addView(
             controlButton("Выйти из песочницы") { finish() },
@@ -2557,35 +2584,55 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             .show()
     }
 
-    /**
-     * The game picker is intentionally an in-scene dialog: choosing a mode must not
-     * send the user back to the app's top-level Sandbox / APK / PC mode selector.
-     * Only the physics sandbox is wired to a playable scene at this stage.
-     */
+    private fun setSandboxSettingsVisible(visible: Boolean) {
+        browserSettingsPanel?.visibility = if (visible) View.VISIBLE else View.GONE
+        sandboxSettingsToggle?.let { button ->
+            button.text = if (visible) "Скрыть настройки" else "Показать настройки"
+            button.contentDescription = if (visible) "Hide sandbox settings" else "Show sandbox settings"
+        }
+    }
+
     private fun showGameSelectionDialog() {
-        val games = arrayOf(
-            "Физическая песочница · доступна",
-            "Тактический шутер с ботами · скоро",
-            "Тир и тренировка меткости · скоро",
-            "Выживание с волнами ботов · скоро",
-            "Паркур и испытания · скоро",
-            "Арена роботов · скоро"
-        )
         AlertDialog.Builder(this)
-            .setTitle("Выбор игры")
-            .setItems(games) { _, which ->
-                if (which == 0) {
-                    Toast.makeText(this, "Вы уже в физической песочнице", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(
-                        this,
-                        "Этот режим появится после стабилизации EndXR runtime",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
+            .setTitle("Игры в песочнице")
+            .setItems(arrayOf("Орбиты · пять доставок", "Свободная физика")) { _, which ->
+                if (which == 0) startDockGame() else resetScene()
             }
             .setNegativeButton("Закрыть", null)
             .show()
+    }
+
+    private fun startDockGame() {
+        if (sandboxBrowserVisible) toggleSandboxBrowser()
+        simulation.startDockGame()
+        setSandboxSettingsVisible(false)
+        glView.queueEvent {
+            renderer.recenterHead()
+            renderer.updateScene(simulation.snapshot())
+        }
+        glView.requestRender()
+        updateStatus()
+        Toast.makeText(this, "Поднеси золотой шар к кольцу. Когда оно станет зелёным, отпусти щипок или курок.",
+            Toast.LENGTH_LONG).show()
+    }
+
+    private fun updateDockGameHud(scene: SandboxSceneSnapshot) {
+        val game = scene.dockGame
+        val visible = game != null && !sandboxBrowserVisible && browserSettingsPanel?.visibility != View.VISIBLE
+        dockGameHud?.visibility = if (visible) View.VISIBLE else View.GONE
+        if (!visible || game == null) return
+        val action = when {
+            game.completed && game.misses == 0 -> "Идеальный рейс!"
+            game.completed -> "Все шары доставлены!"
+            game.aligned -> "Отпусти шар"
+            scene.grabbedObjectCount > 0 -> "Поднеси шар к кольцу"
+            game.feedback == SandboxDockFeedback.MISSED -> "Мимо кольца, попробуй ещё"
+            game.feedback == SandboxDockFeedback.INTERRUPTED -> "Возьми шар снова"
+            game.feedback == SandboxDockFeedback.DELIVERED -> "Доставлено! Следующий шар"
+            else -> "Возьми шар щипком или курком"
+        }
+        val label = "ОРБИТЫ · ${game.delivered}/${game.goal} · промахи: ${game.misses}\n$action"
+        dockGameHudText?.let { if (it.text != label) it.text = label }
     }
 
     private fun toggleSandboxBrowser() {
@@ -2594,7 +2641,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         simulation.setBrowserInteractionMode(sandboxBrowserVisible)
         if (sandboxBrowserVisible) {
             restoreSettingsAfterBrowser = browserSettingsPanel?.visibility == View.VISIBLE
-            browserSettingsPanel?.visibility = View.GONE
+            setSandboxSettingsVisible(false)
             browserPanel.onResumeBrowser()
             browserPanel.focusAddressBar()
             lastBrowserTextureUpdateMs = 0L
@@ -2608,14 +2655,19 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             ).show()
         } else {
             browserPanel.releaseHandPointer()
-            if (restoreSettingsAfterBrowser) browserSettingsPanel?.visibility = View.VISIBLE
+            if (restoreSettingsAfterBrowser) setSandboxSettingsVisible(true)
             restoreSettingsAfterBrowser = false
             Toast.makeText(this, "3D-браузер закрыт", Toast.LENGTH_SHORT).show()
         }
         glView.requestRender()
+        updateStatus()
     }
 
     private fun spawnCube() {
+        if (simulation.snapshot().dockGame != null) {
+            Toast.makeText(this, "Кубы доступны в режиме «Свободная физика»", Toast.LENGTH_SHORT).show()
+            return
+        }
         simulation.spawnCube()
         glView.queueEvent { renderer.updateScene(simulation.snapshot()) }
         glView.requestRender()
@@ -2629,7 +2681,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         updateStatus()
     }
 
-    private fun statusText(): String {
+    private fun statusText(scene: SandboxSceneSnapshot = simulation.snapshot()): String {
         val controllers = controllerSnapshots
         val leftConnected = controllers.any {
             it.hand == com.noyclic.questphonexr.tracking.HandSide.LEFT || it.mapToBothHands
@@ -2637,7 +2689,6 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         val rightConnected = controllers.any {
             it.hand == com.noyclic.questphonexr.tracking.HandSide.RIGHT || it.mapToBothHands
         }
-        val scene = simulation.snapshot()
         val serviceRunning = EndXrHandTrackingService.isRunning()
         val diagnosticHandFrame = if (serviceRunning) {
             EndXrHandTrackingService.latestFrame()
@@ -2768,7 +2819,9 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
     }
 
     private fun updateStatus() {
-        if (::statusView.isInitialized) statusView.text = statusText()
+        val scene = simulation.snapshot()
+        if (::statusView.isInitialized) statusView.text = statusText(scene)
+        updateDockGameHud(scene)
 
         val running = EndXrHandTrackingService.isRunning()
         val state = EndXrHandTrackingService.diagnosticState()
@@ -2829,6 +2882,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
     }
 
     override fun onPause() {
+        simulation.cancelDockGrab()
         cancelHandLoadComparison()
         if (::browserPanel.isInitialized) browserPanel.onPauseBrowser()
         Choreographer.getInstance().removeFrameCallback(frameCallback)
