@@ -2265,6 +2265,7 @@ endxr::InputFrame readInputFrame(int hand) {
     result.buttons = controller.buttons;
     result.pose_active = tracking.pose_fresh;
     result.pose_published_at_boot_ns = tracking.published_at_boot_ns;
+    result.pose_continuity = tracking.pose_continuity;
     result.palm_pose.position = tracking.palm_position;
     result.palm_pose.orientation = tracking.palm_orientation;
     result.hand_joints_active = tracking.joints_fresh;
@@ -2304,13 +2305,20 @@ std::int64_t elapsedRealtimeNs() {
         : 0LL;
 }
 
+void clearFailedExternalInput(XrInstance_T* instance) {
+    // Binder/provider failures can span a package/provider restart. Recover
+    // using the next cursor's actual column layout, never cached indices.
+    if (instance != nullptr) instance->cursorColumnsCached = false;
+    endxrClearControllerInput();
+    endxrClearHeadOrientation();
+    endxrClearHandPoses();
+}
+
 bool refreshExternalControllerInputImpl(
     XrInstance_T* instance, JNIEnv* env, endxr::InputPollSample& sample
 ) {
     if (instance == nullptr || instance->applicationActivity == nullptr || env == nullptr) {
-        endxrClearControllerInput();
-        endxrClearHeadOrientation();
-        endxrClearHandPoses();
+        clearFailedExternalInput(instance);
         return false;
     }
     // Called only by the per-instance polling worker; no Binder call is made
@@ -2609,23 +2617,14 @@ bool refreshExternalControllerInputImpl(
 
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
-            endxrClearControllerInput();
-            endxrClearHeadOrientation();
-            endxrClearHandPoses();
+            success = false;
         }
         env->PopLocalFrame(nullptr);
-    } else {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        endxrClearControllerInput();
-        endxrClearHeadOrientation();
-        endxrClearHandPoses();
+    } else if (env->ExceptionCheck()) {
+        env->ExceptionClear();
     }
 
-    if (!success) {
-        endxrClearControllerInput();
-        endxrClearHeadOrientation();
-        endxrClearHandPoses();
-    }
+    if (!success) clearFailedExternalInput(instance);
     return success;
 }
 #endif
@@ -2765,7 +2764,7 @@ XrPosef inversePose(const XrPosef& value) {
 }
 
 ResolvedActionPose resolveActionPose(
-    XrSession_T* session, XrAction_T* action, XrPath requestedHand
+    XrSession_T* session, XrAction_T* action, XrPath requestedHand, bool requireLivePose = false
 ) {
     ResolvedActionPose result{};
     if (session == nullptr || action == nullptr) return result;
@@ -2819,8 +2818,13 @@ ResolvedActionPose resolveActionPose(
                 components.push_back(component);
         }
 
-        const auto routed = endxr::InputRouter::resolveActionPose(
-            components, profileName, session->synchronizedInputs[static_cast<std::size_t>(hand)]);
+        const auto handIndex = static_cast<std::size_t>(hand);
+        const auto& synchronized = session->synchronizedInputs[handIndex];
+        const auto routed = endxr::InputRouter::resolveActionPose(components, profileName, synchronized);
+        // Keep geometry synchronized, but never locate through an IPC reset or
+        // a stale gap. A new sample cannot revive the old synchronized pose.
+        if (requireLivePose && routed.active &&
+            !endxr::trackingHub().isPoseContinuous(handIndex, synchronized.pose_continuity)) continue;
         if (!routed.active) continue;
         result.active = true;
         result.hand = hand;
@@ -2848,7 +2852,7 @@ bool locateEstimatedHandPoseImpl(
     if (session == nullptr) return false;
     XrAction_T* action = getAction(object->action);
     const ResolvedActionPose resolved =
-        resolveActionPose(session, action, object->actionSubactionPath);
+        resolveActionPose(session, action, object->actionSubactionPath, true);
     const auto observeReturn = [&](bool valid) {
 #if defined(__ANDROID__)
         auto* instance = getInstance(session->owner);
@@ -3401,9 +3405,7 @@ bool startExternalControllerInputPolling(XrInstance_T* instance) {
                         inputSnapshotAvailable = refreshExternalControllerInputImpl(instance, workerEnv.acquire(), sample);
                     } catch (...) {
                         // A failed snapshot must not terminate the game process.
-                        endxrClearControllerInput();
-                        endxrClearHeadOrientation();
-                        endxrClearHandPoses();
+                        clearFailedExternalInput(instance);
                     }
                     const auto workUs = std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now() - inputStartedAt).count();

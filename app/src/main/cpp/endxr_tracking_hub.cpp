@@ -84,13 +84,11 @@ bool TrackingHub::publishPoseLocked(
     HandState& state, bool active, const std::array<float, 7>& pose,
     TrackingClock::time_point now, std::int64_t publishedAtBootNs
 ) {
-    state.pose_updated_at = now;
-    state.published_at_boot_ns = 0;
-    advance(state.sequence);
-    advance(state.pose_sequence);
-    if (!active) {
+    const bool wasFresh = state.pose_active && fresh(now, state.pose_updated_at, kTrackingStaleTimeout);
+    if (!wasFresh) advance(state.pose_continuity);
+    const auto invalidate = [&]() {
+        if (wasFresh) advance(state.pose_continuity);
         state.pose_active = false;
-        state.published_at_boot_ns = 0;
         state.palm_position = {0.0f, 0.0f, 0.0f};
         state.palm_orientation = {0.0f, 0.0f, 0.0f, 1.0f};
         state.joints_active = false;
@@ -98,19 +96,19 @@ bool TrackingHub::publishPoseLocked(
         state.joints_updated_at = now;
         advance(state.sequence);
         advance(state.joints_sequence);
+    };
+    state.pose_updated_at = now;
+    state.published_at_boot_ns = 0;
+    advance(state.sequence);
+    advance(state.pose_sequence);
+    if (!active) {
+        invalidate();
         return true;
     }
 
     for (float value : pose) {
         if (!std::isfinite(value)) {
-            state.pose_active = false;
-            state.palm_position = {0.0f, 0.0f, 0.0f};
-            state.palm_orientation = {0.0f, 0.0f, 0.0f, 1.0f};
-            state.joints_active = false;
-            state.joints.fill(0.0f);
-            state.joints_updated_at = now;
-            advance(state.sequence);
-            advance(state.joints_sequence);
+            invalidate();
             return false;
         }
     }
@@ -126,15 +124,7 @@ bool TrackingHub::publishPoseLocked(
         std::abs(x) <= 8.0f && std::abs(y) <= 6.0f &&
         z <= -0.25f && z >= -6.0f;
     if (!valid) {
-        state.pose_active = false;
-        state.published_at_boot_ns = 0;
-        state.palm_position = {0.0f, 0.0f, 0.0f};
-        state.palm_orientation = {0.0f, 0.0f, 0.0f, 1.0f};
-        state.joints_active = false;
-        state.joints.fill(0.0f);
-        state.joints_updated_at = now;
-        advance(state.sequence);
-        advance(state.joints_sequence);
+        invalidate();
         return false;
     }
 
@@ -234,19 +224,17 @@ bool TrackingHub::publishExternalHandSample(
 
 void TrackingHub::clearHandPoses(TrackingClock::time_point now) {
     std::lock_guard<std::mutex> lock(mutex_);
-    for (auto& state : hands_) {
-        state.pose_active = false;
-        state.published_at_boot_ns = 0;
-        state.palm_position = {0.0f, 0.0f, 0.0f};
-        state.palm_orientation = {0.0f, 0.0f, 0.0f, 1.0f};
-        state.joints_active = false;
-        state.joints.fill(0.0f);
-        state.pose_updated_at = now;
-        state.joints_updated_at = now;
-        advance(state.sequence);
-        advance(state.pose_sequence);
-        advance(state.joints_sequence);
-    }
+    for (auto& state : hands_) publishPoseLocked(state, false, {}, now, 0);
+}
+
+bool TrackingHub::isPoseContinuous(
+    std::size_t hand, std::uint64_t continuity, TrackingClock::time_point now
+) const {
+    if (hand >= hands_.size()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto& state = hands_[hand];
+    return state.pose_active && state.pose_continuity == continuity &&
+        fresh(now, state.pose_updated_at, kTrackingStaleTimeout);
 }
 
 TrackingSnapshot TrackingHub::readSnapshot(
@@ -265,6 +253,7 @@ TrackingSnapshot TrackingHub::readSnapshot(
     auto& tracking = snapshot.hand;
     tracking.sequence = input.sequence;
     tracking.pose_sequence = input.pose_sequence;
+    tracking.pose_continuity = input.pose_continuity;
     tracking.joints_sequence = input.joints_sequence;
     tracking.pose_updated_at = input.pose_updated_at;
     tracking.joints_updated_at = input.joints_updated_at;

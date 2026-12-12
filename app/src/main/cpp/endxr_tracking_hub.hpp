@@ -34,6 +34,7 @@ struct HandTrackingSnapshot {
     std::array<float, kTrackingJointFloatCount> joints{};
     std::uint64_t sequence = 0;
     std::uint64_t pose_sequence = 0;
+    std::uint64_t pose_continuity = 0;
     std::int64_t published_at_boot_ns = 0;
     std::uint64_t joints_sequence = 0;
     TrackingClock::time_point pose_updated_at{};
@@ -81,6 +82,10 @@ public:
         TrackingClock::time_point now, std::int64_t publishedAtBootNs
     );
     void clearHandPoses(TrackingClock::time_point now = TrackingClock::now());
+    bool isPoseContinuous(
+        std::size_t hand, std::uint64_t continuity,
+        TrackingClock::time_point now = TrackingClock::now()
+    ) const;
 
     ControllerSnapshot readController(
         std::size_t hand, TrackingClock::time_point now = TrackingClock::now(),
@@ -107,6 +112,7 @@ private:
         std::uint64_t sequence = 0;
         std::uint64_t controller_sequence = 0;
         std::uint64_t pose_sequence = 0;
+        std::uint64_t pose_continuity = 0;
         std::uint64_t joints_sequence = 0;
         TrackingClock::time_point pose_updated_at{};
         TrackingClock::time_point joints_updated_at{};

@@ -1335,6 +1335,21 @@ void testActionInputApiLifecycleAndNeutralState() {
                std::abs(location.pose.orientation.w - 1.0f) < 0.001f,
            "locate approximate palm pose without claiming tracked 6DoF");
     endxrClearHandPoses();
+    expect(locateSpace(actionSpace, localSpace, 1, &location) == XR_SUCCESS &&
+               location.locationFlags == 0,
+           "lost hand input invalidates location even between action syncs");
+    endxrSetHandPose(0, 1, 0.42f, 0.20f, -1.80f, 0, 0, 0, 1);
+    endxrSetHandJointData(0, 1, handJointData.data(),
+        static_cast<std::uint32_t>(handJointData.size()));
+    expect(locateSpace(actionSpace, localSpace, 1, &location) == XR_SUCCESS &&
+               location.locationFlags == 0,
+           "IPC recovery does not revive the old synchronized location");
+    expect(syncActions(session, &syncInfo) == XR_SUCCESS &&
+               locateSpace(actionSpace, localSpace, 1, &location) == XR_SUCCESS &&
+               location.locationFlags != 0 &&
+               std::abs(location.pose.position.x - 0.42f) < 0.001f,
+           "the next sync locates the newly recovered hand rather than the old pose");
+    endxrClearHandPoses();
     expect(syncActions(session, &syncInfo) == XR_SUCCESS &&
                getPose(session, &poseStateInfo, &poseState) == XR_SUCCESS &&
                poseState.isActive == XR_FALSE &&

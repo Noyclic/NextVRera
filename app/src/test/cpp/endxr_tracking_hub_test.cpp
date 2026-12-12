@@ -239,6 +239,27 @@ void testCombinedSnapshotSharesOneSequenceBoundary() {
            "aggregate sequence includes hand-channel publication after controller input");
 }
 
+void testPoseContinuitySurvivesFreshUpdatesButNotClearOrTimeout() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 67s;
+    const auto pose = validPose();
+    expect(hub.publishHandPose(0, true, pose, now), "first valid tracking sample");
+    const auto initial = hub.readSnapshot(0, now).hand.pose_continuity;
+    expect(hub.publishHandPose(0, true, pose, now + 30ms), "fresh update");
+    expect(hub.isPoseContinuous(0, initial, now + 32ms),
+           "normal updates leave synchronized geometry usable");
+    expect(!hub.isPoseContinuous(0, initial, now + 331ms), "pose expires while IPC is silent");
+    expect(hub.publishHandPose(0, true, pose, now + 340ms), "update after timeout");
+    expect(!hub.isPoseContinuous(0, initial, now + 341ms),
+           "update after timeout cannot restore the old synchronized pose");
+    const auto resumed = hub.readSnapshot(0, now + 341ms).hand.pose_continuity;
+    expect(hub.isPoseContinuous(0, resumed, now + 341ms), "new epoch supplies usable pose");
+    hub.clearHandPoses(now + 342ms);
+    expect(hub.publishHandPose(0, true, pose, now + 343ms), "update after explicit loss");
+    expect(!hub.isPoseContinuous(0, resumed, now + 344ms),
+           "a clear followed by a rapid update cannot revive the old epoch");
+}
+
 void testConcurrentLeftAndRightPublication() {
     endxr::TrackingHub hub;
     const auto now = Clock::time_point{} + 70s;
@@ -277,6 +298,7 @@ int main() {
     testClearingControllerAndHandChannelsIsIndependent();
     testInvalidPoseClearsOnlyHandTracking();
     testCombinedSnapshotSharesOneSequenceBoundary();
+    testPoseContinuitySurvivesFreshUpdatesButNotClearOrTimeout();
     testConcurrentLeftAndRightPublication();
     std::cout << "EndXR TrackingHub: all native tests passed.\n";
     return 0;
