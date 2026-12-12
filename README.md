@@ -39,11 +39,18 @@ A stereo playground, camera-based hand tracking, and an experimental OpenXR runt
 
 | **01 / Stereo Sandbox** | **02 / Camera hand tracking** |
 | --- | --- |
-| [![A glowing Orbits sphere hovering in a stereo Sandbox scene](docs/assets/gallery/sandbox-orbits.svg)](docs/assets/gallery/sandbox-orbits.svg) | [![Camera viewfinder framing a hand with 21 landmark points](docs/assets/gallery/hand-landmarks.svg)](docs/assets/gallery/hand-landmarks.svg) |
+| [![A glowing Orbits sphere hovering in a stereo Sandbox scene](docs/assets/gallery/sandbox-orbits.webp)](docs/assets/gallery/sandbox-orbits.webp) | [![A violet holographic hand with tracking landmarks](docs/assets/gallery/hand-landmarks.webp)](docs/assets/gallery/hand-landmarks.webp) |
 | **03 / Controller input** | **04 / OpenXR runtime** |
-| [![Two controller silhouettes with sticks and button clusters](docs/assets/gallery/controller-input.svg)](docs/assets/gallery/controller-input.svg) | [![Three modules showing the XR app, loader and EndXR runtime](docs/assets/gallery/openxr-flow.svg)](docs/assets/gallery/openxr-flow.svg) |
+| [![Two controller silhouettes with sticks and button clusters](docs/assets/gallery/controller-input.webp)](docs/assets/gallery/controller-input.webp) | [![Three modules showing the XR app, loader and EndXR runtime](docs/assets/gallery/openxr-flow.webp)](docs/assets/gallery/openxr-flow.webp) |
 
-Concept illustrations, not in-app screenshots. Select any panel to view it full-size.
+Cinematic concept art, not in-app screenshots. Select any panel to view it full-size.
+
+<details>
+<summary>View the original technical diagrams</summary>
+
+[Stereo Sandbox](docs/assets/gallery/sandbox-orbits.svg) · [Hand landmarks](docs/assets/gallery/hand-landmarks.svg) · [Controller input](docs/assets/gallery/controller-input.svg) · [OpenXR flow](docs/assets/gallery/openxr-flow.svg)
+
+</details>
 
 ## Build from source
 
