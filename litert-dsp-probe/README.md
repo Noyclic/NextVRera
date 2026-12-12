@@ -131,9 +131,24 @@ The control uses the same deterministic byte pattern as the old hardware probe a
 качество жестов, фактическое размещение каждого оператора или готовность
 LiteRT Standalone в NextVRera. Импортированный файл не добавляется в ZIP.
 
-Use **СРАВНИТЬ CPU И QNN DSP** to run both paths on the same verified file
-and deterministic input. The report keeps the CPU baseline separately and
-does not publish a speedup when DSP placement is unverified. A CPU result is
-not an automatic fallback for a strict DSP run. **УДАЛИТЬ КОПИЮ ИЗ ПРОБНИКА**
-only removes the private staging copy; it does not change the original document
-or bundled reference models.
+### Один сравнительный прогон
+
+Нажми **СРАВНИТЬ CPU И QNN DSP** после импорта. Пробник сначала завершает
+CPU-прогон и сохраняет его отдельно; если CPU не завершился, QNN DSP в этом
+сравнении не запускается. Если затем QNN завершит процесс нативным сбоем,
+эталон CPU останется в журнале. Это не автоматический fallback.
+
+В блоке `RTMPOSE_COMPARISON` сравнение считается сопоставимым только при
+`timing_pair=COMPLETE`: совпадают SHA-256 байтов **загруженной модели** и
+**синтетического входа**, одинаковы формы/квантование тензоров, разогрев и число
+замеров. При несовпадении поле `timing_pair` называет причину. Отдельные timings
+из неполной пары не считаются сравнением.
+
+`cpu_actual_delegate=NONE` означает отдельный эталон CPU без делегата.
+`dsp_requested_delegate=QNN_DSP` не значит, что работа действительно прошла
+на DSP: если вызов завершился без независимого доказательства размещения,
+`dsp_actual_delegate=UNVERIFIED`, и коэффициент ускорения не выводится.
+Пробник не сохраняет входные тензоры или саму модель в ZIP.
+
+**УДАЛИТЬ КОПИЮ ИЗ ПРОБНИКА** удаляет только приватную рабочую копию, не
+исходный документ и не встроенные контрольные модели.

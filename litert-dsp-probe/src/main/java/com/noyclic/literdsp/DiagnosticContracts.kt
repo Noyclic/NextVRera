@@ -191,7 +191,8 @@ data class ProbeModelResult(
     val outputs: List<TensorSnapshot>,
     val latency: LatencyStatistics?,
     val detail: String,
-    val backendEvidence: BackendEvidence
+    val backendEvidence: BackendEvidence,
+    val rtmposeIdentity: RtmposeRunIdentity? = null
 )
 
 object DiagnosticLimits {

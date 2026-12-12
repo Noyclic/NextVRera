@@ -16,7 +16,7 @@ class ReferenceInterpreterProbe(
     context: Context,
     private val modelFile: File,
     private val journal: ProbeJournal,
-    private val rtmposeHand: Boolean = false
+    private val expectedRtmposeSha256: String? = null
 ) : Closeable {
     private val appContext = context.applicationContext
     private var interpreter: Interpreter? = null
@@ -32,14 +32,17 @@ class ReferenceInterpreterProbe(
             stage = ProbeStage.PREFLIGHT
             machine.advance(stage, "model=${modelFile.name}")
             check(modelFile.isFile) { "Model file is missing." }
-            check(modelFile.length() in 1..DiagnosticLimits.MAX_MODEL_BYTES) { "Invalid model size." }
-            machine.advance(ProbeStage.MODEL_VERIFIED, "size=${modelFile.length()}")
+            val modelLength = modelFile.length()
+            check(modelLength in 1..DiagnosticLimits.MAX_MODEL_BYTES) { "Invalid model size." }
 
+            val bytes = modelFile.readBytes()
+            check(bytes.size.toLong() == modelLength) { "Model changed while being read." }
+            val rtmposeSha256 = expectedRtmposeSha256?.let { requireRtmposeModelDigest(bytes, it) }
+            machine.advance(ProbeStage.MODEL_VERIFIED,
+                "size=$modelLength; loadedRTMPoseSha256=${rtmposeSha256 ?: "NOT_APPLICABLE"}")
             stage = ProbeStage.ENVIRONMENT_CAPTURED
             machine.advance(stage, "runtime=TensorFlow Lite Interpreter; delegate=NONE; NNAPI=false; XNNPACK=false")
             journal.nativeDirectory(appContext.applicationInfo.nativeLibraryDir)
-
-            val bytes = modelFile.readBytes()
             val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
             buffer.put(bytes)
             buffer.rewind()
@@ -64,12 +67,14 @@ class ReferenceInterpreterProbe(
             val outputs = (0 until active.outputTensorCount)
                 .map { active.getOutputTensor(it).toSnapshot(it) }
             check(inputInfo.bytes > 0 && outputs.all { it.bytes > 0 })
-            if (rtmposeHand) RtmposeDspModelContract.validate(listOf(inputInfo), outputs)
+            if (rtmposeSha256 != null) RtmposeDspModelContract.validate(listOf(inputInfo), outputs)
 
             machine.advance(ProbeStage.INPUT_PREPARATION, "deterministic synthetic byte pattern matching the legacy Hardware Probe; runtime control only")
             val input = ByteBuffer.allocateDirect(inputInfo.bytes).order(ByteOrder.nativeOrder())
-            for (index in 0 until input.capacity()) {
-                input.put(index, ((index * 31 + 17) and 0xff).toByte())
+            val inputBytes = syntheticProbeInput(inputInfo.bytes)
+            input.put(inputBytes)
+            val identity = rtmposeSha256?.let {
+                rtmposeRunIdentity(it, inputBytes, inputInfo, outputs)
             }
             val outputBuffers = outputs.associate { it.index to ByteBuffer.allocateDirect(it.bytes).order(ByteOrder.nativeOrder()) }
             val outputMap = outputBuffers.mapValues { it.value as Any }.toMutableMap()
@@ -100,7 +105,8 @@ class ReferenceInterpreterProbe(
                 outputs = outputs,
                 latency = statistics,
                 detail = "Reference Interpreter invocation completed without a delegate. This is not a fallback or DSP result.",
-                backendEvidence = BackendEvidence.NOT_VERIFIED
+                backendEvidence = BackendEvidence.NOT_VERIFIED,
+                rtmposeIdentity = identity
             )
             journal.appendBlock("REFERENCE_CONTROL_RESULT", ProbeResultFormatter.format(result, warmupMs))
             return result

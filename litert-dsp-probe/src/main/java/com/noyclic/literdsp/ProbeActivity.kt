@@ -424,7 +424,7 @@ class ProbeActivity : Activity() {
             journal.begin()
             val model = currentRtmposeModel()
             val cpu = try {
-                ReferenceInterpreterProbe(this, model.file, journal, rtmposeHand = true).use { it.run() }
+                ReferenceInterpreterProbe(this, model.file, journal, expectedRtmposeSha256 = model.sha256).use { it.run() }
             } catch (error: Exception) {
                 journal.failure("RTMPOSE_COMPARE_CPU", error)
                 null
@@ -433,8 +433,14 @@ class ProbeActivity : Activity() {
             // vendor crash cannot return, but this phase remains in the journal.
             journal.appendBlock("RTMPOSE_COMPARISON_CPU_BASELINE",
                 rtmposeComparisonReport(model.sha256, cpu, null))
+            if (cpu?.verdict != ProbeVerdict.PASS || cpu.latency == null || cpu.rtmposeIdentity == null) {
+                journal.info("rtmpose.compare",
+                    "Сравнение остановлено: CPU не завершил проверку. DSP не запускался. Проверь .tflite и тензоры.")
+                journal.appendBlock("RTMPOSE_COMPARISON", rtmposeComparisonReport(model.sha256, cpu, null))
+                return@executeExclusive
+            }
             val dsp = try {
-                DspModelProbe(this, model.file, journal, rtmposeHand = true).use { it.run() }
+                DspModelProbe(this, model.file, journal, expectedRtmposeSha256 = model.sha256).use { it.run() }
             } catch (error: Exception) {
                 journal.failure("RTMPOSE_COMPARE_DSP", error)
                 null
@@ -479,9 +485,9 @@ class ProbeActivity : Activity() {
             journal.stage("RTMPOSE_INT8_RUN", "backend=$backend; bytes=${model.file.length()}; sha256=${model.sha256}")
             journal.info("rtmpose.evidence", "SYNTHETIC_TENSOR_BENCHMARK_ONLY; camera=false; accuracy=NOT_TESTED")
             if (useDsp) {
-                DspModelProbe(this, model.file, journal, rtmposeHand = true).use { it.run() }
+                DspModelProbe(this, model.file, journal, expectedRtmposeSha256 = model.sha256).use { it.run() }
             } else {
-                ReferenceInterpreterProbe(this, model.file, journal, rtmposeHand = true).use { it.run() }
+                ReferenceInterpreterProbe(this, model.file, journal, expectedRtmposeSha256 = model.sha256).use { it.run() }
             }
         }
     }
