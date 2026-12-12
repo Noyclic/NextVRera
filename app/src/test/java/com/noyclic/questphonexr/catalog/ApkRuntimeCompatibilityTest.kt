@@ -529,6 +529,25 @@ class ApkRuntimeCompatibilityTest {
     }
 
     @Test
+    fun unityClientWithGenericSamsungVrMetadataCanUseManagedOpenXrPreflight() {
+        val metadata = mapOf("com.samsung.android.vr.application.mode" to "vr_only")
+        val info = sample(vrMetadataKeys = metadata.keys.toList(),
+            vrMetadataValues = metadata, requiredFeatures = listOf("android.hardware.vr.headtracking"))
+        val entries = listOf("lib/arm64-v8a/libunity.so", "lib/arm64-v8a/libOVRPlugin.so",
+            "lib/arm64-v8a/libopenxr_loader.so",
+            "assets/bin/Data/UnitySubsystems/UnityOpenXR/UnitySubsystemsManifest.json")
+        val missing = setOf("android.hardware.vr.headtracking")
+        val result = ApkRuntimeCompatibility.assess(info, entries, 35, listOf("arm64-v8a"), missing,
+            nativeOpenXrClientPaths = listOf("lib/arm64-v8a/libOVRPlugin.so"))
+        assertEquals(ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE, result.route)
+        assertTrue(result.xrTechnologies.contains("Gear VR (legacy)"))
+        assertTrue(result.findings.any { it.id == "legacy-oculus-openxr-hybrid" })
+
+        val noClient = ApkRuntimeCompatibility.assess(info, entries, 35, listOf("arm64-v8a"), missing)
+        assertEquals(ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE, noClient.route)
+    }
+
+    @Test
     fun hybridOpenXrAndLegacyVrApiApkPrioritizesOpenXrCandidateRoute() {
         val result = ApkRuntimeCompatibility.assess(
             info = sample(),

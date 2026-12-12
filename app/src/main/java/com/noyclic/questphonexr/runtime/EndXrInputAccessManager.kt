@@ -39,7 +39,7 @@ class EndXrInputAccessManager(context: Context) {
         if (!EndXrInputGrantCodec.isValidPackageName(packageName)) return null
         val resolveInfo = queryLauncherActivities(packageName).firstOrNull() ?: return null
         val activity = resolveInfo.activityInfo ?: return null
-        if (activity.packageName != packageName ||
+        if (activity.packageName != packageName || !activity.exported ||
             (activity.applicationInfo.flags and
                 android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
         ) return null
@@ -58,7 +58,7 @@ class EndXrInputAccessManager(context: Context) {
                 val activity = resolveInfo.activityInfo ?: return@mapNotNull null
                 val packageName = activity.packageName?.takeIf(String::isNotBlank)
                     ?: return@mapNotNull null
-                if (packageName == appContext.packageName) return@mapNotNull null
+                if (packageName == appContext.packageName || !activity.exported) return@mapNotNull null
                 if ((activity.applicationInfo.flags and
                         android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
                 ) return@mapNotNull null
@@ -345,17 +345,20 @@ class EndXrInputAccessManager(context: Context) {
     }
 
     private fun queryLauncherActivities(packageName: String? = null): List<ResolveInfo> {
+        // Launcher activities resolve through MAIN + LAUNCHER; a standard launcher,
+        // including a Quest APK, need not declare CATEGORY_DEFAULT.
+
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).apply {
             if (!packageName.isNullOrBlank()) setPackage(packageName)
         }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             packageManager.queryIntentActivities(
                 intent,
-                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                PackageManager.ResolveInfoFlags.of(0L)
             )
         } else {
             @Suppress("DEPRECATION")
-            packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            packageManager.queryIntentActivities(intent, 0)
         }
     }
 
