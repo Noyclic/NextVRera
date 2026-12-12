@@ -211,6 +211,8 @@ When the APK manager is opened from the Shell, it receives an explicit return-to
 
 The APK manager report now separates accepted Android dispatch, the manager's own pause/stop/resume timing, and independently confirmed EndXR lifecycle. A prompt return with no new EndXR event narrows the observed outcome, but does not distinguish an early Unity exit from a different/unreached XR provider. No foreign process exit reason or Unity log is inferred.
 
+If NextVRera starts camera tracking only for a managed launch, that service remains available while the external app is foreground and stops when the launcher resumes or the launch is canceled. It is not automatically restarted after Android kills the service. An already-running, explicitly enabled background tracker remains under its existing controls. The service rejects live setting updates without camera permission and stops if that permission is revoked. This does not change lens selection.
+
 Imported APK cards keep only the structured result of the last attempt for that import. Installation/version, Android dispatch, verified EndXR session, compositor output, and input permission stay separate. The copyable summary omits private trace and input data. Visible stereo and actual use of input still need a user check.
 
 | Phone test (Redmi Note 13 4G, 2026-12-12) | Observed | Not established |
