@@ -28,7 +28,6 @@ class ExternalOpenXrEvidenceCoverageTest {
         external_egl_context=PASS
         xrGetOpenGLESGraphicsRequirementsKHR=XR_SUCCESS
         external_xrCreateSession=XR_SUCCESS
-        external_gles_session=PASS
         external_xrCreateSwapchain=XR_SUCCESS
         external_xrEnumerateSwapchainImages=XR_SUCCESS
         external_xrWaitFrame=XR_SUCCESS

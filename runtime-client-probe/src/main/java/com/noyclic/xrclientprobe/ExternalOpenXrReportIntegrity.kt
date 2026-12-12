@@ -126,6 +126,10 @@ internal object ExternalOpenXrReportIntegrity {
         return Observations(lines, values)
     }
 
+    private val sessionEventKeys = setOf("external_wait_ready_event_state", "external_wait_stopping_event_state")
+    private val sessionStates = setOf("IDLE", "READY", "SYNCHRONIZED", "VISIBLE", "FOCUSED", "STOPPING", "LOSS_PENDING", "EXITING")
+    private val extensionRow = Regex("""XR_[A-Za-z0-9_]+ spec=[0-9]+""")
+
     private fun inspectDuplicateKeys(
         source: String,
         observations: Observations,
@@ -134,6 +138,13 @@ internal object ExternalOpenXrReportIntegrity {
         observations.entries().forEach { (key, values) ->
             val distinct = values.distinct()
             if (distinct.size <= 1) return@forEach
+            if (source == "loader") {
+                // The native probe emits one row per extension and one row per session event.
+                if (key in sessionEventKeys && distinct.all { it in sessionStates }) return@forEach
+                if (key == "runtime_extension" && distinct.all { extensionRow.matches(it) } &&
+                    distinct.distinctBy { it.substringBefore(' ') }.size == distinct.size
+                ) return@forEach
+            }
             val categories = distinct.map { outcome(it) }.distinct()
             val contradictory = categories.contains(Outcome.SUCCESS) &&
                 (categories.contains(Outcome.FAILURE) || categories.contains(Outcome.SKIPPED))

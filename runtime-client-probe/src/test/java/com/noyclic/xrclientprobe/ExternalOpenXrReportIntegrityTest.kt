@@ -233,6 +233,21 @@ class ExternalOpenXrReportIntegrityTest {
     }
 
     @Test
+    fun extensionListAndSessionEventsAreRepeatableButExtensionVersionConflictsStillWarn() {
+        val raw = loader() + "\n" + """
+            runtime_extension=XR_KHR_opengl_es_enable spec=10
+            runtime_extension=XR_EXT_hand_tracking spec=4
+            external_wait_ready_event_state=IDLE
+            external_wait_ready_event_state=READY
+            external_wait_stopping_event_state=FOCUSED
+            external_wait_stopping_event_state=STOPPING
+        """.trimIndent()
+        assertFalse("CHANGING_DUPLICATE_LOADER" in codes(ExternalOpenXrReportIntegrity.analyze(service(), raw)))
+        val conflicting = raw + "\nruntime_extension=XR_EXT_hand_tracking spec=3"
+        assertTrue("CHANGING_DUPLICATE_LOADER" in codes(ExternalOpenXrReportIntegrity.analyze(service(), conflicting)))
+    }
+
+    @Test
     fun nonConflictingChangedDuplicateIsAWarning() {
         val raw = loader() + "\nexternal_frame_lifecycle=PARTIAL"
         val report = ExternalOpenXrReportIntegrity.analyze(service(), raw)
