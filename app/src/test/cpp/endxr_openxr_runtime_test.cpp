@@ -1,4 +1,5 @@
 #include "endxr_openxr_runtime.hpp"
+#include "endxr_input_cadence.hpp"
 #include <cstdint>
 #include <array>
 #include <cmath>
@@ -15,6 +16,38 @@ void expect(bool condition, const char* message) {
         std::exit(1);
     }
 }
+void testInputCadenceDistinguishesPollsFromNewPoses() {
+    endxr::InputCadence cadence;
+    constexpr std::int64_t ms = 1000000;
+    cadence.observe({true, false, 1, 100 * ms}, 110 * ms);
+    cadence.observe({true, false, 1, 100 * ms}, 130 * ms);
+    cadence.observe({true, false, 3, 140 * ms}, 170 * ms);
+    cadence.observe({true, true, 0, 140 * ms}, 460 * ms);
+    cadence.observe({}, 480 * ms);
+    cadence.observe({true, false, 0, 490 * ms}, 500 * ms);
+    cadence.observe({true, false, 2, 0}, 520 * ms);
+    const auto window = cadence.takeWindow();
+    expect(window.polls == 7 && window.readFailures == 1 &&
+           window.stalePolls == 1 && window.noHandPolls == 1 && window.unknownAgePolls == 1,
+           "distinguish unavailable, stale, fresh neutral and untimed active input");
+    expect(window.leftPolls == 3 && window.rightPolls == 2 &&
+           window.leftUpdates == 2 && window.rightUpdates == 1,
+           "holding a sample across IPC polls does not inflate pose update rate");
+    expect(window.maxAgeMs == 30 && window.maxSampleGapMs == 40 &&
+           window.maxPollGapMs == 290,
+           "report provider age and cadence separately from stalled IPC worker");
+    cadence.observe({true, false, 2, 535 * ms}, 530 * ms);
+    cadence.observe({true, false, 2, 540 * ms}, 560 * ms);
+    cadence.observe({true, false, 2, 540 * ms}, 580 * ms);
+    const auto next = cadence.takeWindow();
+    expect(next.polls == 3 && next.unknownAgePolls == 1 && next.rightUpdates == 1 &&
+           next.maxAgeMs == 40 && next.maxPollGapMs == 30,
+           "reset window without accepting future samples or losing the poll boundary");
+    cadence.observe({true, false, 2, 540 * ms}, 600 * ms);
+    expect(cadence.takeWindow().rightUpdates == 0,
+           "a sample already counted is not counted again at a window boundary");
+}
+
 void setup(XrNegotiateLoaderInfo& loader, XrNegotiateRuntimeRequest& runtime) {
     loader = {};
     loader.structType = XR_LOADER_INTERFACE_STRUCT_LOADER_INFO;
@@ -2323,6 +2356,7 @@ void testAndroidThreadAndTimespecExtensions() {
 } // namespace
 
 int main() {
+    testInputCadenceDistinguishesPollsFromNewPoses();
     testNegotiation();
     testInstanceApiVersionCompatibility();
     testExtensionEnumerationAndInstance();

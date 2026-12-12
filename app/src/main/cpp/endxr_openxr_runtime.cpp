@@ -31,6 +31,8 @@
 
 #if defined(__ANDROID__)
 #include <jni.h>
+#include <time.h>
+#include "endxr_input_cadence.hpp"
 #include "endxr_egl_config.hpp"
 #include "endxr_egl_draw_target.hpp"
 #include "endxr_godot_window.hpp"
@@ -165,7 +167,7 @@ struct XrInstance_T {
     bool glesRequirementsQueried = false;
 #if defined(__ANDROID__)
     bool cursorColumnsCached = false;
-    std::array<jint, 40> cursorColumnIndices{};
+    std::array<jint, 41> cursorColumnIndices{};
 #endif
     std::mutex eventMutex;
     std::deque<XrEventDataBuffer> pendingSessionEvents;
@@ -2290,7 +2292,7 @@ EndXrHandTrackingSample readFreshHandTrackingInput(int hand) {
 }
 
 #if defined(__ANDROID__)
-bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
+bool refreshExternalControllerInputImpl(XrInstance_T* instance, endxr::InputPollSample& sample) {
     if (instance == nullptr || !instance->androidExtensionEnabled ||
         instance->applicationVm == nullptr || instance->applicationActivity == nullptr) {
         return false;
@@ -2326,6 +2328,7 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
         jmethodID moveToFirst = nullptr;
         jmethodID getColumnIndex = nullptr;
         jmethodID getInt = nullptr;
+        jmethodID getLong = nullptr;
         jmethodID getFloat = nullptr;
         jmethodID getBlob = nullptr;
         jmethodID close = nullptr;
@@ -2361,6 +2364,7 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                     jmethodID getColumnIndex = env->GetMethodID(
                         cursorClass, "getColumnIndexOrThrow", "(Ljava/lang/String;)I");
                     jmethodID getInt = env->GetMethodID(cursorClass, "getInt", "(I)I");
+                    jmethodID getLong = env->GetMethodID(cursorClass, "getLong", "(I)J");
                     jmethodID getFloat = env->GetMethodID(cursorClass, "getFloat", "(I)F");
                     jmethodID getBlob = env->GetMethodID(cursorClass, "getBlob", "(I)[B");
                     jmethodID close = env->GetMethodID(cursorClass, "close", "()V");
@@ -2375,7 +2379,7 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                     if (!env->ExceptionCheck() && globalUri != nullptr &&
                         getContentResolver != nullptr && query != nullptr &&
                         moveToFirst != nullptr && getColumnIndex != nullptr &&
-                        getInt != nullptr && getFloat != nullptr &&
+                        getInt != nullptr && getLong != nullptr && getFloat != nullptr &&
                         getBlob != nullptr && close != nullptr) {
                         g_inputJniCache.vm = instance->applicationVm;
                         g_inputJniCache.controllerUri = globalUri;
@@ -2384,6 +2388,7 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                         g_inputJniCache.moveToFirst = moveToFirst;
                         g_inputJniCache.getColumnIndex = getColumnIndex;
                         g_inputJniCache.getInt = getInt;
+                        g_inputJniCache.getLong = getLong;
                         g_inputJniCache.getFloat = getFloat;
                         g_inputJniCache.getBlob = getBlob;
                         g_inputJniCache.close = close;
@@ -2417,7 +2422,7 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                 break;
             }
 
-            static constexpr std::array<const char*, 40> kInputColumnNames{{
+            static constexpr std::array<const char*, 41> kInputColumnNames{{
                 "stale", "left_active", "left_trigger", "left_grip", "left_stick_x",
                 "left_stick_y", "left_buttons", "right_active", "right_trigger", "right_grip",
                 "right_stick_x", "right_stick_y", "right_buttons", "head_orientation_active",
@@ -2427,7 +2432,8 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                 "left_pose_qx", "left_pose_qy", "left_pose_qz", "left_pose_qw",
                 "right_pose_active", "right_pose_x", "right_pose_y", "right_pose_z",
                 "right_pose_qx", "right_pose_qy", "right_pose_qz", "right_pose_qw",
-                "left_joints_active", "left_joints", "right_joints_active", "right_joints"
+                "left_joints_active", "left_joints", "right_joints_active", "right_joints",
+                "hand_pose_updated_at_elapsed_realtime_nanos"
             }};
             if (!instance->cursorColumnsCached) {
                 bool cachedOk = true;
@@ -2440,6 +2446,13 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                     const jint idx = env->CallIntMethod(cursor, jni.getColumnIndex, columnName);
                     env->DeleteLocalRef(columnName);
                     if (env->ExceptionCheck() || idx < 0) {
+                        // This last column is diagnostic-only; older providers
+                        // must continue to deliver poses without it.
+                        if (col + 1 == kInputColumnNames.size()) {
+                            if (env->ExceptionCheck()) env->ExceptionClear();
+                            instance->cursorColumnIndices[col] = -1;
+                            continue;
+                        }
                         cachedOk = false;
                         break;
                     }
@@ -2535,6 +2548,16 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                 readJointBlobAt(39, &rightJoints);
             if (!columnsRead) instance->cursorColumnsCached = false;
             if (env->ExceptionCheck()) env->ExceptionClear();
+            jlong publishedAtNs = 0;
+            const auto timeColumn = instance->cursorColumnIndices.back();
+            if (columnsRead && handPoseStale == 0 &&
+                (leftPoseActive != 0 || rightPoseActive != 0) && timeColumn >= 0) {
+                publishedAtNs = env->CallLongMethod(cursor, jni.getLong, timeColumn);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                    publishedAtNs = 0;
+                }
+            }
             env->CallVoidMethod(cursor, jni.close);
             if (env->ExceptionCheck()) {
                 env->ExceptionClear();
@@ -2571,6 +2594,12 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                 endxrSetHandJointData(1, static_cast<std::uint32_t>(rightJointsActive != 0),
                     rightJoints.data(), static_cast<std::uint32_t>(rightJoints.size()));
             }
+            sample = {
+                true,
+                handPoseStale != 0,
+                (leftPoseActive != 0 ? 1u : 0u) | (rightPoseActive != 0 ? 2u : 0u),
+                static_cast<std::int64_t>(publishedAtNs)
+            };
             success = true;
         } while (false);
 
@@ -3285,34 +3314,50 @@ bool startExternalControllerInputPolling(XrInstance_T* instance) {
     instance->stopExternalInputPollingRequested.store(false, std::memory_order_release);
     try {
         instance->externalInputPollThread = std::thread([instance]() {
+            endxr::InputCadence inputCadence;
             for (;;) {
                 const bool stopping = instance->stopExternalInputPollingRequested.load(
                     std::memory_order_acquire
                 );
                 if (!stopping) {
                     bool inputSnapshotAvailable = false;
+                    endxr::InputPollSample sample;
                     const auto inputStartedAt = std::chrono::steady_clock::now();
                     try {
-                        inputSnapshotAvailable = refreshExternalControllerInputImpl(instance);
+                        inputSnapshotAvailable = refreshExternalControllerInputImpl(instance, sample);
                     } catch (...) {
                         // A failed snapshot must not terminate the game process.
                         endxrClearControllerInput();
                         endxrClearHeadOrientation();
                         endxrClearHandPoses();
                     }
+                    // Android elapsedRealtimeNanos and CLOCK_BOOTTIME share the same epoch.
+                    timespec bootTime{};
+                    const auto nowNs = clock_gettime(CLOCK_BOOTTIME, &bootTime) == 0
+                        ? static_cast<std::int64_t>(bootTime.tv_sec) * 1000000000LL + bootTime.tv_nsec
+                        : 0LL;
+                    inputCadence.observe(sample, nowNs);
                     const std::uint64_t pollCount =
                         instance->externalInputPollCount.fetch_add(1, std::memory_order_relaxed) + 1;
                     if (pollCount % 50 == 0) {
                         const auto inputDuration = std::chrono::duration_cast<std::chrono::nanoseconds>(
                             std::chrono::steady_clock::now() - inputStartedAt).count();
+                        const auto w = inputCadence.takeWindow();
+                        char details[384]{};
+                        std::snprintf(details, sizeof(details),
+                            "polls=%u;read_fail=%u;stale=%u;no_hand=%u;unknown_age=%u;"
+                            "left_active=%u;right_active=%u;left_new=%u;right_new=%u;"
+                            "max_publish_age_ms=%lld;max_sample_gap_ms=%lld;max_poll_gap_ms=%lld",
+                            w.polls, w.readFailures, w.stalePolls, w.noHandPolls, w.unknownAgePolls,
+                            w.leftPolls, w.rightPolls, w.leftUpdates, w.rightUpdates,
+                            static_cast<long long>(w.maxAgeMs),
+                            static_cast<long long>(w.maxSampleGapMs),
+                            static_cast<long long>(w.maxPollGapMs));
                         enqueueRuntimeTrace(
                             instance, 0, "INPUT_IPC", "xrInputSnapshot",
                             inputSnapshotAvailable ? XR_SUCCESS : XR_ERROR_RUNTIME_FAILURE,
                             static_cast<std::uint64_t>(std::max<std::int64_t>(0, inputDuration)),
-                            0,
-                            inputSnapshotAvailable
-                                ? "polls=50;result=provider_snapshot_read"
-                                : "polls=50;result=provider_snapshot_unavailable_or_stale"
+                            0, details
                         );
                     }
                 }
