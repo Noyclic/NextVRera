@@ -2553,9 +2553,20 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance, endxr::InputPoll
                 readFloatAt(34, &rightPoseQz) &&
                 readFloatAt(35, &rightPoseQw) &&
                 readIntAt(36, &leftJointsActive) &&
-                readJointBlobAt(37, &leftJoints) &&
-                readIntAt(38, &rightJointsActive) &&
-                readJointBlobAt(39, &rightJoints);
+                readIntAt(38, &rightJointsActive);
+            const auto readUsableJoints = [&](jint poseActive, jint jointsActive, std::size_t column,
+                                              auto& joints) {
+                if (!columnsRead || handPoseStale != 0 || poseActive == 0 || jointsActive == 0) {
+                    return false;
+                }
+                const bool valid = readJointBlobAt(column, &joints);
+                // Failed joint transfer must not reset the independent palm/head
+                // channels or prevent the other hand from being transferred.
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                return valid;
+            };
+            const bool leftJointsUsable = readUsableJoints(leftPoseActive, leftJointsActive, 37, leftJoints);
+            const bool rightJointsUsable = readUsableJoints(rightPoseActive, rightJointsActive, 39, rightJoints);
             if (!columnsRead) instance->cursorColumnsCached = false;
             if (env->ExceptionCheck()) env->ExceptionClear();
             const auto readOptionalLong = [&](std::size_t column) -> jlong {
@@ -2594,16 +2605,13 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance, endxr::InputPoll
             if (handPoseStale != 0) {
                 endxrClearHandPoses();
             } else {
-                endxr::trackingHub().publishHandPose(0, leftPoseActive != 0,
+                const auto receivedAt = endxr::TrackingClock::now();
+                endxr::trackingHub().publishExternalHandSample(0, leftPoseActive != 0,
                     {leftPoseX, leftPoseY, leftPoseZ, leftPoseQx, leftPoseQy, leftPoseQz, leftPoseQw},
-                    endxr::TrackingClock::now(), publishedAtNs);
-                endxr::trackingHub().publishHandPose(1, rightPoseActive != 0,
+                    leftJointsUsable, leftJoints.data(), leftJoints.size(), receivedAt, publishedAtNs);
+                endxr::trackingHub().publishExternalHandSample(1, rightPoseActive != 0,
                     {rightPoseX, rightPoseY, rightPoseZ, rightPoseQx, rightPoseQy, rightPoseQz, rightPoseQw},
-                    endxr::TrackingClock::now(), publishedAtNs);
-                endxrSetHandJointData(0, static_cast<std::uint32_t>(leftJointsActive != 0),
-                    leftJoints.data(), static_cast<std::uint32_t>(leftJoints.size()));
-                endxrSetHandJointData(1, static_cast<std::uint32_t>(rightJointsActive != 0),
-                    rightJoints.data(), static_cast<std::uint32_t>(rightJoints.size()));
+                    rightJointsUsable, rightJoints.data(), rightJoints.size(), receivedAt, publishedAtNs);
             }
             sample = {
                 true,

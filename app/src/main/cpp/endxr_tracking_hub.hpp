@@ -73,6 +73,13 @@ public:
         std::size_t hand, bool active, const float* values, std::size_t floatCount,
         TrackingClock::time_point now = TrackingClock::now()
     );
+    // External snapshots already pair the palm and joints on the provider side.
+    // Publish them as a unit without giving repeat reads a new lifetime.
+    bool publishExternalHandSample(
+        std::size_t hand, bool poseActive, const std::array<float, 7>& pose,
+        bool jointsActive, const float* joints, std::size_t jointFloatCount,
+        TrackingClock::time_point now, std::int64_t publishedAtBootNs
+    );
     void clearHandPoses(TrackingClock::time_point now = TrackingClock::now());
 
     ControllerSnapshot readController(
@@ -105,6 +112,14 @@ private:
         TrackingClock::time_point joints_updated_at{};
     };
 
+    static bool publishPoseLocked(
+        HandState& state, bool active, const std::array<float, 7>& pose,
+        TrackingClock::time_point now, std::int64_t publishedAtBootNs
+    );
+    static bool publishJointsLocked(
+        HandState& state, bool active, const float* values, std::size_t floatCount,
+        TrackingClock::time_point now
+    );
     static void advance(std::uint64_t& value);
     mutable std::mutex mutex_;
     std::array<HandState, kTrackingHandCount> hands_{};

@@ -77,7 +77,13 @@ bool TrackingHub::publishHandPose(
 ) {
     if (hand >= hands_.size()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
-    auto& state = hands_[hand];
+    return publishPoseLocked(hands_[hand], active, pose, now, publishedAtBootNs);
+}
+
+bool TrackingHub::publishPoseLocked(
+    HandState& state, bool active, const std::array<float, 7>& pose,
+    TrackingClock::time_point now, std::int64_t publishedAtBootNs
+) {
     state.pose_updated_at = now;
     state.published_at_boot_ns = 0;
     advance(state.sequence);
@@ -158,7 +164,13 @@ bool TrackingHub::publishHandJoints(
 ) {
     if (hand >= hands_.size()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
-    auto& state = hands_[hand];
+    return publishJointsLocked(hands_[hand], active, values, floatCount, now);
+}
+
+bool TrackingHub::publishJointsLocked(
+    HandState& state, bool active, const float* values, std::size_t floatCount,
+    TrackingClock::time_point now
+) {
     state.joints_updated_at = now;
     advance(state.sequence);
     advance(state.joints_sequence);
@@ -202,6 +214,22 @@ bool TrackingHub::publishHandJoints(
     state.joints = sanitized;
     state.joints_active = true;
     return true;
+}
+
+bool TrackingHub::publishExternalHandSample(
+    std::size_t hand, bool poseActive, const std::array<float, 7>& pose,
+    bool jointsActive, const float* joints, std::size_t jointFloatCount,
+    TrackingClock::time_point now, std::int64_t publishedAtBootNs
+) {
+    if (hand >= hands_.size()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& state = hands_[hand];
+    if (poseActive && state.pose_active && publishedAtBootNs > 0 &&
+        state.published_at_boot_ns == publishedAtBootNs &&
+        state.joints_active == jointsActive) return true;
+    if (!publishPoseLocked(state, poseActive, pose, now, publishedAtBootNs)) return false;
+    return !poseActive || !jointsActive ||
+        publishJointsLocked(state, true, joints, jointFloatCount, now);
 }
 
 void TrackingHub::clearHandPoses(TrackingClock::time_point now) {
