@@ -39,16 +39,20 @@ A stereo playground, camera-based hand tracking, and an experimental OpenXR runt
 
 | **01 / Stereo Sandbox** | **02 / Camera hand tracking** |
 | --- | --- |
-| [![A glowing Orbits sphere hovering in a stereo Sandbox scene](docs/assets/gallery/sandbox-orbits.webp)](docs/assets/gallery/sandbox-orbits.webp) | [![A violet holographic hand with tracking landmarks](docs/assets/gallery/hand-landmarks.webp)](docs/assets/gallery/hand-landmarks.webp) |
+| [![A glowing Orbits sphere hovering in a stereo Sandbox scene](docs/assets/gallery/blender/sandbox-orbits.webp)](docs/assets/gallery/blender/sandbox-orbits.webp) | [![A violet 3D hand sculpture with tracking landmarks](docs/assets/gallery/blender/hand-landmarks.webp)](docs/assets/gallery/blender/hand-landmarks.webp) |
 | **03 / Controller input** | **04 / OpenXR runtime** |
-| [![Two controller silhouettes with sticks and button clusters](docs/assets/gallery/controller-input.webp)](docs/assets/gallery/controller-input.webp) | [![Three modules showing the XR app, loader and EndXR runtime](docs/assets/gallery/openxr-flow.webp)](docs/assets/gallery/openxr-flow.webp) |
+| [![Two controller silhouettes with sticks and button clusters](docs/assets/gallery/blender/controller-input.webp)](docs/assets/gallery/blender/controller-input.webp) | [![Three modules showing the XR app, loader and EndXR runtime](docs/assets/gallery/blender/openxr-flow.webp)](docs/assets/gallery/blender/openxr-flow.webp) |
 
-Cinematic concept art, not in-app screenshots. Select any panel to view it full-size.
+Rendered in Blender from four editable 3D scenes. These are concepts, not screenshots of the Android app.
+
+[**Download the Blender project**](docs/assets/gallery/blender/NextVRera-XR-Lab.blend?raw=true) · Cameras, lighting and models are included. Select any render to view it full-size.
 
 <details>
 <summary>View the original technical diagrams</summary>
 
 [Stereo Sandbox](docs/assets/gallery/sandbox-orbits.svg) · [Hand landmarks](docs/assets/gallery/hand-landmarks.svg) · [Controller input](docs/assets/gallery/controller-input.svg) · [OpenXR flow](docs/assets/gallery/openxr-flow.svg)
+
+[Previous cinematic gallery](docs/assets/gallery/sandbox-orbits.webp) · [Hand tracking](docs/assets/gallery/hand-landmarks.webp) · [Controllers](docs/assets/gallery/controller-input.webp) · [Runtime](docs/assets/gallery/openxr-flow.webp)
 
 </details>
 
