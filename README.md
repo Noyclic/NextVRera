@@ -1,7 +1,7 @@
 # NextVRera
 
 <p align="center">
-  <img src="docs/assets/nextvrera-hero.svg" alt="NextVRera and the GVXRS virtual reality platform" width="100%" />
+  <img src="docs/assets/nextvrera-hero.svg" alt="NextVRera and GVXRS, with a 3D visor and a phone showing a stereo preview" width="100%" />
 </p>
 
 <p align="center"><strong>Phone-first VR for Android.</strong><br>
