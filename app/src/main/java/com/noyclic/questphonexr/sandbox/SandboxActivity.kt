@@ -112,10 +112,15 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
     private var handLoadComparisonHandler: Handler? = null
     private val cameraExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
+    private var localHandAnalysis: ImageAnalysis? = null
     private var handTracker: HandLandmarkerController? = null
     private var rtmposeLiteRtRunner: RtmposeLiteRtRunner? = null
     @Volatile private var handTrackingStartPending = false
     private var cameraStatusMessage = "Камера рук: запускается"
+    private var localHandTrackingFailed = false
+    private val sandboxCameraPresent by lazy {
+        packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+    }
 
     private lateinit var glView: GLSurfaceView
     private lateinit var renderer: SandboxRenderer
@@ -1348,6 +1353,10 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         dockHud.addView(dockHudText, LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
         ))
+        dockHud.addView(controlButton("Ввод") { showSandboxInputDialog() }.apply {
+            minimumHeight = dp(48)
+            contentDescription = "Источники ввода и помощь с камерой"
+        })
         dockGamePauseButton = controlButton("Пауза") {
             val game = simulation.snapshot().dockGame ?: return@controlButton
             setDockGamePaused(!game.paused)
@@ -1393,6 +1402,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             EndXrHandTrackingService.isRunning()
         ) return
 
+        localHandTrackingFailed = false
         handTrackingStartPending = true
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
@@ -1417,6 +1427,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
                         onFrame = ::onHandFrame,
                         onError = { message ->
                             runOnUiThread {
+                                localHandTrackingFailed = true
                                 cameraStatusMessage = "MediaPipe: " + message
                                 updateStatus()
                             }
@@ -1449,7 +1460,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
                         }
                     }
 
-                provider.unbindAll()
+                localHandAnalysis = analysis
                 provider.bindToLifecycle(this, selector, analysis)
                 handTrackingStartPending = false
                 cameraStatusMessage = if (useFrontCamera) {
@@ -1460,8 +1471,10 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
                 updateStatus()
             } catch (error: Exception) {
                 handTrackingStartPending = false
+                releaseLocalHandAnalysis()
                 handTracker?.close()
                 handTracker = null
+                localHandTrackingFailed = true
                 cameraStatusMessage = "Не удалось запустить камеру рук: " +
                     (error.message ?: "неизвестная ошибка")
                 updateStatus()
@@ -1516,7 +1529,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         if (EndXrHandTrackingService.isRunning()) return
 
         // Transfer CameraX ownership while the Activity is still visible.
-        cameraProvider?.unbindAll()
+        releaseLocalHandAnalysis()
         handTracker?.close()
         handTracker = null
         handTrackingStartPending = false
@@ -2443,7 +2456,22 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             updateStatus()
             return
         }
-        cameraProvider?.unbindAll()
+        restartLocalHandTracking()
+    }
+
+    private fun releaseLocalHandAnalysis() {
+        val analysis = localHandAnalysis ?: return
+        localHandAnalysis = null
+        cameraProvider?.unbind(analysis)
+    }
+
+    private fun restartLocalHandTracking() {
+        // The HUD may be open while the service starts; its retry must never
+        // change ownership or reconfigure the camera used by external games.
+        if (isFinishing || isDestroyed || handTrackingStartPending ||
+            EndXrHandTrackingService.isRunning()
+        ) return
+        releaseLocalHandAnalysis()
         handTracker?.close()
         handTracker = null
         latestHandFrame = HandTrackingFrame(SystemClock.uptimeMillis(), emptyList())
@@ -2681,7 +2709,53 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         updateStatus()
     }
 
-    private fun updateDockGameHud(scene: SandboxSceneSnapshot) {
+    private fun sandboxInputAvailability(scene: SandboxSceneSnapshot): SandboxInputAvailability {
+        val pads = controllerSnapshots
+        val hasAssignedPad = pads.any { pad ->
+            pad.mapToBothHands || (pad.hand != null &&
+                pad.hand != com.noyclic.questphonexr.tracking.HandSide.UNKNOWN)
+        }
+        val backgroundOwnsCamera = EndXrHandTrackingService.isRunning()
+        return SandboxInputFacts(
+            cameraHands = scene.leftHand.cameraTracked || scene.rightHand.cameraTracked,
+            assignedGamepad = hasAssignedPad,
+            unassignedGamepad = pads.isNotEmpty() && !hasAssignedPad,
+            cameraPermission = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED,
+            cameraPresent = sandboxCameraPresent,
+            localStarting = handTrackingStartPending,
+            localFailure = localHandTrackingFailed,
+            backgroundOwnsCamera = backgroundOwnsCamera,
+            backgroundStatus = EndXrHandTrackingService.diagnosticState()
+        ).resolve()
+    }
+
+    private fun showSandboxInputDialog() {
+        val availability = sandboxInputAvailability(simulation.snapshot())
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Ввод песочницы")
+            .setMessage("${availability.source.label}\n\n${availability.status.hint}")
+            .setNeutralButton("К настройкам") { _, _ ->
+                setSandboxSettingsVisible(true)
+                updateStatus()
+            }
+        if (availability.action == SandboxInputAction.NONE) {
+            dialog.setPositiveButton("Закрыть", null)
+        } else {
+            dialog.setNegativeButton("Позже", null)
+            dialog.setPositiveButton(availability.action.label) { _, _ ->
+                // Recheck because camera ownership and permission can change while the dialog is open.
+                when (sandboxInputAvailability(simulation.snapshot()).action) {
+                    SandboxInputAction.REQUEST_PERMISSION -> cameraPermission.launch(Manifest.permission.CAMERA)
+                    SandboxInputAction.RETRY_LOCAL -> restartLocalHandTracking()
+                    SandboxInputAction.NONE -> updateStatus()
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun updateDockGameHud(scene: SandboxSceneSnapshot, input: SandboxInputAvailability) {
         val game = scene.dockGame
         val visible = game != null && !sandboxBrowserVisible && browserSettingsPanel?.visibility != View.VISIBLE
         dockGameHud?.visibility = if (visible) View.VISIBLE else View.GONE
@@ -2699,7 +2773,12 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         }
         val firstLine = if (game.completed) "ОРБИТЫ · ФИНИШ" else "ОРБИТЫ"
         val best = game.sessionBestMisses?.let { " · рекорд: $it" }.orEmpty()
-        val label = "$firstLine · ${game.delivered}/${game.goal} · промахи: ${game.misses}$best\n$action"
+        val inputLabel = if (input.source == SandboxInputSource.NONE && !game.paused && !game.completed) {
+            "${input.source.label} · ${input.status.summary}"
+        } else {
+            "${input.source.label} · $action"
+        }
+        val label = "$firstLine · ${game.delivered}/${game.goal} · промахи: ${game.misses}$best\n$inputLabel"
         dockGameHudText?.let { if (it.text != label) it.text = label }
         val pauseLabel = if (game.paused) "Продолжить" else "Пауза"
         dockGamePauseButton?.let {
@@ -2756,7 +2835,10 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         updateStatus()
     }
 
-    private fun statusText(scene: SandboxSceneSnapshot = simulation.snapshot()): String {
+    private fun statusText(
+        scene: SandboxSceneSnapshot = simulation.snapshot(),
+        input: SandboxInputAvailability = sandboxInputAvailability(scene)
+    ): String {
         val controllers = controllerSnapshots
         val leftConnected = controllers.any {
             it.hand == com.noyclic.questphonexr.tracking.HandSide.LEFT || it.mapToBothHands
@@ -2817,6 +2899,9 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             append('×').append(effectiveCameraHeightPx())
             append(" · ").append(handTrackingPreset.maxTrackedHands).append(" рук · MediaPipe ")
                 .append(inferenceRateLabel)
+            append('\n')
+            append("Ввод: ").append(input.source.label)
+            if (input.status != SandboxInputStatus.READY) append(" · ").append(input.status.summary)
             append('\n')
             append(cameraStatusMessage).append(" · рук: ").append(diagnosticHandFrame.handCount)
             append('\n')
@@ -2895,8 +2980,9 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
 
     private fun updateStatus() {
         val scene = simulation.snapshot()
-        if (::statusView.isInitialized) statusView.text = statusText(scene)
-        updateDockGameHud(scene)
+        val input = sandboxInputAvailability(scene)
+        if (::statusView.isInitialized) statusView.text = statusText(scene, input)
+        updateDockGameHud(scene, input)
 
         val running = EndXrHandTrackingService.isRunning()
         val state = EndXrHandTrackingService.diagnosticState()
@@ -3084,7 +3170,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         rtmposeLiteRtRunner?.close()
         rtmposeLiteRtRunner = null
         if (!EndXrHandTrackingService.isRunning()) {
-            cameraProvider?.unbindAll()
+            releaseLocalHandAnalysis()
             handTracker?.close()
         }
         cameraExecutor.shutdown()
