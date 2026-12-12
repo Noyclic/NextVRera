@@ -1,5 +1,7 @@
 # NextVRera
 
+**English** · [Русский](README.ru.md) · [Español](README.es.md)
+
 <p align="center">
   <img src="docs/assets/nextvrera-hero.svg" alt="NextVRera and GVXRS, with a 3D visor and a phone showing a stereo preview" width="100%" />
 </p>
