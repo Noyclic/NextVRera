@@ -81,6 +81,17 @@ The APK analyzer performs static inspection: it looks for engine and XR-related 
 
 Likewise, the current hand-pose output is an estimate derived from the camera image and MediaPipe landmarks. It must not be confused with calibrated, tracked 6DoF controllers or the OpenXR hand-tracking extension.
 
+## Installing test updates
+
+Use the verified `NextVRera-signed-test-apk` artifact from a successful Android
+CI run. Keep the existing app installed when both packages have the same
+application ID and signing certificate. A build installed with a different
+debug key needs a one-time migration; export anything you need before deleting
+it, because uninstalling removes local app data. Do not mix the signed test
+channel with ordinary `QuestPhoneXR-debug-apk` builds.
+The signed delivery artifacts are verified separately from the emulator's
+Gradle debug builds.
+
 ## How the project is organized
 
 - **Android app:** the user interface, library, Sandbox, camera and device diagnostics.

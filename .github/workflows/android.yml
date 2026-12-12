@@ -168,6 +168,9 @@ jobs:
       - name: Build isolated Qualcomm LiteRT DSP probe APK
         run: gradle --no-daemon :litert-dsp-probe:assembleDebug
 
+      - name: Test persistent APK certificate verification
+        run: bash .github/scripts/test-persistent-test-apk-verification.sh
+
       - name: Sign installable test builds with the persistent key
         id: test-signing
         if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dot/nextvrera-night-cycle-20261211')
@@ -191,18 +194,21 @@ jobs:
           app="app/build/outputs/apk/debug/app-debug.apk"
           probe="runtime-client-probe/build/outputs/apk/debug/runtime-client-probe-debug.apk"
 
+          # connectedDebugAndroidTest can repackage build/outputs with a runner-local
+          # debug key. Keep the distributable signed bytes outside every Gradle output.
+          stage="ci-delivery/signed"
+          mkdir -p "$stage"
           for apk in "$app" "$probe"; do
             "$apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias nextvrera-test \
               --ks-pass env:NEXTVRERA_TEST_KEYSTORE_PASSWORD --v4-signing-enabled false \
-              --out "$apk.signed" "$apk"
-            "$apksigner" verify --print-certs "$apk.signed" > "$apk.cert"
+              --out "$stage/$(basename "$apk")" "$apk"
           done
-          app_cert="$(awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}' "$app.cert")"
-          probe_cert="$(awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}' "$probe.cert")"
-          [[ "$app_cert" =~ ^[0-9a-f]{64}$ && "$app_cert" == "$probe_cert" ]]
-          mv -- "$app.signed" "$app"
-          mv -- "$probe.signed" "$probe"
+          app_cert="$("$apksigner" verify --print-certs "$stage/app-debug.apk" |
+            awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')"
+          bash .github/scripts/verify-persistent-test-apks.sh "$apksigner" "$app_cert" \
+            "$stage/app-debug.apk" "$stage/runtime-client-probe-debug.apk"
           echo "Persistent test certificate SHA-256: $app_cert"
+          echo "certificate_sha256=$app_cert" >> "$GITHUB_OUTPUT"
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
       - name: Validate APK package and required payload
@@ -262,6 +268,19 @@ jobs:
           script: |
             bash .github/scripts/run-android-emulator-smoke.sh
 
+      - name: Reverify staged signed APKs before upload
+        id: verify-staged-apks
+        if: always() && !cancelled() && steps.test-signing.outputs.signed == 'true'
+        env:
+          EXPECTED_TEST_CERT_SHA256: ${{ steps.test-signing.outputs.certificate_sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p ci-results
+          bash .github/scripts/verify-persistent-test-apks.sh \
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" "$EXPECTED_TEST_CERT_SHA256" \
+            ci-delivery/signed/app-debug.apk ci-delivery/signed/runtime-client-probe-debug.apk |
+            tee ci-results/persistent-test-signing.txt
+
       - name: Upload emulator screenshots, logs and test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -281,11 +300,14 @@ jobs:
           retention-days: 14
 
       - name: Upload external runtime client probe APK
-        if: always() && !cancelled() && steps.test-signing.outcome != 'failure' && hashFiles('runtime-client-probe/build/outputs/apk/debug/runtime-client-probe-debug.apk') != ''
+        if: >-
+          always() && !cancelled() && steps.test-signing.outcome != 'failure' &&
+          ((steps.test-signing.outputs.signed == 'true' && steps.verify-staged-apks.outcome == 'success') ||
+           (steps.test-signing.outputs.signed != 'true' && hashFiles('runtime-client-probe/build/outputs/apk/debug/runtime-client-probe-debug.apk') != ''))
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.test-signing.outputs.signed == 'true' && 'NextVRera-signed-external-client-probe-apk' || 'QuestPhoneXR-external-client-probe-apk' }}
-          path: runtime-client-probe/build/outputs/apk/debug/runtime-client-probe-debug.apk
+          path: ${{ steps.test-signing.outputs.signed == 'true' && 'ci-delivery/signed/runtime-client-probe-debug.apk' || 'runtime-client-probe/build/outputs/apk/debug/runtime-client-probe-debug.apk' }}
           if-no-files-found: warn
           retention-days: 14
 
@@ -311,11 +333,14 @@ jobs:
       # whenever the build and validation steps produced it, even if the
       # later connected-device smoke test fails.
       - name: Upload debug APK
-        if: always() && !cancelled() && steps.test-signing.outcome != 'failure' && hashFiles('app/build/outputs/apk/debug/app-debug.apk') != ''
+        if: >-
+          always() && !cancelled() && steps.test-signing.outcome != 'failure' &&
+          ((steps.test-signing.outputs.signed == 'true' && steps.verify-staged-apks.outcome == 'success') ||
+           (steps.test-signing.outputs.signed != 'true' && hashFiles('app/build/outputs/apk/debug/app-debug.apk') != ''))
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.test-signing.outputs.signed == 'true' && 'NextVRera-signed-test-apk' || 'QuestPhoneXR-debug-apk' }}
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.test-signing.outputs.signed == 'true' && 'ci-delivery/signed/app-debug.apk' || 'app/build/outputs/apk/debug/app-debug.apk' }}
           if-no-files-found: error
           retention-days: 14
 
