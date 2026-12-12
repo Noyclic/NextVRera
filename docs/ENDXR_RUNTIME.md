@@ -207,6 +207,8 @@ The shell's return/relaunch action is user-triggered. It never force-stops the g
 
 When the APK manager is opened from the Shell, it receives an explicit return-to-shell navigation flag and labels its back action accordingly. After a game returns and the user dismisses the launch diagnostic, the manager finishes so Android reveals the Shell beneath it. When APK management is opened from Game Library, no such flag is set; the manager keeps its library parent and does not unexpectedly redirect home.
 
+The APK manager report now separates accepted Android dispatch, the manager's own pause/stop/resume timing, and independently confirmed EndXR lifecycle. A prompt return with no new EndXR event narrows the observed outcome, but does not distinguish an early Unity exit from a different/unreached XR provider. No foreign process exit reason or Unity log is inferred.
+
 On every Shell resume, its home ScrollView returns to the top. This keeps the home actions immediately visible after returning from the secondary Mode Selector, APK management, or a third-party game task; it does not change task ownership or launch behavior.
 
 The emulator navigation smoke test now treats the stable accessibility description nextvrera:quest-apk-import as the contract for the APK import action, rather than coupling the test to a Russian display label that may be revised.

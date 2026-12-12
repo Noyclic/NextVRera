@@ -60,6 +60,7 @@ class ApkImportActivity : ComponentActivity() {
     private val pendingAuditIds = mutableSetOf<String>()
     private val launchDiagnosticExport by viewModels<LaunchDiagnosticExportState>()
     private var pendingLaunchReport: String? = null
+    private var androidLaunchObservation: AndroidLaunchObservation? = null
     private var pendingLaunchTitle: String = "Диагностика запуска Quest APK"
     private var awaitingBrokerReturnForEndXrId: String? = null
     private var pendingCameraLaunch: PendingEndXrLaunch? = null
@@ -192,11 +193,15 @@ class ApkImportActivity : ComponentActivity() {
         val report = pendingLaunchReport
         if (report != null) {
             pendingLaunchReport = null
+            val androidEvidence = androidLaunchObservation?.onResume(SystemClock.uptimeMillis())
+            androidLaunchObservation = null
+            val updatedReport = report + androidEvidence?.toReportText().orEmpty()
             val expectedPackage = pendingRuntimeTelemetryPackage
             if (expectedPackage != null) {
                 pollRuntimeTelemetryAfterReturn(
                     title = pendingLaunchTitle,
-                    report = report,
+                    report = updatedReport,
+                    androidEvidence = androidEvidence,
                     expectedPackage = expectedPackage,
                     baselineSequence = pendingRuntimeTelemetryBaselineSequence,
                     generation = runtimeTelemetryCheckGeneration,
@@ -205,7 +210,7 @@ class ApkImportActivity : ComponentActivity() {
             } else {
                 // Ordinary Android launches do not grant EndXR runtime telemetry.
                 // Do not make their return path wait for an event it cannot receive.
-                showLaunchDiagnostic(pendingLaunchTitle, report)
+                showLaunchDiagnostic(pendingLaunchTitle, updatedReport, androidEvidence = androidEvidence)
             }
         }
 
@@ -247,7 +252,13 @@ class ApkImportActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        androidLaunchObservation?.onPause(SystemClock.uptimeMillis())
+        super.onPause()
+    }
+
     override fun onStop() {
+        androidLaunchObservation?.onStop(SystemClock.uptimeMillis())
         launchVerificationGeneration++
         super.onStop()
     }
@@ -784,6 +795,7 @@ class ApkImportActivity : ComponentActivity() {
                 "Android принял запрос startActivity.", installedIdentity = identity
             )
             startActivity(launchIntent)
+            androidLaunchObservation = AndroidLaunchObservation(SystemClock.uptimeMillis())
             val message = when {
                 identity.status == InstalledApkIdentityStatus.DIFFERENT_BASE ->
                     "Android открыл установленную сборку. Её base APK отличается от импортированного."
@@ -796,6 +808,7 @@ class ApkImportActivity : ComponentActivity() {
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }.onFailure { error ->
             pendingLaunchReport = null
+            androidLaunchObservation = null
             val message = error.message ?: error.javaClass.simpleName
             val report = buildLaunchReport(
                 info, assessment, brokerReport, true, ipcGranted,
@@ -1421,6 +1434,7 @@ class ApkImportActivity : ComponentActivity() {
             ) + launchDetails
             updateEndXrPrepStep("launch", "Передаём запрос запуска в Android…")
             startActivity(launchIntent)
+            androidLaunchObservation = AndroidLaunchObservation(SystemClock.uptimeMillis())
             updateEndXrPrepStep(
                 "launch",
                 "Android принял startActivity для " + info.displayName + ".",
@@ -1446,6 +1460,7 @@ class ApkImportActivity : ComponentActivity() {
                 0xFFFFD28A.toInt()
             )
             pendingLaunchReport = null
+            androidLaunchObservation = null
             runtimeTelemetryCheckGeneration += 1L
             pendingRuntimeTelemetryPackage = null
             pendingRuntimeTelemetryBaselineSequence = null
@@ -1541,6 +1556,7 @@ class ApkImportActivity : ComponentActivity() {
     private fun pollRuntimeTelemetryAfterReturn(
         title: String,
         report: String,
+        androidEvidence: AndroidLaunchObservation.Evidence?,
         expectedPackage: String,
         baselineSequence: Long?,
         generation: Long,
@@ -1577,6 +1593,7 @@ class ApkImportActivity : ComponentActivity() {
                 pollRuntimeTelemetryAfterReturn(
                     title,
                     report,
+                    androidEvidence,
                     expectedPackage,
                     baselineSequence,
                     generation,
@@ -1594,7 +1611,7 @@ class ApkImportActivity : ComponentActivity() {
             trace,
             traceConsentGranted = pendingRuntimeTraceGranted
         )
-        showLaunchDiagnostic(title, report + telemetryReport, capture, trace)
+        showLaunchDiagnostic(title, report + telemetryReport, capture, trace, androidEvidence)
         pendingRuntimeTelemetryPackage = null
         pendingRuntimeTelemetryBaselineSequence = null
         pendingRuntimeTraceGranted = false
@@ -1716,7 +1733,8 @@ class ApkImportActivity : ComponentActivity() {
         title: String,
         report: String,
         capture: EndXrLaunchCapture? = null,
-        traceJsonLines: String = ""
+        traceJsonLines: String = "",
+        androidEvidence: AndroidLaunchObservation.Evidence? = null
     ) {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1758,6 +1776,12 @@ class ApkImportActivity : ComponentActivity() {
             captureExplanation,
             12f, 0xFFD0D7E2.toInt()
         ).apply { setPadding(0, 0, 0, dp(10)) })
+        androidEvidence?.let { evidence ->
+            content.addView(text("ПЕРЕХОД МЕЖДУ ПРИЛОЖЕНИЯМИ", 12f, Color.WHITE, Typeface.BOLD))
+            content.addView(text(evidence.displayText(), 12f, 0xFFD0D7E2.toInt()).apply {
+                setPadding(0, dp(4), 0, dp(10))
+            })
+        }
         content.addView(text(report, 10f, 0xFFB8C2D0.toInt()))
         val scroll = ScrollView(this).apply { addView(content); isFillViewport = true }
         val dialog = AlertDialog.Builder(this)
