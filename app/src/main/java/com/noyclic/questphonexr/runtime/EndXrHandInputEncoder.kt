@@ -63,6 +63,8 @@ internal object EndXrHandInputEncoder {
         fun matches(nextTrackingId: Long, nextTimestampMs: Long): Boolean =
             trackingId == nextTrackingId && sampleTimestampMs == nextTimestampMs
 
+        fun owns(nextTrackingId: Long): Boolean = trackingId == nextTrackingId
+
         fun value(): EncodedHand = encoded
 
         fun store(nextTrackingId: Long, nextTimestampMs: Long, value: EncodedHand) {
@@ -97,15 +99,8 @@ internal object EndXrHandInputEncoder {
 
     @Synchronized
     fun encode(frame: HandTrackingFrame): EndXrEncodedHandInput {
-        var left: TrackedHand? = null
-        var right: TrackedHand? = null
-        for (hand in frame.hands) {
-            when (hand.side) {
-                HandSide.LEFT -> left = hand
-                HandSide.RIGHT -> right = hand
-                HandSide.UNKNOWN -> Unit
-            }
-        }
+        val left = selectHand(frame, HandSide.LEFT, leftSampleCache)
+        val right = selectHand(frame, HandSide.RIGHT, rightSampleCache)
 
         val leftEncoded = encodeHand(
             left, leftDepthEstimator, leftSkeletonReconstructor, leftOrientationFilter,
@@ -145,6 +140,38 @@ internal object EndXrHandInputEncoder {
     }
 
     /**
+     * Handedness can briefly collide when hands overlap. Preserve the incumbent
+     * only inside the existing visibility window. Never fill a slot by list
+     * order or copy the other hand into it to disguise missing data.
+     */
+    private fun selectHand(
+        frame: HandTrackingFrame,
+        side: HandSide,
+        cache: EncodedHandSampleCache
+    ): TrackedHand? {
+        var freshCandidate: TrackedHand? = null
+        var freshIncumbent: TrackedHand? = null
+        var claimCount = 0
+        var incumbentClaims = 0
+        for (hand in frame.hands) {
+            if (hand.side != side) continue
+            claimCount++
+            val isIncumbent = cache.owns(hand.trackingId)
+            if (isIncumbent) incumbentClaims++
+            if (hand.rawTimestampMs >= 0L &&
+                frame.timestampMs - hand.rawTimestampMs !in 0L..MAX_CACHED_SAMPLE_AGE_MS
+            ) continue
+            freshCandidate = hand
+            if (isIncumbent) freshIncumbent = hand
+        }
+        return when {
+            claimCount == 1 -> freshCandidate
+            incumbentClaims == 1 -> freshIncumbent
+            else -> null
+        }
+    }
+
+    /**
      * Camera hands supply pinch trigger and continuous 0..1 finger-closure grasp.
      * Stick axes and physical face buttons remain neutral, not fabricated.
      */
@@ -175,24 +202,14 @@ internal object EndXrHandInputEncoder {
 
         val sampleTimestampMs = hand.rawTimestampMs.takeIf { it >= 0L } ?: timestampMs
         if (sampleCache.matches(hand.trackingId, sampleTimestampMs)) {
-            val sampleAgeMs = timestampMs - sampleTimestampMs
-            if (sampleAgeMs in 0L..MAX_CACHED_SAMPLE_AGE_MS) {
-                // A temporary detector miss can expose the last raw sample again.
-                // Reuse its encoded pose/joints instead of feeding the same timestamp
-                // into temporal filters, which would otherwise reset their history.
-                return sampleCache.value()
-            }
-
-            // Keep the expired key as a tombstone so the same stale observation
-            // cannot be treated as fresh again on the next encoder call.
-            sampleCache.store(hand.trackingId, sampleTimestampMs, EncodedHand.EMPTY)
-            skeletonReconstructor.reset()
-            orientationFilter.reset()
-            rootPositionFilter.reset()
-            depthEstimator.reset()
-            return EncodedHand.EMPTY
+            // A short detector miss can expose the same raw sample again.
+            // Reuse pose/joints instead of advancing the filters with a duplicate.
+            return sampleCache.value()
         }
 
+        // Position/orientation/joint filters already key on trackingId, but
+        // monocular depth uses only time. A new identity needs its own depth.
+        if (!sampleCache.owns(hand.trackingId)) depthEstimator.reset()
         val encoded = encodeHandFresh(
             hand, depthEstimator, skeletonReconstructor, orientationFilter,
             rootPositionFilter, timestampMs
