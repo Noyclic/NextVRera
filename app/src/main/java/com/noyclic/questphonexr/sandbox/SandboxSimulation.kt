@@ -257,7 +257,8 @@ data class SandboxDockSnapshot(
     val aligned: Boolean,
     val feedback: SandboxDockFeedback,
     /** Lowest miss count from a finished run in this simulation session. */
-    val sessionBestMisses: Int? = null
+    val sessionBestMisses: Int? = null,
+    val paused: Boolean = false
 ) {
     val completed: Boolean get() = delivered >= goal
 }
@@ -340,6 +341,7 @@ class SandboxSimulation {
     private var nextObjectId = 1
     private var score = 0
     private var dockGameActive = false
+    private var dockGamePaused = false
     private var dockMisses = 0
     private var dockSessionBestMisses: Int? = null
     private var dockWaitForLeftRelease = false
@@ -354,6 +356,7 @@ class SandboxSimulation {
     @Synchronized
     fun reset() {
         dockGameActive = false
+        dockGamePaused = false
         dockMisses = 0
         dockWaitForLeftRelease = false
         dockWaitForRightRelease = false
@@ -419,6 +422,19 @@ class SandboxSimulation {
         dockWaitForLeftRelease = waitLeft
         dockWaitForRightRelease = waitRight
         resetDockRound()
+    }
+
+    @Synchronized
+    fun setDockGamePaused(paused: Boolean) {
+        if (!dockGameActive || score >= DOCK_POSITIONS.size || paused == dockGamePaused) return
+        if (paused) {
+            dockWaitForLeftRelease = dockWaitForLeftRelease || leftGrabbing
+            dockWaitForRightRelease = dockWaitForRightRelease || rightGrabbing
+            cancelDockGrab()
+            leftGrabbing = false
+            rightGrabbing = false
+        }
+        dockGamePaused = paused
     }
 
     @Synchronized
@@ -567,9 +583,14 @@ class SandboxSimulation {
         }
         // An absent hand or browser interception isn't an observed release.
         if (dockGameActive && !browserInteractionMode) {
-            if (left.connected && !left.grabbing) dockWaitForLeftRelease = false
-            if (right.connected && !right.grabbing) dockWaitForRightRelease = false
+            if (left.connected && (dockGamePaused || !left.grabbing)) {
+                dockWaitForLeftRelease = left.grabbing
+            }
+            if (right.connected && (dockGamePaused || !right.grabbing)) {
+                dockWaitForRightRelease = right.grabbing
+            }
         }
+        if (dockGamePaused) return
         updateGrab(
             HandSide.LEFT, left.grabbing && !dockWaitForLeftRelease, interactionPlane(leftGrabAnchor), dt,
             left.trackingLost || (dockGameActive && (!left.connected || browserInteractionMode)),
@@ -624,7 +645,8 @@ class SandboxSimulation {
                     misses = dockMisses,
                     aligned = objects.any { it.heldBy != null && isInDock(it.position) },
                     feedback = dockFeedback,
-                    sessionBestMisses = dockSessionBestMisses
+                    sessionBestMisses = dockSessionBestMisses,
+                    paused = dockGamePaused
                 )
             } else null
         )

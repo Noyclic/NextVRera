@@ -142,6 +142,51 @@ class SandboxDockGameTest {
         assertEquals(1, scene.snapshot().score)
     }
 
+    @Test fun pauseCancelsAlignedGrabAndKeepsProgressUntilExplicitResume() {
+        val scene = SandboxSimulation()
+        scene.startDockGame()
+        missAtFirstDock(scene)
+        deliverAtCurrentDock(scene)
+        val dock = scene.snapshot().objects.single { it.type == SandboxObjectType.TARGET }.position
+        scene.update(listOf(right(grip = true)), 0.02f)
+        scene.update(listOf(right(grip = true, dock)), 0.02f)
+        assertTrue(scene.snapshot().dockGame!!.aligned)
+
+        scene.setDockGamePaused(true)
+        assertTrue(scene.snapshot().dockGame!!.paused)
+        assertEquals(0, scene.snapshot().grabbedObjectCount)
+        assertFalse(scene.snapshot().dockGame!!.aligned)
+        scene.update(listOf(right(grip = true)), 0.02f)
+        assertEquals(0, scene.snapshot().grabbedObjectCount)
+        assertEquals(1, scene.snapshot().dockGame!!.delivered)
+        assertEquals(1, scene.snapshot().dockGame!!.misses)
+
+        scene.setDockGamePaused(false)
+        assertFalse(scene.snapshot().dockGame!!.paused)
+        scene.update(listOf(right(grip = true)), 0.02f)
+        assertEquals(0, scene.snapshot().grabbedObjectCount)
+        scene.update(listOf(right(grip = false)), 0.02f)
+        deliverAtCurrentDock(scene)
+        assertEquals(2, scene.snapshot().dockGame!!.delivered)
+        assertEquals(1, scene.snapshot().dockGame!!.misses)
+    }
+
+    @Test fun inactiveOrFinishedGamesCannotEnterPause() {
+        val scene = SandboxSimulation()
+        scene.setDockGamePaused(true)
+        assertNull(scene.snapshot().dockGame)
+        scene.startDockGame()
+        scene.setDockGamePaused(true)
+        scene.startDockGame()
+        assertFalse(scene.snapshot().dockGame!!.paused)
+        repeat(5) { deliverAtCurrentDock(scene) }
+        scene.setDockGamePaused(true)
+        assertFalse(scene.snapshot().dockGame!!.paused)
+        assertTrue(scene.snapshot().dockGame!!.completed)
+        scene.reset()
+        assertNull(scene.snapshot().dockGame)
+    }
+
     private fun missAtFirstDock(scene: SandboxSimulation) {
         scene.update(listOf(right(grip = true)), 0.02f)
         scene.update(listOf(right(grip = false)), 0.02f)

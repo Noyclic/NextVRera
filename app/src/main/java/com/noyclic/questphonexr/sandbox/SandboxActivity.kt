@@ -125,6 +125,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
     private var dockGameHud: View? = null
     private var dockGameHudText: TextView? = null
     private var dockGameRestartButton: Button? = null
+    private var dockGamePauseButton: Button? = null
     private var restoreSettingsAfterBrowser = false
     private var sandboxBrowserVisible = false
     private var lastBrowserTextureUpdateMs = 0L
@@ -1344,19 +1345,36 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             setPadding(0, dp(4), dp(8), dp(4))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        dockHud.addView(dockHudText)
+        dockHud.addView(dockHudText, LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+        ))
+        dockGamePauseButton = controlButton("Пауза") {
+            val game = simulation.snapshot().dockGame ?: return@controlButton
+            setDockGamePaused(!game.paused)
+        }.apply {
+            minimumHeight = dp(48)
+            dockHud.addView(this)
+        }
         dockGameRestartButton = controlButton("Заново") { startDockGame(restart = true) }.apply {
+            minimumHeight = dp(48)
             contentDescription = "Начать Орбиты заново"
             dockHud.addView(this)
         }
-        dockHud.addView(controlButton("Свободный режим") { resetScene() })
+        dockHud.addView(controlButton("Физика") { returnToFreePhysics() }.apply {
+            minimumHeight = dp(48)
+            contentDescription = "Вернуться к свободной физике и настройкам"
+        })
         dockGameHud = dockHud
         dockGameHudText = dockHudText
         root.addView(dockHud, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply { topMargin = dp(8) })
+        ).apply {
+            topMargin = dp(8)
+            marginStart = dp(12)
+            marginEnd = dp(12)
+        })
 
         root.addView(
             controlButton("Выйти из песочницы") { finish() },
@@ -2596,6 +2614,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
     }
 
     private fun setSandboxSettingsVisible(visible: Boolean) {
+        if (visible) simulation.setDockGamePaused(true)
         browserSettingsPanel?.visibility = if (visible) View.VISIBLE else View.GONE
         sandboxSettingsToggle?.let { button ->
             button.text = if (visible) "Скрыть настройки" else "Показать настройки"
@@ -2607,10 +2626,47 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         AlertDialog.Builder(this)
             .setTitle("Игры в песочнице")
             .setItems(arrayOf("Орбиты · пять доставок", "Свободная физика")) { _, which ->
-                if (which == 0) startDockGame() else resetScene()
+                if (which == 0) showDockGameInstructions() else returnToFreePhysics()
             }
             .setNegativeButton("Закрыть", null)
             .show()
+    }
+
+    private fun showDockGameInstructions() {
+        val game = simulation.snapshot().dockGame
+        val canResume = game != null && !game.completed
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Орбиты · пять доставок")
+            .setMessage(
+                "Возьми золотой шар щипком или курком. " +
+                    "На геймпаде наведи курсор стиком. " +
+                    "Поднеси шар к кольцу и отпусти, когда кольцо станет зелёным.\n\n" +
+                    "Доставь пять шаров. На паузе прогресс сохраняется, а удерживаемый шар возвращается."
+            )
+            .setNegativeButton("К играм") { _, _ -> showGameSelectionDialog() }
+        if (canResume) {
+            dialog.setPositiveButton("Продолжить") { _, _ ->
+                setSandboxSettingsVisible(false)
+                setDockGamePaused(false)
+            }
+            dialog.setNeutralButton("Заново") { _, _ -> startDockGame(restart = true) }
+        } else {
+            dialog.setPositiveButton("Играть") { _, _ -> startDockGame() }
+        }
+        dialog.show()
+    }
+
+    private fun setDockGamePaused(paused: Boolean) {
+        simulation.setDockGamePaused(paused)
+        glView.queueEvent { renderer.updateScene(simulation.snapshot()) }
+        glView.requestRender()
+        updateStatus()
+    }
+
+    private fun returnToFreePhysics() {
+        resetScene()
+        setSandboxSettingsVisible(true)
+        updateStatus()
     }
 
     private fun startDockGame(restart: Boolean = false) {
@@ -2623,10 +2679,6 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         }
         glView.requestRender()
         updateStatus()
-        if (!restart) {
-            Toast.makeText(this, "Поднеси золотой шар к кольцу. Когда оно станет зелёным, отпусти щипок или курок.",
-                Toast.LENGTH_LONG).show()
-        }
     }
 
     private fun updateDockGameHud(scene: SandboxSceneSnapshot) {
@@ -2637,6 +2689,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         val action = when {
             game.completed && game.misses == 0 -> "Идеальный рейс!"
             game.completed -> "Все шары доставлены!"
+            game.paused -> "На паузе · прогресс сохранён"
             game.aligned -> "Отпусти шар"
             scene.grabbedObjectCount > 0 -> "Поднеси шар к кольцу"
             game.feedback == SandboxDockFeedback.MISSED -> "Мимо кольца, попробуй ещё"
@@ -2648,6 +2701,11 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         val best = game.sessionBestMisses?.let { " · рекорд: $it" }.orEmpty()
         val label = "$firstLine · ${game.delivered}/${game.goal} · промахи: ${game.misses}$best\n$action"
         dockGameHudText?.let { if (it.text != label) it.text = label }
+        val pauseLabel = if (game.paused) "Продолжить" else "Пауза"
+        dockGamePauseButton?.let {
+            it.visibility = if (game.completed) View.GONE else View.VISIBLE
+            if (it.text != pauseLabel) it.text = pauseLabel
+        }
         val restartLabel = if (game.completed) "Ещё раз" else "Заново"
         dockGameRestartButton?.let { if (it.text != restartLabel) it.text = restartLabel }
     }
