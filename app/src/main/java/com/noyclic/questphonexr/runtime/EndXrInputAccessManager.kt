@@ -7,7 +7,6 @@ import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
-import java.util.concurrent.ConcurrentHashMap
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -160,29 +159,22 @@ class EndXrInputAccessManager(context: Context) {
             requireRuntimeTelemetry -> "telemetry"
             else -> "input"
         }
-        val now = SystemClock.elapsedRealtime()
-        val cached = CALLER_ACCESS_CACHE[cacheKey]
-        if (cached != null) {
-            val maxAgeMs = if (cached.allowed) 5_000L else 1_000L
-            if (now - cached.checkedAtElapsedMs in 0L..maxAgeMs) return cached.allowed
+        return CALLER_ACCESS_CACHE.check(cacheKey, SystemClock.elapsedRealtime()) {
+            val packageUid = runCatching {
+                packageManager.getApplicationInfo(packageName, 0).uid
+            }.getOrNull()
+            val client = if (packageUid == callingUid) {
+                installedLaunchableClient(packageName)
+            } else {
+                null
+            }
+            client != null && when {
+                requireRuntimeFrameSignal -> isRuntimeFrameSignalAuthorized(client)
+                requireRuntimeTrace -> isRuntimeTraceAuthorized(client)
+                requireRuntimeTelemetry -> isRuntimeTelemetryAuthorized(client)
+                else -> isAuthorized(client)
+            }
         }
-
-        val packageUid = runCatching {
-            packageManager.getApplicationInfo(packageName, 0).uid
-        }.getOrNull()
-        val client = if (packageUid == callingUid) {
-            installedLaunchableClient(packageName)
-        } else {
-            null
-        }
-        val allowed = client != null && when {
-            requireRuntimeFrameSignal -> isRuntimeFrameSignalAuthorized(client)
-            requireRuntimeTrace -> isRuntimeTraceAuthorized(client)
-            requireRuntimeTelemetry -> isRuntimeTelemetryAuthorized(client)
-            else -> isAuthorized(client)
-        }
-        CALLER_ACCESS_CACHE[cacheKey] = CachedCallerAuthorization(allowed, now)
-        return allowed
     }
 
     /**
@@ -269,19 +261,9 @@ class EndXrInputAccessManager(context: Context) {
                             runtimeFrameSignalGranted = existingApproval?.runtimeFrameSignalGranted == true
                         )
                 )
-            } catch (error: Throwable) {
-                runCatching {
-                    appContext.revokeUriPermission(
-                        client.packageName,
-                        INPUT_URI,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                    appContext.revokeUriPermission(
-                        client.packageName,
-                        RUNTIME_EVENT_URI,
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    )
-                }
+            } catch (error: Exception) {
+                val cleanupFailure = revokeApprovalAndScopes(client.packageName)
+                if (cleanupFailure != null && cleanupFailure !== error) error.addSuppressed(cleanupFailure)
                 throw error
             }
         }
@@ -292,17 +274,13 @@ class EndXrInputAccessManager(context: Context) {
     fun revoke(packageName: String): Boolean {
         if (!EndXrInputGrantCodec.isValidPackageName(packageName)) return false
         synchronized(GRANT_STATE_LOCK) {
-            appContext.revokeUriPermission(
-                packageName,
-                INPUT_URI,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-            appContext.revokeUriPermission(
-                packageName,
-                RUNTIME_EVENT_URI,
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-            writeRecords(readRecords().filterNot { it.packageName == packageName })
+            val scopeFailure = revokeApprovalAndScopes(packageName)
+            if (scopeFailure != null) {
+                throw IllegalStateException(
+                    "NextVRera сняла согласие, но Android не подтвердил очистку обоих разрешений.",
+                    scopeFailure
+                )
+            }
         }
         return true
     }
@@ -323,26 +301,33 @@ class EndXrInputAccessManager(context: Context) {
         EndXrInputGrantCodec.decode(preferences.getStringSet(KEY_GRANTS, null))
 
     private fun writeRecords(records: Collection<EndXrInputGrantRecord>) {
-        preferences.edit()
-            .putStringSet(KEY_GRANTS, EndXrInputGrantCodec.encode(records))
-            .apply()
-        invalidateAuthorizationCache()
-    }
-
-    private fun revokeQuietly(packageName: String) {
-        runCatching {
-            appContext.revokeUriPermission(
-                packageName,
-                INPUT_URI,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-            appContext.revokeUriPermission(
-                packageName,
-                RUNTIME_EVENT_URI,
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
+        CALLER_ACCESS_CACHE.updatePolicy {
+            preferences.edit()
+                .putStringSet(KEY_GRANTS, EndXrInputGrantCodec.encode(records))
+                .apply()
         }
     }
+
+    private fun revokeApprovalAndScopes(packageName: String): Exception? = revokeEndXrAccess(
+        forgetApproval = { writeRecords(readRecords().filterNot { it.packageName == packageName }) },
+        revokeRead = { revokeInputUri(packageName) },
+        revokeTelemetry = { revokeTelemetryUri(packageName) }
+    )
+
+    private fun revokeQuietly(packageName: String) {
+        revokeEndXrUriScopes(
+            revokeRead = { revokeInputUri(packageName) },
+            revokeTelemetry = { revokeTelemetryUri(packageName) }
+        )
+    }
+
+    private fun revokeInputUri(packageName: String) = appContext.revokeUriPermission(
+        packageName, INPUT_URI, Intent.FLAG_GRANT_READ_URI_PERMISSION
+    )
+
+    private fun revokeTelemetryUri(packageName: String) = appContext.revokeUriPermission(
+        packageName, RUNTIME_EVENT_URI, Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    )
 
     private fun queryLauncherActivities(packageName: String? = null): List<ResolveInfo> {
         // Launcher activities resolve through MAIN + LAUNCHER; a standard launcher,
@@ -394,18 +379,9 @@ class EndXrInputAccessManager(context: Context) {
         joinToString("") { byte -> "%02x".format(Locale.ROOT, byte.toInt() and 0xff) }
 
     companion object {
-        private data class CachedCallerAuthorization(
-            val allowed: Boolean,
-            val checkedAtElapsedMs: Long
-        )
-
         private val GRANT_STATE_LOCK = Any()
         @Volatile private var traceConsentMigrationCompleted = false
-        private val CALLER_ACCESS_CACHE = ConcurrentHashMap<String, CachedCallerAuthorization>()
-
-        internal fun invalidateAuthorizationCache() {
-            CALLER_ACCESS_CACHE.clear()
-        }
+        private val CALLER_ACCESS_CACHE = EndXrCallerAccessCache()
         private const val PREFERENCES_NAME = "endxr_input_access"
         private const val KEY_GRANTS = "approved_package_signers"
         private const val KEY_TRACE_CONSENT_VERSION = "runtime_trace_consent_version"
