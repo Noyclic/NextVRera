@@ -34,6 +34,7 @@ struct HandTrackingSnapshot {
     std::array<float, kTrackingJointFloatCount> joints{};
     std::uint64_t sequence = 0;
     std::uint64_t pose_sequence = 0;
+    std::int64_t published_at_boot_ns = 0;
     std::uint64_t joints_sequence = 0;
     TrackingClock::time_point pose_updated_at{};
     TrackingClock::time_point joints_updated_at{};
@@ -66,7 +67,7 @@ public:
 
     bool publishHandPose(
         std::size_t hand, bool active, const std::array<float, 7>& pose,
-        TrackingClock::time_point now = TrackingClock::now()
+        TrackingClock::time_point now = TrackingClock::now(), std::int64_t publishedAtBootNs = 0
     );
     bool publishHandJoints(
         std::size_t hand, bool active, const float* values, std::size_t floatCount,
@@ -91,6 +92,7 @@ private:
     struct HandState {
         ControllerSnapshot controller{};
         bool pose_active = false;
+        std::int64_t published_at_boot_ns = 0;
         std::array<float, 3> palm_position{{0.0f, 0.0f, 0.0f}};
         std::array<float, 4> palm_orientation{{0.0f, 0.0f, 0.0f, 1.0f}};
         bool joints_active = false;

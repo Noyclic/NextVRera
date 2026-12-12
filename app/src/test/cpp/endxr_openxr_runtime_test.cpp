@@ -19,8 +19,8 @@ void expect(bool condition, const char* message) {
 void testInputCadenceDistinguishesPollsFromNewPoses() {
     endxr::InputCadence cadence;
     constexpr std::int64_t ms = 1000000;
-    cadence.observe({true, false, 1, 100 * ms}, 110 * ms);
-    cadence.observe({true, false, 1, 100 * ms}, 130 * ms);
+    cadence.observe({true, false, 1, 100 * ms, 21}, 110 * ms);
+    cadence.observe({true, false, 1, 100 * ms, 88}, 130 * ms);
     cadence.observe({true, false, 3, 140 * ms}, 170 * ms);
     cadence.observe({true, true, 0, 140 * ms}, 460 * ms);
     cadence.observe({}, 480 * ms);
@@ -33,6 +33,8 @@ void testInputCadenceDistinguishesPollsFromNewPoses() {
     expect(window.leftPolls == 3 && window.rightPolls == 2 &&
            window.leftUpdates == 2 && window.rightUpdates == 1,
            "holding a sample across IPC polls does not inflate pose update rate");
+    expect(window.timedPipelineUpdates == 1 && window.maxPipelineMs == 21,
+           "duplicate polls do not inflate the measured producer pipeline");
     expect(window.maxAgeMs == 30 && window.maxSampleGapMs == 40 &&
            window.maxPollGapMs == 290,
            "report provider age and cadence separately from stalled IPC worker");
@@ -46,6 +48,26 @@ void testInputCadenceDistinguishesPollsFromNewPoses() {
     cadence.observe({true, false, 2, 540 * ms}, 600 * ms);
     expect(cadence.takeWindow().rightUpdates == 0,
            "a sample already counted is not counted again at a window boundary");
+}
+
+void testPoseReadsTrackWhichGameRequestsActuallyReceiveFreshPoses() {
+    endxr::PoseReadCadence cadence;
+    constexpr std::int64_t ms = 1000000;
+    cadence.observe(0, true, true, false, 100 * ms, 110 * ms);
+    cadence.observe(0, true, false, true, 100 * ms, 125 * ms);
+    cadence.observe(0, false, false, false, 0, 130 * ms);
+    cadence.observe(1, true, false, true, 0, 130 * ms);
+    cadence.observe(1, true, true, false, 120 * ms, 140 * ms);
+    const auto window = cadence.takeWindow();
+    expect(window[0].reads == 3 && window[0].invalid == 1 &&
+           window[0].newPoses == 1 && window[0].repeated == 1 &&
+           window[0].grip == 1 && window[0].aim == 1,
+           "count successful grip/aim and invalid reads without treating a repeat as a new pose");
+    expect(window[0].ageSumMs == 35 && window[0].maxAgeMs == 25 &&
+           window[1].untimed == 1 && window[1].newPoses == 1 && window[1].maxAgeMs == 20,
+           "measure publication-to-read age only for timed valid poses and separate the hands");
+    cadence.observe(0, true, true, false, 100 * ms, 150 * ms);
+    expect(cadence.takeWindow()[0].repeated == 1, "retain source identity across windows");
 }
 
 void setup(XrNegotiateLoaderInfo& loader, XrNegotiateRuntimeRequest& runtime) {
@@ -2357,6 +2379,7 @@ void testAndroidThreadAndTimespecExtensions() {
 
 int main() {
     testInputCadenceDistinguishesPollsFromNewPoses();
+    testPoseReadsTrackWhichGameRequestsActuallyReceiveFreshPoses();
     testNegotiation();
     testInstanceApiVersionCompatibility();
     testExtensionEnumerationAndInstance();

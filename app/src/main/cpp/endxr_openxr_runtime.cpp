@@ -149,6 +149,8 @@ struct XrInstance_T {
     // Refreshed only by the worker after a positive package-scoped trace receipt.
     std::atomic<std::int64_t> lastTraceConsentReceiptMs{0};
     std::atomic<std::uint64_t> externalInputPollCount{0};
+    std::mutex poseReadCadenceMutex;
+    endxr::PoseReadCadence poseReadCadence;
 #else
     void* applicationVm = nullptr;
     void* applicationActivity = nullptr;
@@ -167,7 +169,7 @@ struct XrInstance_T {
     bool glesRequirementsQueried = false;
 #if defined(__ANDROID__)
     bool cursorColumnsCached = false;
-    std::array<jint, 41> cursorColumnIndices{};
+    std::array<jint, 42> cursorColumnIndices{};
 #endif
     std::mutex eventMutex;
     std::deque<XrEventDataBuffer> pendingSessionEvents;
@@ -2261,6 +2263,7 @@ endxr::InputFrame readInputFrame(int hand) {
     result.stick_y = controller.stick_y;
     result.buttons = controller.buttons;
     result.pose_active = tracking.pose_fresh;
+    result.pose_published_at_boot_ns = tracking.published_at_boot_ns;
     result.palm_pose.position = tracking.palm_position;
     result.palm_pose.orientation = tracking.palm_orientation;
     result.hand_joints_active = tracking.joints_fresh;
@@ -2292,6 +2295,14 @@ EndXrHandTrackingSample readFreshHandTrackingInput(int hand) {
 }
 
 #if defined(__ANDROID__)
+// Android elapsedRealtimeNanos and CLOCK_BOOTTIME share the same epoch.
+std::int64_t elapsedRealtimeNs() {
+    timespec bootTime{};
+    return clock_gettime(CLOCK_BOOTTIME, &bootTime) == 0
+        ? static_cast<std::int64_t>(bootTime.tv_sec) * 1000000000LL + bootTime.tv_nsec
+        : 0LL;
+}
+
 bool refreshExternalControllerInputImpl(XrInstance_T* instance, endxr::InputPollSample& sample) {
     if (instance == nullptr || !instance->androidExtensionEnabled ||
         instance->applicationVm == nullptr || instance->applicationActivity == nullptr) {
@@ -2422,7 +2433,7 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance, endxr::InputPoll
                 break;
             }
 
-            static constexpr std::array<const char*, 41> kInputColumnNames{{
+            static constexpr std::array<const char*, 42> kInputColumnNames{{
                 "stale", "left_active", "left_trigger", "left_grip", "left_stick_x",
                 "left_stick_y", "left_buttons", "right_active", "right_trigger", "right_grip",
                 "right_stick_x", "right_stick_y", "right_buttons", "head_orientation_active",
@@ -2433,7 +2444,7 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance, endxr::InputPoll
                 "right_pose_active", "right_pose_x", "right_pose_y", "right_pose_z",
                 "right_pose_qx", "right_pose_qy", "right_pose_qz", "right_pose_qw",
                 "left_joints_active", "left_joints", "right_joints_active", "right_joints",
-                "hand_pose_updated_at_elapsed_realtime_nanos"
+                "hand_pose_updated_at_elapsed_realtime_nanos", "hand_pipeline_latency_ms"
             }};
             if (!instance->cursorColumnsCached) {
                 bool cachedOk = true;
@@ -2446,9 +2457,8 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance, endxr::InputPoll
                     const jint idx = env->CallIntMethod(cursor, jni.getColumnIndex, columnName);
                     env->DeleteLocalRef(columnName);
                     if (env->ExceptionCheck() || idx < 0) {
-                        // This last column is diagnostic-only; older providers
-                        // must continue to deliver poses without it.
-                        if (col + 1 == kInputColumnNames.size()) {
+                        // The final columns are diagnostic only.
+                        if (col >= 40) {
                             if (env->ExceptionCheck()) env->ExceptionClear();
                             instance->cursorColumnIndices[col] = -1;
                             continue;
@@ -2548,16 +2558,17 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance, endxr::InputPoll
                 readJointBlobAt(39, &rightJoints);
             if (!columnsRead) instance->cursorColumnsCached = false;
             if (env->ExceptionCheck()) env->ExceptionClear();
-            jlong publishedAtNs = 0;
-            const auto timeColumn = instance->cursorColumnIndices.back();
-            if (columnsRead && handPoseStale == 0 &&
-                (leftPoseActive != 0 || rightPoseActive != 0) && timeColumn >= 0) {
-                publishedAtNs = env->CallLongMethod(cursor, jni.getLong, timeColumn);
-                if (env->ExceptionCheck()) {
-                    env->ExceptionClear();
-                    publishedAtNs = 0;
-                }
-            }
+            const auto readOptionalLong = [&](std::size_t column) -> jlong {
+                const auto index = instance->cursorColumnIndices[column];
+                if (!columnsRead || handPoseStale != 0 ||
+                    (leftPoseActive == 0 && rightPoseActive == 0) || index < 0) return 0;
+                const auto value = env->CallLongMethod(cursor, jni.getLong, index);
+                if (!env->ExceptionCheck()) return value;
+                env->ExceptionClear();
+                return 0;
+            };
+            const auto publishedAtNs = readOptionalLong(40);
+            const auto pipelineLatencyMs = readOptionalLong(41);
             env->CallVoidMethod(cursor, jni.close);
             if (env->ExceptionCheck()) {
                 env->ExceptionClear();
@@ -2583,12 +2594,12 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance, endxr::InputPoll
             if (handPoseStale != 0) {
                 endxrClearHandPoses();
             } else {
-                endxrSetHandPose(0, static_cast<std::uint32_t>(leftPoseActive != 0),
-                    leftPoseX, leftPoseY, leftPoseZ,
-                    leftPoseQx, leftPoseQy, leftPoseQz, leftPoseQw);
-                endxrSetHandPose(1, static_cast<std::uint32_t>(rightPoseActive != 0),
-                    rightPoseX, rightPoseY, rightPoseZ,
-                    rightPoseQx, rightPoseQy, rightPoseQz, rightPoseQw);
+                endxr::trackingHub().publishHandPose(0, leftPoseActive != 0,
+                    {leftPoseX, leftPoseY, leftPoseZ, leftPoseQx, leftPoseQy, leftPoseQz, leftPoseQw},
+                    endxr::TrackingClock::now(), publishedAtNs);
+                endxr::trackingHub().publishHandPose(1, rightPoseActive != 0,
+                    {rightPoseX, rightPoseY, rightPoseZ, rightPoseQx, rightPoseQy, rightPoseQz, rightPoseQw},
+                    endxr::TrackingClock::now(), publishedAtNs);
                 endxrSetHandJointData(0, static_cast<std::uint32_t>(leftJointsActive != 0),
                     leftJoints.data(), static_cast<std::uint32_t>(leftJoints.size()));
                 endxrSetHandJointData(1, static_cast<std::uint32_t>(rightJointsActive != 0),
@@ -2598,7 +2609,8 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance, endxr::InputPoll
                 true,
                 handPoseStale != 0,
                 (leftPoseActive != 0 ? 1u : 0u) | (rightPoseActive != 0 ? 2u : 0u),
-                static_cast<std::int64_t>(publishedAtNs)
+                static_cast<std::int64_t>(publishedAtNs),
+                static_cast<std::int64_t>(pipelineLatencyMs)
             };
             success = true;
         } while (false);
@@ -2730,6 +2742,9 @@ ResolvedActionInput resolveActionInput(
 
 struct ResolvedActionPose {
     bool active = false;
+    int hand = -1;
+    endxr::InputComponent component = endxr::InputComponent::Unknown;
+    std::int64_t publishedAtNs = 0;
     XrPosef pose{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
 };
 
@@ -2817,6 +2832,10 @@ ResolvedActionPose resolveActionPose(
             components, profileName, session->synchronizedInputs[static_cast<std::size_t>(hand)]);
         if (!routed.active) continue;
         result.active = true;
+        result.hand = hand;
+        result.component = routed.component;
+        result.publishedAtNs = session->synchronizedInputs[static_cast<std::size_t>(hand)]
+            .pose_published_at_boot_ns;
         result.pose.position = {
             routed.pose.position[0], routed.pose.position[1], routed.pose.position[2]
         };
@@ -2839,7 +2858,29 @@ bool locateEstimatedHandPoseImpl(
     XrAction_T* action = getAction(object->action);
     const ResolvedActionPose resolved =
         resolveActionPose(session, action, object->actionSubactionPath);
-    if (!resolved.active) return false;
+    const auto observeReturn = [&](bool valid) {
+#if defined(__ANDROID__)
+        auto* instance = getInstance(session->owner);
+        if (instance != nullptr) {
+            int hand = resolved.hand;
+            if (hand < 0 && object->actionSubactionPath != XR_NULL_PATH) {
+                std::string path;
+                if (pathBelongsToInstance(session->owner, object->actionSubactionPath, &path)) {
+                    hand = handIndexFromPath(path);
+                }
+            }
+            if (hand >= 0) {
+                std::lock_guard<std::mutex> lock(instance->poseReadCadenceMutex);
+                instance->poseReadCadence.observe(static_cast<std::size_t>(hand), valid,
+                    resolved.component == endxr::InputComponent::GripPose,
+                    resolved.component == endxr::InputComponent::AimPose,
+                    resolved.publishedAtNs, elapsedRealtimeNs());
+            }
+        }
+#endif
+        return valid;
+    };
+    if (!resolved.active) return observeReturn(false);
 
     XrPosef pose = composePose(resolved.pose, object->poseInReferenceSpace);
     const bool isFloorBase =
@@ -2847,7 +2888,7 @@ bool locateEstimatedHandPoseImpl(
         base->type == XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR;
     if (base->type == XR_REFERENCE_SPACE_TYPE_LOCAL || isFloorBase) {
         XrQuaternionf headOrientation{};
-        if (!readFreshHeadOrientation(&headOrientation)) return false;
+        if (!readFreshHeadOrientation(&headOrientation)) return observeReturn(false);
         XrPosef headPose{};
         headPose.orientation = headOrientation;
         headPose.position = {
@@ -2857,11 +2898,11 @@ bool locateEstimatedHandPoseImpl(
         };
         pose = composePose(headPose, pose);
     } else if (base->type != XR_REFERENCE_SPACE_TYPE_VIEW) {
-        return false;
+        return observeReturn(false);
     }
 
     *poseOutput = composePose(inversePose(base->poseInReferenceSpace), pose);
-    return true;
+    return observeReturn(true);
 }
 
 XrActionStateSnapshot getActionStateSnapshot(
@@ -3306,6 +3347,34 @@ bool flushRuntimeTelemetryImpl(XrInstance_T* instance) {
     return success;
 }
 
+void emitPoseReadCadence(XrInstance_T* instance, std::int64_t windowMs) {
+    std::array<endxr::PoseReadWindow, 2> hands;
+    {
+        std::lock_guard<std::mutex> lock(instance->poseReadCadenceMutex);
+        hands = instance->poseReadCadence.takeWindow();
+    }
+    const auto meanAge = [](const endxr::PoseReadWindow& hand) {
+        const auto timed = hand.newPoses + hand.repeated;
+        return timed == 0 ? 0LL : static_cast<long long>(hand.ageSumMs / timed);
+    };
+    const auto& left = hands[0];
+    const auto& right = hands[1];
+    if (left.reads == 0 && right.reads == 0) return;
+    char details[512]{};
+    std::snprintf(details, sizeof(details),
+        "window_ms=%lld;"
+        "left_reads=%u;left_invalid=%u;left_new=%u;left_repeat=%u;left_untimed=%u;"
+        "left_grip=%u;left_aim=%u;left_age_mean_ms=%lld;left_age_max_ms=%lld;"
+        "right_reads=%u;right_invalid=%u;right_new=%u;right_repeat=%u;right_untimed=%u;"
+        "right_grip=%u;right_aim=%u;right_age_mean_ms=%lld;right_age_max_ms=%lld",
+        static_cast<long long>(windowMs),
+        left.reads, left.invalid, left.newPoses, left.repeated, left.untimed, left.grip,
+        left.aim, meanAge(left), static_cast<long long>(left.maxAgeMs),
+        right.reads, right.invalid, right.newPoses, right.repeated, right.untimed, right.grip,
+        right.aim, meanAge(right), static_cast<long long>(right.maxAgeMs));
+    enqueueRuntimeTrace(instance, 0, "INPUT_POSE", "xrLocateSpaceCadence", XR_SUCCESS, 0, 0, details);
+}
+
 bool startExternalControllerInputPolling(XrInstance_T* instance) {
     if (instance == nullptr || !instance->androidExtensionEnabled ||
         instance->applicationVm == nullptr || instance->applicationActivity == nullptr ||
@@ -3315,6 +3384,7 @@ bool startExternalControllerInputPolling(XrInstance_T* instance) {
     try {
         instance->externalInputPollThread = std::thread([instance]() {
             endxr::InputCadence inputCadence;
+            auto windowStartedAt = std::chrono::steady_clock::now();
             for (;;) {
                 const bool stopping = instance->stopExternalInputPollingRequested.load(
                     std::memory_order_acquire
@@ -3331,26 +3401,27 @@ bool startExternalControllerInputPolling(XrInstance_T* instance) {
                         endxrClearHeadOrientation();
                         endxrClearHandPoses();
                     }
-                    // Android elapsedRealtimeNanos and CLOCK_BOOTTIME share the same epoch.
-                    timespec bootTime{};
-                    const auto nowNs = clock_gettime(CLOCK_BOOTTIME, &bootTime) == 0
-                        ? static_cast<std::int64_t>(bootTime.tv_sec) * 1000000000LL + bootTime.tv_nsec
-                        : 0LL;
-                    inputCadence.observe(sample, nowNs);
+                    inputCadence.observe(sample, elapsedRealtimeNs());
                     const std::uint64_t pollCount =
                         instance->externalInputPollCount.fetch_add(1, std::memory_order_relaxed) + 1;
                     if (pollCount % 50 == 0) {
                         const auto inputDuration = std::chrono::duration_cast<std::chrono::nanoseconds>(
                             std::chrono::steady_clock::now() - inputStartedAt).count();
+                        const auto windowEndedAt = std::chrono::steady_clock::now();
+                        const auto windowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            windowEndedAt - windowStartedAt).count();
+                        windowStartedAt = windowEndedAt;
                         const auto w = inputCadence.takeWindow();
-                        char details[384]{};
+                        char details[512]{};
                         std::snprintf(details, sizeof(details),
                             "polls=%u;read_fail=%u;stale=%u;no_hand=%u;unknown_age=%u;"
                             "left_active=%u;right_active=%u;left_new=%u;right_new=%u;"
+                            "window_ms=%lld;pipeline_samples=%u;max_pipeline_ms=%lld;"
                             "max_publish_age_ms=%lld;max_sample_gap_ms=%lld;max_poll_gap_ms=%lld",
                             w.polls, w.readFailures, w.stalePolls, w.noHandPolls, w.unknownAgePolls,
                             w.leftPolls, w.rightPolls, w.leftUpdates, w.rightUpdates,
-                            static_cast<long long>(w.maxAgeMs),
+                            static_cast<long long>(windowMs), w.timedPipelineUpdates,
+                            static_cast<long long>(w.maxPipelineMs), static_cast<long long>(w.maxAgeMs),
                             static_cast<long long>(w.maxSampleGapMs),
                             static_cast<long long>(w.maxPollGapMs));
                         enqueueRuntimeTrace(
@@ -3359,7 +3430,12 @@ bool startExternalControllerInputPolling(XrInstance_T* instance) {
                             static_cast<std::uint64_t>(std::max<std::int64_t>(0, inputDuration)),
                             0, details
                         );
+                        emitPoseReadCadence(instance, windowMs);
                     }
+                } else {
+                    const auto windowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - windowStartedAt).count();
+                    emitPoseReadCadence(instance, windowMs);
                 }
                 try {
                     flushRuntimeTelemetryImpl(instance);

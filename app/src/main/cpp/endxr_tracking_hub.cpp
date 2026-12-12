@@ -73,16 +73,18 @@ void TrackingHub::clearControllers(TrackingClock::time_point now) {
 
 bool TrackingHub::publishHandPose(
     std::size_t hand, bool active, const std::array<float, 7>& pose,
-    TrackingClock::time_point now
+    TrackingClock::time_point now, std::int64_t publishedAtBootNs
 ) {
     if (hand >= hands_.size()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     auto& state = hands_[hand];
     state.pose_updated_at = now;
+    state.published_at_boot_ns = 0;
     advance(state.sequence);
     advance(state.pose_sequence);
     if (!active) {
         state.pose_active = false;
+        state.published_at_boot_ns = 0;
         state.palm_position = {0.0f, 0.0f, 0.0f};
         state.palm_orientation = {0.0f, 0.0f, 0.0f, 1.0f};
         state.joints_active = false;
@@ -119,6 +121,7 @@ bool TrackingHub::publishHandPose(
         z <= -0.25f && z >= -6.0f;
     if (!valid) {
         state.pose_active = false;
+        state.published_at_boot_ns = 0;
         state.palm_position = {0.0f, 0.0f, 0.0f};
         state.palm_orientation = {0.0f, 0.0f, 0.0f, 1.0f};
         state.joints_active = false;
@@ -138,6 +141,7 @@ bool TrackingHub::publishHandPose(
     advance(state.sequence);
     advance(state.joints_sequence);
     state.pose_active = true;
+    state.published_at_boot_ns = publishedAtBootNs;
     state.palm_position = {x, y, z};
     state.palm_orientation = {
         static_cast<float>(pose[3] / magnitude),
@@ -204,6 +208,7 @@ void TrackingHub::clearHandPoses(TrackingClock::time_point now) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto& state : hands_) {
         state.pose_active = false;
+        state.published_at_boot_ns = 0;
         state.palm_position = {0.0f, 0.0f, 0.0f};
         state.palm_orientation = {0.0f, 0.0f, 0.0f, 1.0f};
         state.joints_active = false;
@@ -239,6 +244,7 @@ TrackingSnapshot TrackingHub::readSnapshot(
     tracking.joints_fresh = input.joints_active && fresh(now, input.joints_updated_at, timeout);
     tracking.active = tracking.pose_fresh && tracking.joints_fresh;
     if (tracking.pose_fresh) {
+        tracking.published_at_boot_ns = input.published_at_boot_ns;
         tracking.palm_position = input.palm_position;
         tracking.palm_orientation = input.palm_orientation;
     }

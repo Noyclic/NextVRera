@@ -11,6 +11,7 @@ struct InputPollSample {
     bool stale = false;
     unsigned handMask = 0;
     std::int64_t publishedAtNs = 0; // Android elapsed realtime; zero means unavailable.
+    std::int64_t pipelineLatencyMs = 0;
 };
 
 struct InputCadenceWindow {
@@ -23,6 +24,8 @@ struct InputCadenceWindow {
     unsigned rightPolls = 0;
     unsigned leftUpdates = 0;
     unsigned rightUpdates = 0;
+    unsigned timedPipelineUpdates = 0;
+    std::int64_t maxPipelineMs = 0;
     std::int64_t maxAgeMs = 0;
     std::int64_t maxSampleGapMs = 0;
     std::int64_t maxPollGapMs = 0;
@@ -60,6 +63,10 @@ public:
         }
         accumulateMaxMs(window_.maxAgeMs, nowNs - published);
         if (published > lastSampleNs_) {
+            if (sample.pipelineLatencyMs > 0) {
+                ++window_.timedPipelineUpdates;
+                window_.maxPipelineMs = std::max(window_.maxPipelineMs, sample.pipelineLatencyMs);
+            }
             if (lastSampleNs_ > 0) {
                 accumulateMaxMs(window_.maxSampleGapMs, published - lastSampleNs_);
             }
@@ -88,5 +95,50 @@ private:
     std::int64_t lastPollNs_ = 0;
     std::int64_t lastSampleNs_ = 0;
     std::array<std::int64_t, 2> lastHandSampleNs_{};
+};
+// These are requested/returned action-space poses, independent of producer and IPC counters.
+struct PoseReadWindow {
+    unsigned reads = 0, invalid = 0, newPoses = 0, repeated = 0, untimed = 0;
+    unsigned grip = 0, aim = 0;
+    std::int64_t ageSumMs = 0, maxAgeMs = 0;
+};
+
+class PoseReadCadence {
+public:
+    void observe(std::size_t hand, bool valid, bool grip, bool aim,
+                 std::int64_t publishedNs, std::int64_t nowNs) {
+        if (hand >= windows_.size()) return;
+        auto& window = windows_[hand];
+        ++window.reads;
+        if (!valid) {
+            ++window.invalid;
+            return;
+        }
+        if (grip) ++window.grip;
+        if (aim) ++window.aim;
+        if (publishedNs <= 0 || publishedNs > nowNs) {
+            ++window.untimed;
+            return;
+        }
+        if (publishedNs > latestPublishedNs_[hand]) {
+            ++window.newPoses;
+            latestPublishedNs_[hand] = publishedNs;
+        } else {
+            ++window.repeated;
+        }
+        const auto ageMs = (nowNs - publishedNs) / 1000000;
+        window.ageSumMs += ageMs;
+        window.maxAgeMs = std::max(window.maxAgeMs, ageMs);
+    }
+
+    std::array<PoseReadWindow, 2> takeWindow() {
+        const auto result = windows_;
+        windows_ = {};
+        return result;
+    }
+
+private:
+    std::array<PoseReadWindow, 2> windows_{};
+    std::array<std::int64_t, 2> latestPublishedNs_{};
 };
 } // namespace endxr

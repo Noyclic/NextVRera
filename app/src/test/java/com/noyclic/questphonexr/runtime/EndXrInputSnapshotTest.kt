@@ -213,7 +213,8 @@ class EndXrInputSnapshotTest {
             rightPose = EndXrHandPoseSample.EMPTY,
             leftJoints = joints,
             rightJoints = EndXrHandJointSample.EMPTY,
-            nowElapsedRealtimeNanos = clock.now
+            nowElapsedRealtimeNanos = clock.now,
+            handPipelineLatencyMs = 37L
         )
 
         val snapshot = EndXrInputSnapshotStore.snapshotForIpc(clock.now)
@@ -225,6 +226,9 @@ class EndXrInputSnapshotTest {
         assertFalse(snapshot.right.active)
         assertFalse(snapshot.rightHandJoints.active)
         assertEquals(snapshot.updatedAtElapsedRealtimeNanos, snapshot.handPoseUpdatedAtElapsedRealtimeNanos)
+        assertEquals(37L, snapshot.handPipelineLatencyMs)
+        clock.advance(EndXrInputSnapshotStore.MAX_SAMPLE_AGE_NANOS + 1L)
+        assertEquals(0L, EndXrInputSnapshotStore.snapshotForIpc(clock.now).handPipelineLatencyMs)
     }
 
     @Test

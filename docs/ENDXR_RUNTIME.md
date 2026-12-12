@@ -210,3 +210,17 @@ On every Shell resume, its home ScrollView returns to the top. This keeps the ho
 
 The emulator navigation smoke test now treats the stable accessibility description nextvrera:quest-apk-import as the contract for the APK import action, rather than coupling the test to a Russian display label that may be revised.
 
+
+
+## Game hand-pose timing
+
+With detailed per-game tracing enabled, launch ZIPs include timing windows in the OpenXR trace.
+The INPUT_IPC row reports worker gaps, observed publication cadence, and available tracker pipeline
+latency. The pipeline duration tracks provider processing and callback delivery. INPUT_POSE counts
+action-space reads for attributable hands, including invalid results, grip/aim, repeated publications
+and elapsed time from IPC-store publication to the returned valid pose.
+
+Compare rates using the recorded window duration. Multiple requests and two action types may reuse
+one published pose. An absent timing sample is recorded as untimed. Previously published input is
+not counted as newly received simply because Binder returned it again. The export contains timing
+and counters, with no hand coordinates in these diagnostic rows.

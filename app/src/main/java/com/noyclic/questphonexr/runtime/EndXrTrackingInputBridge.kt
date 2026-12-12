@@ -47,7 +47,8 @@ internal object EndXrTrackingInputBridge {
             leftPose = encoded.leftPose,
             rightPose = encoded.rightPose,
             leftJoints = encoded.leftJoints,
-            rightJoints = encoded.rightJoints
+            rightJoints = encoded.rightJoints,
+            handPipelineLatencyMs = selected.frame.pipelineLatencyMs
         )
         return true
     }

@@ -80,7 +80,8 @@ class EndXrInputContentProvider : ContentProvider() {
                 snapshot.leftHandJoints.active.asInt(),
                 snapshot.leftHandJoints.toBlob(),
                 snapshot.rightHandJoints.active.asInt(),
-                snapshot.rightHandJoints.toBlob()
+                snapshot.rightHandJoints.toBlob(),
+                snapshot.handPipelineLatencyMs
             )
         )
 
@@ -231,7 +232,8 @@ class EndXrInputContentProvider : ContentProvider() {
             "left_joints_active",
             "left_joints",
             "right_joints_active",
-            "right_joints"
+            "right_joints",
+            "hand_pipeline_latency_ms"
         )
     }
 }
