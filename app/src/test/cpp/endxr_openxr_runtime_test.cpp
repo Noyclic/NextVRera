@@ -886,6 +886,28 @@ void testActionInputApiLifecycleAndNeutralState() {
     beginInfo.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
     expect(beginSession(session, &beginInfo) == XR_SUCCESS,
            "begin session before synchronizing actions");
+    auto poll = reinterpret_cast<PFN_xrPollEvent>(
+        resolve(request.getInstanceProcAddr, instance, "xrPollEvent"));
+    const auto countProfileEvents = [&]() {
+        int count = 0;
+        XrEventDataBuffer event{};
+        XrResult result;
+        do {
+            event = {};
+            event.type = XR_TYPE_EVENT_DATA_BUFFER;
+            result = poll(instance, &event);
+            if (result == XR_SUCCESS && event.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) {
+                XrEventDataInteractionProfileChanged changed{};
+                std::memcpy(&changed, &event, sizeof(changed));
+                expect(changed.session == session, "profile event identifies the live session");
+                ++count;
+            }
+        } while (result == XR_SUCCESS);
+        expect(result == XR_EVENT_UNAVAILABLE, "drain OpenXR events");
+        return count;
+    };
+    expect(countProfileEvents() == 0, "no input profile event before first sync");
+
 
     auto syncActions = reinterpret_cast<PFN_xrSyncActions>(
         resolve(request.getInstanceProcAddr, instance, "xrSyncActions"));
@@ -896,6 +918,7 @@ void testActionInputApiLifecycleAndNeutralState() {
     syncInfo.activeActionSets = &activeSet;
     expect(syncActions(session, &syncInfo) == XR_SUCCESS,
            "synchronize attached action sets");
+    expect(countProfileEvents() == 0, "initial inactive snapshot does not report a profile change");
 
     auto getBoolean = reinterpret_cast<PFN_xrGetActionStateBoolean>(
         resolve(request.getInstanceProcAddr, instance, "xrGetActionStateBoolean"));
@@ -916,6 +939,7 @@ void testActionInputApiLifecycleAndNeutralState() {
            "input remains frozen until the next xrSyncActions");
     expect(syncActions(session, &syncInfo) == XR_SUCCESS,
            "capture injected input at the next action synchronization");
+    expect(countProfileEvents() == 1, "first active controller profile notifies the application");
     expect(getBoolean(session, &stateInfo, &booleanState) == XR_SUCCESS &&
                booleanState.currentState == XR_TRUE && booleanState.isActive == XR_TRUE &&
                booleanState.changedSinceLastSync == XR_TRUE && booleanState.lastChangeTime > 0,
@@ -1033,6 +1057,7 @@ void testActionInputApiLifecycleAndNeutralState() {
            "new physical values do not mutate the already synchronized snapshot");
     expect(syncActions(session, &syncInfo) == XR_SUCCESS,
            "synchronize released trigger state");
+    expect(countProfileEvents() == 0, "button changes do not resend an unchanged profile");
     expect(getBoolean(session, &stateInfo, &booleanState) == XR_SUCCESS &&
                booleanState.currentState == XR_FALSE && booleanState.isActive == XR_TRUE &&
                booleanState.changedSinceLastSync == XR_TRUE &&
@@ -1041,6 +1066,7 @@ void testActionInputApiLifecycleAndNeutralState() {
     endxrClearControllerInput();
     expect(syncActions(session, &syncInfo) == XR_SUCCESS,
            "synchronize controller disconnect");
+    expect(countProfileEvents() == 1, "loss of the active controller removes the profile");
     expect(getBoolean(session, &stateInfo, &booleanState) == XR_SUCCESS &&
                booleanState.currentState == XR_FALSE && booleanState.isActive == XR_FALSE &&
                booleanState.changedSinceLastSync == XR_TRUE,
@@ -1172,6 +1198,7 @@ void testActionInputApiLifecycleAndNeutralState() {
         static_cast<std::uint32_t>(handJointData.size()));
     expect(syncActions(session, &syncInfo) == XR_SUCCESS,
            "synchronize estimated palm and matching joint sample");
+    expect(countProfileEvents() == 1, "transition to camera-hand profile notifies the application");
     expect(currentProfile(session, leftHand, &profileState) == XR_SUCCESS &&
                profileState.interactionProfile == handInteractionProfile,
            "hand-only sample selects EXT hand-interaction profile without controller input");
@@ -1200,6 +1227,16 @@ void testActionInputApiLifecycleAndNeutralState() {
                locateSpace(actionSpace, localSpace, 1, &location) == XR_SUCCESS &&
                location.locationFlags == 0,
            "clearing estimated hand pose deactivates grip pose and its space");
+    endxrSetControllerInput(0, 1, 0.1f, 0.0f, 0.0f, 0.0f, 0);
+    expect(syncActions(session, &syncInfo) == XR_SUCCESS,
+           "activate Touch before consuming the pending hand-disconnect event");
+    expect(countProfileEvents() == 1, "coalesce changes awaiting delivery for one session");
+    expect(currentProfile(session, leftHand, &profileState) == XR_SUCCESS &&
+               profileState.interactionProfile == touchProfile,
+           "coalesced notification exposes the most recent profile");
+    endxrClearControllerInput();
+    expect(syncActions(session, &syncInfo) == XR_SUCCESS,
+           "leave a profile event queued before session cleanup");
 
     XrReferenceSpaceCreateInfo viewReferenceInfo{};
     viewReferenceInfo.type = XR_TYPE_REFERENCE_SPACE_CREATE_INFO;
@@ -1287,6 +1324,7 @@ void testActionInputApiLifecycleAndNeutralState() {
     auto destroySession = reinterpret_cast<PFN_xrDestroySession>(
         resolve(request.getInstanceProcAddr, instance, "xrDestroySession"));
     expect(destroySession(session) == XR_SUCCESS, "destroy action test session");
+    expect(countProfileEvents() == 0, "destroyed session has no queued profile notification");
 
     endxrClearControllerInput();
     expect(destroyAction(triggerAction) == XR_SUCCESS, "destroy select action");

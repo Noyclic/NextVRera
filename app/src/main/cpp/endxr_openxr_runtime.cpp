@@ -201,6 +201,7 @@ struct XrSession_T {
     std::unordered_set<XrActionSet> attachedActionSets;
     std::vector<XrActiveActionSet> activeActionSets;
     std::array<endxr::InputFrame, endxr::kInputRouterHandCount> synchronizedInputs{};
+    std::array<XrPath, endxr::kInputRouterHandCount> synchronizedProfiles{};
     std::unordered_map<XrActionStateKey, XrActionStateSnapshot, XrActionStateKeyHash>
         actionStateSnapshots;
     GLuint compositorFramebuffer = 0;
@@ -526,6 +527,30 @@ void queueInstanceEvent(XrInstance_T* instance, const EventT& event) {
     std::memcpy(&buffer, &event, sizeof(event));
     std::lock_guard<std::mutex> lock(instance->eventMutex);
     instance->pendingSessionEvents.push_back(buffer);
+}
+
+bool isInteractionProfileEventForSession(const XrEventDataBuffer& buffer, XrSession session) {
+    if (buffer.type != XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) return false;
+    XrEventDataInteractionProfileChanged event{};
+    std::memcpy(&event, &buffer, sizeof(event));
+    return event.session == session;
+}
+
+void queueInteractionProfileChanged(XrInstance_T* instance, XrSession session) {
+    if (instance == nullptr) return;
+    std::lock_guard<std::mutex> lock(instance->eventMutex);
+    auto& events = instance->pendingSessionEvents;
+    // The event tells the application to query the *current* profile. One pending
+    // notification suffices if several changes occur before the next xrPollEvent.
+    if (std::any_of(events.begin(), events.end(), [&](const XrEventDataBuffer& buffer) {
+        return isInteractionProfileEventForSession(buffer, session);
+    })) return;
+    XrEventDataInteractionProfileChanged event{};
+    event.type = XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED;
+    event.session = session;
+    XrEventDataBuffer buffer{};
+    std::memcpy(&buffer, &event, sizeof(event));
+    events.push_back(buffer);
 }
 
 void queueSessionState(XrSession_T* session, XrSessionState state) {
@@ -1451,6 +1476,14 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrDestroySessionImpl(XrSession session) {
         }
     }
     if (!destroySessionFramebuffer(object)) return XR_ERROR_RUNTIME_FAILURE;
+    if (auto* instance = getInstance(object->owner)) {
+        std::lock_guard<std::mutex> lock(instance->eventMutex);
+        auto& events = instance->pendingSessionEvents;
+        events.erase(std::remove_if(events.begin(), events.end(),
+            [session](const XrEventDataBuffer& buffer) {
+                return isInteractionProfileEventForSession(buffer, session);
+            }), events.end());
+    }
     {
         std::lock_guard<std::mutex> lock(g_sessionMutex);
         g_sessions.erase(session);
@@ -3660,8 +3693,17 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrSyncActions(
     for (int hand = 0; hand < 2; ++hand) {
         owner->synchronizedInputs[static_cast<std::size_t>(hand)] = readInputFrame(hand);
     }
+    bool profileChanged = false;
+    for (std::size_t hand = 0; hand < owner->synchronizedProfiles.size(); ++hand) {
+        const XrPath profile = currentProfileForHand(owner, static_cast<int>(hand));
+        if (profile != owner->synchronizedProfiles[hand]) {
+            owner->synchronizedProfiles[hand] = profile;
+            profileChanged = true;
+        }
+    }
     rebuildActionStateSnapshots(owner);
     owner->actionSyncCompleted = true;
+    if (profileChanged) queueInteractionProfileChanged(getInstance(owner->owner), session);
     return XR_SUCCESS;
 }
 
