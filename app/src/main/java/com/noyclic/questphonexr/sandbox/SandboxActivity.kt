@@ -127,6 +127,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
     private lateinit var browserPanel: SandboxBrowserPanelView
     private var browserSettingsPanel: View? = null
     private var sandboxSettingsToggle: Button? = null
+    private var sandboxGameDialog: AlertDialog? = null
     private var dockGameHud: View? = null
     private var dockGameHudText: TextView? = null
     private var dockGameRestartButton: Button? = null
@@ -2650,14 +2651,33 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         }
     }
 
-    private fun showGameSelectionDialog() {
-        AlertDialog.Builder(this)
-            .setTitle("Игры в песочнице")
-            .setItems(arrayOf("Орбиты · пять доставок", "Свободная физика")) { _, which ->
-                if (which == 0) showDockGameInstructions() else returnToFreePhysics()
+    private fun dismissSandboxGameDialog() {
+        val dialog = sandboxGameDialog
+        sandboxGameDialog = null
+        dialog?.dismiss()
+    }
+
+    private fun showSandboxGameDialog(builder: AlertDialog.Builder): AlertDialog? {
+        if (isFinishing || isDestroyed) return null
+        dismissSandboxGameDialog()
+        return builder.create().also { dialog ->
+            sandboxGameDialog = dialog
+            dialog.setOnDismissListener {
+                if (sandboxGameDialog === dialog) sandboxGameDialog = null
             }
-            .setNegativeButton("Закрыть", null)
-            .show()
+            dialog.show()
+        }
+    }
+
+    private fun showGameSelectionDialog() {
+        showSandboxGameDialog(
+            AlertDialog.Builder(this)
+                .setTitle("Игры в песочнице")
+                .setItems(arrayOf("Орбиты · пять доставок", "Свободная физика")) { _, which ->
+                    if (which == 0) showDockGameInstructions() else returnToFreePhysics()
+                }
+                .setNegativeButton("Закрыть", null)
+        )
     }
 
     private fun showDockGameInstructions() {
@@ -2681,7 +2701,14 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         } else {
             dialog.setPositiveButton("Играть") { _, _ -> startDockGame() }
         }
-        dialog.show()
+        showSandboxGameDialog(dialog)?.let { window ->
+            // Android's dialog theme can uppercase the visible button label.
+            // Keep the action unambiguous in TalkBack and UI automation.
+            window.getButton(AlertDialog.BUTTON_POSITIVE)?.contentDescription =
+                if (canResume) "Продолжить Орбиты" else "Начать игру Орбиты"
+            window.getButton(AlertDialog.BUTTON_NEGATIVE)?.contentDescription = "Вернуться к выбору игры"
+            window.getButton(AlertDialog.BUTTON_NEUTRAL)?.contentDescription = "Начать Орбиты заново"
+        }
     }
 
     private fun setDockGamePaused(paused: Boolean) {
@@ -2752,7 +2779,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
                 }
             }
         }
-        dialog.show()
+        showSandboxGameDialog(dialog)
     }
 
     private fun updateDockGameHud(scene: SandboxSceneSnapshot, input: SandboxInputAvailability) {
@@ -2781,9 +2808,11 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         val label = "$firstLine · ${game.delivered}/${game.goal} · промахи: ${game.misses}$best\n$inputLabel"
         dockGameHudText?.let { if (it.text != label) it.text = label }
         val pauseLabel = if (game.paused) "Продолжить" else "Пауза"
+        val pauseAction = if (game.paused) "Продолжить Орбиты" else "Поставить Орбиты на паузу"
         dockGamePauseButton?.let {
             it.visibility = if (game.completed) View.GONE else View.VISIBLE
             if (it.text != pauseLabel) it.text = pauseLabel
+            if (it.contentDescription != pauseAction) it.contentDescription = pauseAction
         }
         val restartLabel = if (game.completed) "Ещё раз" else "Заново"
         dockGameRestartButton?.let { if (it.text != restartLabel) it.text = restartLabel }
@@ -3164,6 +3193,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
     }
 
     override fun onDestroy() {
+        dismissSandboxGameDialog()
         if (::browserPanel.isInitialized) browserPanel.destroyBrowser()
         trackingSender?.close()
         trackingSender = null
