@@ -36,8 +36,14 @@ data class HandTrackingMetricsSnapshot(
     val delegateThreadMatchesAnalyzer: Boolean = false,
     val configuredMaxHands: Int = 0,
     val rawTwoHandResults: Long = 0L,
+    val rawOneHandResults: Long = 0L,
     val trackedTwoHandResults: Long = 0L,
-    val totalInferenceNanos: Long = 0L
+    val totalInferenceNanos: Long = 0L,
+    val totalResultProcessingNanos: Long = 0L,
+    val controllerGeneration: Long = 0L,
+    val effectiveIntervalMs: Long = 0L,
+    val modelWidthPx: Int = 0,
+    val modelHeightPx: Int = 0
 ) {
     val droppedFrames: Long
         get() = droppedBusyFrames + droppedIntervalFrames

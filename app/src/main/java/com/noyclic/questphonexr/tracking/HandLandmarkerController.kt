@@ -58,6 +58,7 @@ class HandLandmarkerController(
 
     private val closed = AtomicBoolean(false)
     private val taskCreationThreadId = Thread.currentThread().id
+    private val controllerGeneration = SystemClock.elapsedRealtimeNanos()
     private val lastAnalyzeThreadId = AtomicLong(0L)
     private val processing = AtomicBoolean(false)
     private val lastAcceptedFrameMs = AtomicLong(0L)
@@ -93,6 +94,7 @@ class HandLandmarkerController(
     private val lastResultProcessingMs = AtomicLong(0L)
     private val resultProcessingSamples = AtomicLong(0L)
     private val rawTwoHandResults = AtomicLong(0L)
+    private val rawOneHandResults = AtomicLong(0L)
     private val trackedTwoHandResults = AtomicLong(0L)
     private val totalResultProcessingNanos = AtomicLong(0L)
     private val lastMetricsPublishedAtMs = AtomicLong(0L)
@@ -181,8 +183,14 @@ class HandLandmarkerController(
             completedFrames = completedFrames.get(),
             configuredMaxHands = maxHands,
             rawTwoHandResults = rawTwoHandResults.get(),
+            rawOneHandResults = rawOneHandResults.get(),
             trackedTwoHandResults = trackedTwoHandResults.get(),
             totalInferenceNanos = totalInferenceNanos.get(),
+            totalResultProcessingNanos = totalResultProcessingNanos.get(),
+            controllerGeneration = controllerGeneration,
+            effectiveIntervalMs = minimumInferenceIntervalMs.get(),
+            modelWidthPx = outputWidthPx,
+            modelHeightPx = outputHeightPx,
             droppedBusyFrames = droppedBusyFrames.get(),
             droppedIntervalFrames = droppedIntervalFrames.get(),
             lastPreprocessingMs = lastPreprocessingMs.get(),
@@ -580,6 +588,7 @@ class HandLandmarkerController(
 
             if (closed.get() || taskFailed.get() || !requestGate.isCurrent(ticket)) return
             if (landmarkLists.size >= 2) rawTwoHandResults.incrementAndGet()
+            else if (landmarkLists.size == 1) rawOneHandResults.incrementAndGet()
             if (hands.size >= 2) trackedTwoHandResults.incrementAndGet()
             completedFrames.incrementAndGet()
             publishMetrics()

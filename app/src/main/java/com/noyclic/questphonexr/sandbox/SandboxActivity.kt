@@ -109,6 +109,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
     private var lastPublishedServiceFrameMs = 0L
     private var lastExpiredServiceFrameMs = 0L
     private var handDiagnosticsRunning = false
+    private var handLoadComparisonHandler: Handler? = null
     private val cameraExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
     private var handTracker: HandLandmarkerController? = null
@@ -1092,6 +1093,13 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
             )
+            addView(
+                controlButton("Сравнить 1 и 2 руки") { runHandLoadComparison() },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
             persistentHandTrackingButton = controlButton(
                 "Включить фоновую камеру рук для Quest-игр"
             ) {
@@ -1555,7 +1563,8 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
     }.getOrDefault(-1L)
 
     private fun runHandDiagnostics() {
-        if (isFinishing || isDestroyed || handDiagnosticsRunning) return
+        if (isFinishing || isDestroyed || handDiagnosticsRunning ||
+            handLoadComparisonHandler != null) return
         handDiagnosticsRunning = true
         val permissionGranted = ContextCompat.checkSelfPermission(
             this, Manifest.permission.CAMERA
@@ -1623,6 +1632,91 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         handler.post(awaitCameraReady)
     }
 
+    private fun runHandLoadComparison() {
+        if (isFinishing || isDestroyed || handDiagnosticsRunning ||
+            handLoadComparisonHandler != null) return
+        val owner = handTrackingOwner()
+        val starting = currentHandMetrics()
+        if (owner == HandTrackingOwner.NONE || starting == null ||
+            starting.controllerGeneration == 0L || starting.completedFrames == 0L) {
+            Toast.makeText(this, "Дождись запуска трекинга рук и повтори сравнение.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (starting.configuredMaxHands < 2) {
+            Toast.makeText(this, "Сначала выбери двухручный профиль MediaPipe.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val front = HandCameraPreference.isFrontCameraEnabled(this)
+        val renderCap = adaptivePerformanceState.renderFpsCap
+        val handler = Handler(Looper.getMainLooper())
+        handLoadComparisonHandler = handler
+
+        fun stable(metrics: HandTrackingMetricsSnapshot?): Boolean =
+            metrics != null && sameHandLoadConfig(starting, metrics) &&
+                handTrackingOwner() == owner &&
+                HandCameraPreference.isFrontCameraEnabled(this) == front &&
+                adaptivePerformanceState.renderFpsCap == renderCap
+
+        fun finish(text: String) {
+            cancelHandLoadComparison()
+            if (!isFinishing && !isDestroyed) {
+                showHandDiagnosticReport("Сравнение 1 и 2 рук", text) { runHandLoadComparison() }
+            }
+        }
+
+        fun measure(label: String, onMeasured: (HandLoadWindow) -> Unit) {
+            Toast.makeText(this, label, Toast.LENGTH_LONG).show()
+            // Give the player time to move the other hand into or out of view.
+            handler.postDelayed({
+                if (isFinishing || isDestroyed) {
+                    cancelHandLoadComparison()
+                    return@postDelayed
+                }
+                val start = currentHandMetrics()
+                if (start == null || !stable(start)) {
+                    finish("Трекинг или автоадаптация изменились. Дождись стабилизации и повтори.")
+                    return@postDelayed
+                }
+                val startMs = SystemClock.uptimeMillis()
+                val startFrames = renderer.renderedFrameCount
+                val sample = object : Runnable {
+                    override fun run() {
+                        if (isFinishing || isDestroyed) {
+                            cancelHandLoadComparison()
+                            return
+                        }
+                        val current = currentHandMetrics()
+                        if (current == null || !stable(current)) {
+                            finish("Трекинг или автоадаптация изменились. Дождись стабилизации и повтори.")
+                            return
+                        }
+                        val elapsed = SystemClock.uptimeMillis() - startMs
+                        if (elapsed < 4_000L) {
+                            handler.postDelayed(this, 200L)
+                        } else {
+                            onMeasured(HandLoadWindow(
+                                start, current, owner, front, elapsed,
+                                renderer.renderedFrameCount - startFrames, renderCap
+                            ))
+                        }
+                    }
+                }
+                handler.post(sample)
+            }, 2_500L)
+        }
+
+        measure("1 из 2. Покажи одну ладонь и не меняй настройки") { one ->
+            measure("2 из 2. Покажи обе ладони") { two ->
+                finish(renderHandLoadComparison(one, two))
+            }
+        }
+    }
+
+    private fun cancelHandLoadComparison() {
+        handLoadComparisonHandler?.removeCallbacksAndMessages(null)
+        handLoadComparisonHandler = null
+    }
+
     private fun finishHandDiagnostics(
         permissionGranted: Boolean,
         before: HandTrackingMetricsSnapshot?,
@@ -1666,6 +1760,10 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             android.os.Build.VERSION.RELEASE + "\n"
         Log.i("QuestPhoneXR.HandDiag", reportText)
 
+        showHandDiagnosticReport("Диагностика рук", reportText) { runHandDiagnostics() }
+    }
+
+    private fun showHandDiagnosticReport(title: String, reportText: String, repeat: () -> Unit) {
         val reportView = TextView(this).apply {
             text = reportText
             typeface = android.graphics.Typeface.MONOSPACE
@@ -1674,10 +1772,10 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
         AlertDialog.Builder(this)
-            .setTitle("Диагностика рук")
+            .setTitle(title)
             .setView(android.widget.ScrollView(this).apply { addView(reportView) })
             .setNegativeButton("Закрыть", null)
-            .setNeutralButton("Повторить") { _, _ -> runHandDiagnostics() }
+            .setNeutralButton("Повторить") { _, _ -> repeat() }
             .setPositiveButton("Копировать") { _, _ ->
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("Hand tracking diagnosis", reportText))
@@ -2731,6 +2829,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
     }
 
     override fun onPause() {
+        cancelHandLoadComparison()
         if (::browserPanel.isInitialized) browserPanel.onPauseBrowser()
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         if (::sensorManager.isInitialized) sensorManager.unregisterListener(this)
