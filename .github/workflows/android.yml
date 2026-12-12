@@ -168,8 +168,10 @@ jobs:
       - name: Build isolated Qualcomm LiteRT DSP probe APK
         run: gradle --no-daemon :litert-dsp-probe:assembleDebug
 
-      - name: Test persistent APK certificate verification
-        run: bash .github/scripts/test-persistent-test-apk-verification.sh
+      - name: Test persistent APK certificate verification and evidence
+        run: |
+          bash .github/scripts/test-persistent-test-apk-verification.sh
+          python .github/scripts/test-write-android-evidence.py
 
       - name: Sign installable test builds with the persistent key
         id: test-signing
@@ -254,6 +256,7 @@ jobs:
           test -r /dev/kvm && test -w /dev/kvm
 
       - name: Run navigation and OpenXR runtime smoke tests on Android emulator
+        id: android-smoke
         uses: reactivecircus/android-emulator-runner@e89f39f1abbbd05b1113a29cf4db69e7540cae5a
         with:
           api-level: 35
@@ -280,6 +283,29 @@ jobs:
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" "$EXPECTED_TEST_CERT_SHA256" \
             ci-delivery/signed/app-debug.apk ci-delivery/signed/runtime-client-probe-debug.apk |
             tee ci-results/persistent-test-signing.txt
+
+      - name: Record Android artifact provenance independent of smoke result
+        if: always() && !cancelled()
+        env:
+          SMOKE_OUTCOME: ${{ steps.android-smoke.outcome }}
+          SIGNING_OUTCOME: ${{ steps.test-signing.outcome }}
+          STAGED_SIGNED: ${{ steps.test-signing.outputs.signed }}
+          STAGED_VERIFIED: ${{ steps.verify-staged-apks.outcome }}
+          CERT_SHA256: ${{ steps.test-signing.outputs.certificate_sha256 }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$STAGED_SIGNED" == true ]]; then
+            if [[ "$STAGED_VERIFIED" == success ]]; then
+              args=(--channel persistent_test --certificate "$CERT_SHA256"
+                --app ci-delivery/signed/app-debug.apk
+                --probe ci-delivery/signed/runtime-client-probe-debug.apk)
+            fi
+          elif [[ "$SIGNING_OUTCOME" != failure ]]; then
+            args=(--channel runner_debug --app app/build/outputs/apk/debug/app-debug.apk
+              --probe runtime-client-probe/build/outputs/apk/debug/runtime-client-probe-debug.apk)
+          fi
+          python .github/scripts/write-android-evidence.py --output ci-results/android-run-evidence.json "${args[@]}"
 
       - name: Upload emulator screenshots, logs and test reports
         if: always()
