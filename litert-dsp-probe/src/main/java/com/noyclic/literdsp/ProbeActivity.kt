@@ -14,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.view.ViewGroup
 import android.widget.TextView
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -33,7 +34,14 @@ class ProbeActivity : Activity() {
     private lateinit var probe: Button
     private lateinit var reference: Button
     private lateinit var export: Button
+    private lateinit var importRtmpose: Button
+    private lateinit var probeRtmposeDsp: Button
+    private lateinit var probeRtmposeCpu: Button
+    private val rtmposeStore by lazy {
+        ImportedRtmposeModelStore(File(noBackupFilesDir, "imported-rtmpose-int8"))
+    }
     @Volatile private var modelsReady = false
+    @Volatile private var rtmposeReady = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,6 +52,7 @@ class ProbeActivity : Activity() {
         buildUi()
         recoverPreviousProcessExit()
         refreshModels()
+        refreshImportedRtmpose()
     }
 
     private fun buildUi() {
@@ -88,6 +97,27 @@ class ProbeActivity : Activity() {
             setOnClickListener { runReferenceControl() }
         }
         page.addView(reference)
+        page.addView(TextView(this).apply {
+            text = "RTMPose-M Hand INT8: выбери свой .tflite. Синтетический тест модели, без камеры. CPU и DSP запускаются отдельно."
+            textSize = 13f
+            setTextColor(0xffb8c5d0.toInt())
+            setPadding(0, 12, 0, 4)
+        })
+        importRtmpose = Button(this).apply {
+            text = "ВЫБРАТЬ RTMPOSE INT8 .TFLITE"
+            setOnClickListener { requestRtmposeImport() }
+        }
+        page.addView(importRtmpose)
+        probeRtmposeDsp = Button(this).apply {
+            text = "RTMPOSE INT8 · QNN DSP"
+            setOnClickListener { runImportedRtmpose(useDsp = true) }
+        }
+        page.addView(probeRtmposeDsp)
+        probeRtmposeCpu = Button(this).apply {
+            text = "RTMPOSE INT8 · CPU ЭТАЛОН"
+            setOnClickListener { runImportedRtmpose(useDsp = false) }
+        }
+        page.addView(probeRtmposeCpu)
         page.addView(Button(this).apply {
             text = "ПОСЛЕДНИЕ ЛОГИ КРАША · ПОКАЗАТЬ"
             setOnClickListener { showCrashLog() }
@@ -319,6 +349,54 @@ class ProbeActivity : Activity() {
         }
     }
 
+    private fun refreshImportedRtmpose() {
+        worker.execute {
+            rtmposeReady = runCatching { rtmposeStore.verifiedSelection() != null }
+                .onFailure { journal.info("rtmpose.selection", "Invalid after restart; re-import the model.") }
+                .getOrDefault(false)
+            runOnUiThread { if (!isFinishing && !isDestroyed) updateButtons() }
+        }
+    }
+
+    private fun requestRtmposeImport() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            // Providers often use application/octet-stream or a generic MIME type for .tflite.
+            type = "*/*"
+        }
+        runCatching { startActivityForResult(intent, REQUEST_RTMPOSE_IMPORT) }
+            .onFailure { status.text = "Не удалось открыть выбор .tflite: ${it.message}" }
+    }
+
+    private fun importRtmposeModel(uri: Uri) {
+        executeExclusive("RTMPOSE_IMPORT", "Проверяю и копирую RTMPose в хранилище пробника…") {
+            val model = (contentResolver.openInputStream(uri)
+                ?: error("Не удалось прочитать выбранный файл.")).use(rtmposeStore::importModel)
+            rtmposeReady = true
+            journal.info("rtmpose.import", "bytes=${model.file.length()}; sha256=${model.sha256}; tensor preflight runs before inference")
+        }
+    }
+
+    private fun runImportedRtmpose(useDsp: Boolean) {
+        val backend = if (useDsp) "QNN_DSP" else "CPU_REFERENCE_NO_DELEGATE"
+        executeExclusive("RTMPOSE_RUN", "Запускаю отдельный RTMPose INT8 тест: $backend") {
+            journal.begin()
+            val model = try {
+                checkNotNull(rtmposeStore.verifiedSelection()) { "Сначала выбери RTMPose INT8 .tflite." }
+            } catch (error: Exception) {
+                rtmposeReady = false
+                throw error
+            }
+            journal.stage("RTMPOSE_INT8_RUN", "backend=$backend; bytes=${model.file.length()}; sha256=${model.sha256}")
+            journal.info("rtmpose.evidence", "SYNTHETIC_TENSOR_BENCHMARK_ONLY; camera=false; accuracy=NOT_TESTED")
+            if (useDsp) {
+                DspModelProbe(this, model.file, journal, rtmposeHand = true).use { it.run() }
+            } else {
+                ReferenceInterpreterProbe(this, model.file, journal, rtmposeHand = true).use { it.run() }
+            }
+        }
+    }
+
     private fun requestBundleExport() {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -332,8 +410,13 @@ class ProbeActivity : Activity() {
     @Deprecated("Use Activity Result APIs in a future UI cleanup; this module intentionally keeps its UI dependency-light.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_EXPORT_ZIP || resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
+        if (requestCode == REQUEST_RTMPOSE_IMPORT) {
+            importRtmposeModel(uri)
+            return
+        }
+        if (requestCode != REQUEST_EXPORT_ZIP) return
         worker.execute {
             val result = runCatching {
                 val stream = contentResolver.openOutputStream(uri)
@@ -363,6 +446,9 @@ class ProbeActivity : Activity() {
                 probe.isEnabled = !value && modelsReady
                 reference.isEnabled = !value && modelsReady
                 export.isEnabled = !value
+                importRtmpose.isEnabled = !value
+                probeRtmposeDsp.isEnabled = !value && rtmposeReady
+                probeRtmposeCpu.isEnabled = !value && rtmposeReady
             }
         }
     }
@@ -374,6 +460,9 @@ class ProbeActivity : Activity() {
         probe.isEnabled = enabled && modelsReady
         reference.isEnabled = enabled && modelsReady
         export.isEnabled = enabled
+        importRtmpose.isEnabled = enabled
+        probeRtmposeDsp.isEnabled = enabled && rtmposeReady
+        probeRtmposeCpu.isEnabled = enabled && rtmposeReady
     }
 
     override fun onDestroy() {
@@ -383,5 +472,6 @@ class ProbeActivity : Activity() {
 
     companion object {
         private const val REQUEST_EXPORT_ZIP = 8031
+        private const val REQUEST_RTMPOSE_IMPORT = 8032
     }
 }

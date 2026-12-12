@@ -20,7 +20,8 @@ import java.nio.ByteOrder
 class DspModelProbe(
     context: Context,
     private val file: File,
-    private val journal: ProbeJournal
+    private val journal: ProbeJournal,
+    private val rtmposeHand: Boolean = false
 ) : Closeable {
     private val appContext = context.applicationContext
     private val machine = ProbeStageMachine(ProbeMode.STRICT_QNN_DSP) { journal.event(it) }
@@ -76,6 +77,10 @@ class DspModelProbe(
                 tensorCompatibility.summary()
             )
             stage = ProbeStage.MODEL_TENSOR_PREFLIGHT_COMPLETE
+            if (rtmposeHand) {
+                RtmposeDspModelContract.validate(tensorCompatibility.inputs, tensorCompatibility.outputs)
+                journal.info("rtmpose.metadata", "INT8/UINT8 NCHW and two SimCC outputs validated before delegate creation")
+            }
             check(tensorCompatibility.isCompatible) {
                 "This model is not compatible with QNN DSP_BACKEND's quantized INT8/UINT8 I/O contract. " +
                     tensorCompatibility.summary() +
@@ -183,16 +188,17 @@ class DspModelProbe(
                 .map { active.getOutputTensor(it).toSnapshot(it) }
             check(inputInfo.bytes > 0) { "Input tensor has no storage." }
             check(outputInfo.all { it.bytes > 0 }) { "At least one output tensor has no storage." }
+            if (rtmposeHand) RtmposeDspModelContract.validate(listOf(inputInfo), outputInfo)
             journal.info("input.tensor", inputInfo.compact())
             outputInfo.forEach { journal.info("output.tensor.${it.index}", it.compact()) }
 
             stage = ProbeStage.INPUT_PREPARATION
-            machine.advance(stage, "deterministic synthetic byte pattern matching the legacy MobileNet hardware probe; no camera or detection-quality claim")
+            machine.advance(stage, "deterministic synthetic byte pattern; no camera or detection-quality claim")
             val input = ByteBuffer.allocateDirect(inputInfo.bytes).order(ByteOrder.nativeOrder())
             for (index in 0 until input.capacity()) {
                 input.put(index, ((index * 31 + 17) and 0xff).toByte())
             }
-            journal.info("input.pattern", "byte[i]=(i*31+17)&0xff; same deterministic pattern as the legacy Hardware Probe")
+            journal.info("input.pattern", "byte[i]=(i*31+17)&0xff; same pattern as the CPU reference")
             val outputBuffers = outputInfo.associate { it.index to ByteBuffer.allocateDirect(it.bytes).order(ByteOrder.nativeOrder()) }
             val outputs = outputBuffers.mapValues { it.value as Any }.toMutableMap()
 

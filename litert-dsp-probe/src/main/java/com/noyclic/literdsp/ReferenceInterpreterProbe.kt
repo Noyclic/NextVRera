@@ -15,7 +15,8 @@ import java.nio.ByteOrder
 class ReferenceInterpreterProbe(
     context: Context,
     private val modelFile: File,
-    private val journal: ProbeJournal
+    private val journal: ProbeJournal,
+    private val rtmposeHand: Boolean = false
 ) : Closeable {
     private val appContext = context.applicationContext
     private var interpreter: Interpreter? = null
@@ -63,6 +64,7 @@ class ReferenceInterpreterProbe(
             val outputs = (0 until active.outputTensorCount)
                 .map { active.getOutputTensor(it).toSnapshot(it) }
             check(inputInfo.bytes > 0 && outputs.all { it.bytes > 0 })
+            if (rtmposeHand) RtmposeDspModelContract.validate(listOf(inputInfo), outputs)
 
             machine.advance(ProbeStage.INPUT_PREPARATION, "deterministic synthetic byte pattern matching the legacy Hardware Probe; runtime control only")
             val input = ByteBuffer.allocateDirect(inputInfo.bytes).order(ByteOrder.nativeOrder())

@@ -106,3 +106,27 @@ A failure is a valid diagnostic result. Preserve evidence; do not silently retry
 The existing strict DSP action now runs the same MobileNet V1 224 quantized model used by the earlier `feature/hardware-probe-apk` test before it checks the two hand models. The model is pinned to immutable Git revision `4207d29a88279998c4931ea33507dad9c62ecc63`, exact size `4,276,352` bytes and Git blob SHA-1 `437640b069407fc49dba3eb2c14753eb456567a9`.
 
 The control uses the same deterministic byte pattern as the old hardware probe and runs 100 QNN DSP invocations. It is a runtime/backend control, not a hand-tracking model. The two currently pinned hand models remain FLOAT32 and are expected to be rejected before QNN delegate creation. The separate CPU reference action can run the same control model but is never used as an automatic fallback.
+
+## Сравнение RTMPose-M Hand INT8 на Snapdragon 685
+
+Этот сценарий проверяет **саму модель руки**, а не использует результат MobileNet
+как доказательство. Подготовьте настоящий квантованный RTMPose-M Hand
+по [документации экспортера](../tools/rtmpose-int8/README.md). Артефакты
+`SMOKE_ONLY_NOT_FOR_RUNTIME` для этого теста не подходят.
+
+1. Установите APK артефакта Actions **NextVRera-LiteRT-DSP-probe-apk**.
+2. Нажмите **ВЫБРАТЬ RTMPOSE INT8 .TFLITE** и выберите нужный файл. Импорт
+   локальный, до 64 МиБ, без широкого доступа к хранилищу. Копия хранится приватно
+   и сверяется по SHA-256 перед каждым прогоном; скачивать контрольные модели не нужно.
+3. Запустите **RTMPOSE INT8 · CPU ЭТАЛОН**, сохраните отчёт или ZIP, затем
+   отдельно **RTMPOSE INT8 · QNN DSP**. Сравните только отчёты с одинаковым SHA-256
+   и количеством итераций. В обоих то же синтетическое входное заполнение;
+   режим CPU измеряет один поток без delegate, XNNPACK и NNAPI.
+4. В DSP отчёте сравните этап, median/P95 и нативные свидетельства делегирования.
+   Структура RTMPose проверяется до создания QNN delegate: один квантованный
+   вход `[1,3,256,256]` и два выхода SimCC `[1,21,512]`; требуются
+   корректные 8-битные параметры квантования. Опция DSP не запускает CPU при сбое.
+
+Проверка не подтверждает качество landmarks, обработку живой камеры, итоговое
+качество жестов, фактическое размещение каждого оператора или готовность
+LiteRT Standalone в NextVRera. Импортированный файл не добавляется в ZIP.
