@@ -82,7 +82,8 @@ bool TrackingHub::publishHandPose(
 
 bool TrackingHub::publishPoseLocked(
     HandState& state, bool active, const std::array<float, 7>& pose,
-    TrackingClock::time_point now, std::int64_t publishedAtBootNs
+    TrackingClock::time_point now, std::int64_t publishedAtBootNs,
+    std::int64_t analyzerIngressAtBootNs
 ) {
     const bool wasFresh = state.pose_active && fresh(now, state.pose_updated_at, kTrackingStaleTimeout);
     if (!wasFresh) advance(state.pose_continuity);
@@ -99,6 +100,7 @@ bool TrackingHub::publishPoseLocked(
     };
     state.pose_updated_at = now;
     state.published_at_boot_ns = 0;
+    state.analyzer_ingress_at_boot_ns = 0;
     advance(state.sequence);
     advance(state.pose_sequence);
     if (!active) {
@@ -138,6 +140,9 @@ bool TrackingHub::publishPoseLocked(
     advance(state.joints_sequence);
     state.pose_active = true;
     state.published_at_boot_ns = publishedAtBootNs;
+    if (analyzerIngressAtBootNs > 0 && analyzerIngressAtBootNs <= publishedAtBootNs) {
+        state.analyzer_ingress_at_boot_ns = analyzerIngressAtBootNs;
+    }
     state.palm_position = {x, y, z};
     state.palm_orientation = {
         static_cast<float>(pose[3] / magnitude),
@@ -209,7 +214,8 @@ bool TrackingHub::publishJointsLocked(
 bool TrackingHub::publishExternalHandSample(
     std::size_t hand, bool poseActive, const std::array<float, 7>& pose,
     bool jointsActive, const float* joints, std::size_t jointFloatCount,
-    TrackingClock::time_point now, std::int64_t publishedAtBootNs
+    TrackingClock::time_point now, std::int64_t publishedAtBootNs,
+    std::int64_t analyzerIngressAtBootNs
 ) {
     if (hand >= hands_.size()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
@@ -217,7 +223,7 @@ bool TrackingHub::publishExternalHandSample(
     if (poseActive && state.pose_active && publishedAtBootNs > 0 &&
         state.published_at_boot_ns == publishedAtBootNs &&
         state.joints_active == jointsActive) return true;
-    if (!publishPoseLocked(state, poseActive, pose, now, publishedAtBootNs)) return false;
+    if (!publishPoseLocked(state, poseActive, pose, now, publishedAtBootNs, analyzerIngressAtBootNs)) return false;
     return !poseActive || !jointsActive ||
         publishJointsLocked(state, true, joints, jointFloatCount, now);
 }
@@ -262,6 +268,7 @@ TrackingSnapshot TrackingHub::readSnapshot(
     tracking.active = tracking.pose_fresh && tracking.joints_fresh;
     if (tracking.pose_fresh) {
         tracking.published_at_boot_ns = input.published_at_boot_ns;
+        tracking.analyzer_ingress_at_boot_ns = input.analyzer_ingress_at_boot_ns;
         tracking.palm_position = input.palm_position;
         tracking.palm_orientation = input.palm_orientation;
     }

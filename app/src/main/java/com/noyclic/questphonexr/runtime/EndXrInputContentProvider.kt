@@ -81,7 +81,8 @@ class EndXrInputContentProvider : ContentProvider() {
                 snapshot.leftHandJoints.toBlob(),
                 snapshot.rightHandJoints.active.asInt(),
                 snapshot.rightHandJoints.toBlob(),
-                snapshot.handPipelineLatencyMs
+                snapshot.handPipelineLatencyMs,
+                snapshot.analyzerIngressElapsedRealtimeNanos
             )
         )
 
@@ -233,7 +234,8 @@ class EndXrInputContentProvider : ContentProvider() {
             "left_joints",
             "right_joints_active",
             "right_joints",
-            "hand_pipeline_latency_ms"
+            "hand_pipeline_latency_ms",
+            "analyzer_ingress_elapsed_realtime_nanos"
         )
     }
 }

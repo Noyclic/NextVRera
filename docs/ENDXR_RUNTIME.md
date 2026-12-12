@@ -236,12 +236,29 @@ count distinct producer publications with one / two hands; corresponding gap fie
 only compare adjacent publications of the same hand count, excluding loss boundaries.
 These are transport measures, not game frame rate.
 
-The INPUT_IPC row reports worker gaps, observed publication cadence, and available tracker pipeline
-latency. The pipeline duration tracks provider processing and callback delivery. INPUT_POSE counts
-action-space reads for attributable hands, including invalid results, grip/aim, repeated publications
-and elapsed time from IPC-store publication to the returned valid pose.
+Use `end_boot_ms` from the same runtime instance to pair the `INPUT_IPC` and
+`INPUT_POSE` windows. The worker targets one second and records the actual elapsed
+duration (`window_ms` / `win`, both in milliseconds). A short shutdown window is
+marked `partial=1`; it should not be compared as if it were a full second. Zero
+`l_reads` / `r_reads` means no attributable action-space reads in that window,
+not zero latency. An absent event is missing evidence, not an empty window.
 
-Compare rates using the recorded window duration. Multiple requests and two action types may reuse
-one published pose. An absent timing sample is recorded as untimed. Previously published input is
-not counted as newly received simply because Binder returned it again. The export contains timing
-and counters, with no hand coordinates in these diagnostic rows.
+The `INPUT_POSE` version 2 fields start with `l_` or `r_` for the two hands:
+- `new` counts newly read publications, `repeat` counts reuse of the same timestamp,
+  and `order` counts older timestamps. Grip and aim may both read the same pose.
+- `pub_avg` / `pub_max` measure store publication → successful game pose return.
+- `in_pre` measures accepted MediaPipe analyzer ingress → store publication
+  (including the encoder and handoff). `in_avg` / `in_max` measure that **same
+  sample's** analyzer ingress → game return, with `in_n` reporting coverage.
+  These are per-read measurements, not per-new-frame percentiles.
+- `-1` denotes a missing latency measurement; it is not the measured value 0 ms.
+
+MediaPipe ingress is sampled on the Android elapsed-realtime clock when the
+analyzer accepts a frame. It is **not the sensor exposure timestamp**, so
+camera queue and exposure time are not measured. Other providers may omit
+ingress timing; do not reconstruct it by adding a provider's maximum to an IPC
+or game average. The provider pipeline duration already exported in `INPUT_IPC`
+covers the provider's own processing scope and is available only with
+`pipeline_samples>0`. Use compositor projection frame counts for render rate
+and distinct publications per real reporting interval for hand rate. These
+diagnostics expose no coordinates, images, or per-frame timestamps.

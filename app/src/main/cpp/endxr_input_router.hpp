@@ -26,6 +26,7 @@ struct InputFrame {
     bool pose_active = false;
     InputPose palm_pose{};
     std::int64_t pose_published_at_boot_ns = 0;
+    std::int64_t pose_analyzer_ingress_at_boot_ns = 0;
     std::uint64_t pose_continuity = 0;
     bool hand_joints_active = false;
     std::array<float, kInputRouterJointFloatCount> hand_joints{};

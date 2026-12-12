@@ -188,7 +188,8 @@ internal data class EndXrInputSnapshot(
     val rightHandJoints: EndXrHandJointSample,
     val handPoseUpdatedAtElapsedRealtimeNanos: Long,
     val handPoseStale: Boolean,
-    val handPipelineLatencyMs: Long = 0L
+    val handPipelineLatencyMs: Long = 0L,
+    val analyzerIngressElapsedRealtimeNanos: Long = 0L
 )
 
 /**
@@ -261,7 +262,8 @@ internal object EndXrInputSnapshotStore {
                 rightHandJoints = if (right.active) rightJoints else EndXrHandJointSample.EMPTY,
                 handPoseUpdatedAtElapsedRealtimeNanos = timestamp,
                 handPoseStale = false,
-                handPipelineLatencyMs = 0L
+                handPipelineLatencyMs = 0L,
+                analyzerIngressElapsedRealtimeNanos = 0L
             )
         }
     }
@@ -274,7 +276,8 @@ internal object EndXrInputSnapshotStore {
         leftJoints: EndXrHandJointSample,
         rightJoints: EndXrHandJointSample,
         nowElapsedRealtimeNanos: Long = SystemClock.elapsedRealtimeNanos(),
-        handPipelineLatencyMs: Long = 0L
+        handPipelineLatencyMs: Long = 0L,
+        analyzerIngressElapsedRealtimeNanos: Long = 0L
     ) {
         val timestamp = nowElapsedRealtimeNanos.coerceAtLeast(0L)
         val left = EndXrControllerSample.fromNativeRow(leftRow)
@@ -291,7 +294,9 @@ internal object EndXrInputSnapshotStore {
                 rightHandJoints = if (rightPose.active) rightJoints else EndXrHandJointSample.EMPTY,
                 handPoseUpdatedAtElapsedRealtimeNanos = timestamp,
                 handPoseStale = false,
-                handPipelineLatencyMs = handPipelineLatencyMs.coerceAtLeast(0L)
+                handPipelineLatencyMs = handPipelineLatencyMs.coerceAtLeast(0L),
+                analyzerIngressElapsedRealtimeNanos =
+                    analyzerIngressElapsedRealtimeNanos.takeIf { it in 1..timestamp } ?: 0L
             )
         }
     }
@@ -331,7 +336,8 @@ internal object EndXrInputSnapshotStore {
                 rightHandJoints = EndXrHandJointSample.EMPTY,
                 handPoseUpdatedAtElapsedRealtimeNanos = timestamp,
                 handPoseStale = true,
-                handPipelineLatencyMs = 0L
+                handPipelineLatencyMs = 0L,
+                analyzerIngressElapsedRealtimeNanos = 0L
             )
         }
     }
@@ -359,7 +365,9 @@ internal object EndXrInputSnapshotStore {
             leftHandJoints = if (poseStale) EndXrHandJointSample.EMPTY else current.leftHandJoints,
             rightHandJoints = if (poseStale) EndXrHandJointSample.EMPTY else current.rightHandJoints,
             handPoseStale = poseStale,
-            handPipelineLatencyMs = if (poseStale) 0L else current.handPipelineLatencyMs
+            handPipelineLatencyMs = if (poseStale) 0L else current.handPipelineLatencyMs,
+            analyzerIngressElapsedRealtimeNanos =
+                if (poseStale) 0L else current.analyzerIngressElapsedRealtimeNanos
         )
     }
 }

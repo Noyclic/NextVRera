@@ -111,17 +111,55 @@ private:
     unsigned lastSampleHandCount_ = 0;
     std::array<std::int64_t, 2> lastHandSampleNs_{};
 };
+// A shared elapsed-realtime boundary for the IPC and in-game pose windows.
+struct CadenceWindowBoundary {
+    std::int64_t durationMs = 0;
+    std::int64_t endBootMs = 0;
+    bool partial = false;
+};
+
+class CadenceWindowClock {
+public:
+    explicit CadenceWindowClock(std::int64_t startBootNs) : startBootNs_(startBootNs) {}
+
+    CadenceWindowBoundary closeIfDue(std::int64_t nowBootNs, bool stopping) {
+        constexpr std::int64_t kNsPerMs = 1000000;
+        constexpr std::int64_t kTargetNs = 1000 * kNsPerMs;
+        if (nowBootNs <= 0 || nowBootNs < startBootNs_) return {};
+        if (startBootNs_ <= 0) {
+            startBootNs_ = nowBootNs;
+            return {};
+        }
+        const auto elapsed = nowBootNs - startBootNs_;
+        if (elapsed < kNsPerMs || (!stopping && elapsed < kTargetNs)) return {};
+        startBootNs_ = nowBootNs;
+        return {elapsed / kNsPerMs, nowBootNs / kNsPerMs, stopping && elapsed < kTargetNs};
+    }
+
+private:
+    std::int64_t startBootNs_ = 0;
+};
+
 // These are requested/returned action-space poses, independent of producer and IPC counters.
 struct PoseReadWindow {
     unsigned reads = 0, invalid = 0, newPoses = 0, repeated = 0, untimed = 0;
-    unsigned grip = 0, aim = 0;
-    std::int64_t ageSumMs = 0, maxAgeMs = 0;
+    unsigned grip = 0, aim = 0, outOfOrder = 0, ingressTimed = 0;
+    std::int64_t ageSumMs = 0, maxAgeMs = -1;
+    std::int64_t ingressSumMs = 0, maxIngressMs = -1, ingressToPublishSumMs = 0;
+    unsigned timed() const { return newPoses + repeated; }
+    std::int64_t meanAgeMs() const { return timed() == 0 ? -1 : ageSumMs / timed(); }
+    std::int64_t meanIngressMs() const {
+        return ingressTimed == 0 ? -1 : ingressSumMs / ingressTimed;
+    }
+    std::int64_t meanBeforePublicationMs() const {
+        return ingressTimed == 0 ? -1 : ingressToPublishSumMs / ingressTimed;
+    }
 };
 
 class PoseReadCadence {
 public:
     void observe(std::size_t hand, bool valid, bool grip, bool aim,
-                 std::int64_t publishedNs, std::int64_t nowNs) {
+                 std::int64_t publishedNs, std::int64_t nowNs, std::int64_t ingressNs = 0) {
         if (hand >= windows_.size()) return;
         auto& window = windows_[hand];
         ++window.reads;
@@ -135,6 +173,10 @@ public:
             ++window.untimed;
             return;
         }
+        if (publishedNs < latestPublishedNs_[hand]) {
+            ++window.outOfOrder;
+            return;
+        }
         if (publishedNs > latestPublishedNs_[hand]) {
             ++window.newPoses;
             latestPublishedNs_[hand] = publishedNs;
@@ -144,6 +186,13 @@ public:
         const auto ageMs = (nowNs - publishedNs) / 1000000;
         window.ageSumMs += ageMs;
         window.maxAgeMs = std::max(window.maxAgeMs, ageMs);
+        if (ingressNs > 0 && ingressNs <= publishedNs) {
+            const auto ingressMs = (nowNs - ingressNs) / 1000000;
+            ++window.ingressTimed;
+            window.ingressSumMs += ingressMs;
+            window.ingressToPublishSumMs += (publishedNs - ingressNs) / 1000000;
+            window.maxIngressMs = std::max(window.maxIngressMs, ingressMs);
+        }
     }
 
     std::array<PoseReadWindow, 2> takeWindow() {

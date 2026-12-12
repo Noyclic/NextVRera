@@ -69,6 +69,36 @@ void testPoseReadsTrackWhichGameRequestsActuallyReceiveFreshPoses() {
            "measure publication-to-read age only for timed valid poses and separate the hands");
     cadence.observe(0, true, true, false, 100 * ms, 150 * ms);
     expect(cadence.takeWindow()[0].repeated == 1, "retain source identity across windows");
+
+    // Boot-time analyzer ingress is earlier than the provider publication. A real
+    // zero age and an unavailable sample must have different wire representations.
+    cadence.observe(0, true, true, false, 200 * ms, 200 * ms, 80 * ms);
+    cadence.observe(0, true, false, true, 190 * ms, 230 * ms, 70 * ms);
+    cadence.observe(1, true, true, false, 230 * ms, 230 * ms, 240 * ms);
+    cadence.observe(1, true, false, true, 0, 245 * ms, 220 * ms);
+    const auto ages = cadence.takeWindow();
+    expect(ages[0].newPoses == 1 && ages[0].outOfOrder == 1 && ages[0].repeated == 0,
+           "a backwards publication is not a duplicate or a fresh result");
+    expect(ages[0].timed() == 1 && ages[0].meanAgeMs() == 0 &&
+           ages[0].ingressTimed == 1 && ages[0].meanIngressMs() == 120,
+           "compute game age from exact analyzer ingress rather than a different frame's timing");
+    expect(ages[1].timed() == 1 && ages[1].ingressTimed == 0 && ages[1].meanIngressMs() == -1,
+           "reject invalid clock order and label missing ingress explicitly");
+    endxr::CadenceWindowClock clock(2000 * ms);
+    expect(clock.closeIfDue(2999 * ms, false).durationMs == 0,
+           "no reports early even if more than fifty polls completed");
+    const auto full = clock.closeIfDue(3350 * ms, false);
+    expect(full.durationMs == 1350 && full.endBootMs == 3350 && !full.partial,
+           "wake jitter uses actual elapsed duration, not a fictional second");
+    const auto tail = clock.closeIfDue(3450 * ms, true);
+    expect(tail.durationMs == 100 && tail.endBootMs == 3450 && tail.partial,
+           "short termination window retains its coverage and shared boundary");
+    expect(clock.closeIfDue(0, true).durationMs == 0,
+           "missing boot time never fabricates a tail");
+
+    const auto empty = cadence.takeWindow();
+    expect(empty[0].meanAgeMs() == -1 && empty[0].meanIngressMs() == -1,
+           "a window without any valid timed reads is not zero-latency");
 }
 
 void testInputCadenceSplitsOneHandAndTwoHandPublicationGaps() {

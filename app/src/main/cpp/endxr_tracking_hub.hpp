@@ -36,6 +36,7 @@ struct HandTrackingSnapshot {
     std::uint64_t pose_sequence = 0;
     std::uint64_t pose_continuity = 0;
     std::int64_t published_at_boot_ns = 0;
+    std::int64_t analyzer_ingress_at_boot_ns = 0;
     std::uint64_t joints_sequence = 0;
     TrackingClock::time_point pose_updated_at{};
     TrackingClock::time_point joints_updated_at{};
@@ -79,7 +80,8 @@ public:
     bool publishExternalHandSample(
         std::size_t hand, bool poseActive, const std::array<float, 7>& pose,
         bool jointsActive, const float* joints, std::size_t jointFloatCount,
-        TrackingClock::time_point now, std::int64_t publishedAtBootNs
+        TrackingClock::time_point now, std::int64_t publishedAtBootNs,
+        std::int64_t analyzerIngressAtBootNs = 0
     );
     void clearHandPoses(TrackingClock::time_point now = TrackingClock::now());
     bool isPoseContinuous(
@@ -105,6 +107,7 @@ private:
         ControllerSnapshot controller{};
         bool pose_active = false;
         std::int64_t published_at_boot_ns = 0;
+        std::int64_t analyzer_ingress_at_boot_ns = 0;
         std::array<float, 3> palm_position{{0.0f, 0.0f, 0.0f}};
         std::array<float, 4> palm_orientation{{0.0f, 0.0f, 0.0f, 1.0f}};
         bool joints_active = false;
@@ -120,7 +123,8 @@ private:
 
     static bool publishPoseLocked(
         HandState& state, bool active, const std::array<float, 7>& pose,
-        TrackingClock::time_point now, std::int64_t publishedAtBootNs
+        TrackingClock::time_point now, std::int64_t publishedAtBootNs,
+        std::int64_t analyzerIngressAtBootNs = 0
     );
     static bool publishJointsLocked(
         HandState& state, bool active, const float* values, std::size_t floatCount,

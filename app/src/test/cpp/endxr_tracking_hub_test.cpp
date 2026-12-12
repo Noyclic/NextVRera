@@ -142,15 +142,17 @@ void testExternalHandPublicationIsCoherentAndRepeatsDoNotRefreshIt() {
     const auto now = Clock::time_point{} + 46s;
     auto pose = validPose();
     auto joints = validJoints();
-    expect(hub.publishExternalHandSample(0, true, pose, true, joints.data(), joints.size(), now, 100),
+    expect(hub.publishExternalHandSample(0, true, pose, true, joints.data(), joints.size(), now, 100, 55),
            "publish a coherent externally timestamped sample");
     const auto first = hub.readHandTracking(0, now);
-    expect(first.active && first.pose_updated_at == first.joints_updated_at,
+    expect(first.active && first.pose_updated_at == first.joints_updated_at &&
+           first.published_at_boot_ns == 100 && first.analyzer_ingress_at_boot_ns == 55,
            "joint and palm become visible together");
-    expect(hub.publishExternalHandSample(0, true, pose, true, joints.data(), joints.size(), now + 290ms, 100),
+    expect(hub.publishExternalHandSample(0, true, pose, true, joints.data(), joints.size(), now + 290ms, 100, 65),
            "accept the same producer sample without republishing");
     const auto repeat = hub.readHandTracking(0, now + 290ms);
-    expect(repeat.pose_sequence == first.pose_sequence && repeat.joints_sequence == first.joints_sequence,
+    expect(repeat.pose_sequence == first.pose_sequence && repeat.joints_sequence == first.joints_sequence &&
+           repeat.analyzer_ingress_at_boot_ns == 55,
            "identical IPC polls do not churn native state");
     expect(!hub.readHandTracking(0, now + 301ms).pose_fresh,
            "identical IPC polls cannot extend the native freshness lifetime");
@@ -159,7 +161,8 @@ void testExternalHandPublicationIsCoherentAndRepeatsDoNotRefreshIt() {
            "a new palm with no joints is usable");
     const auto palmOnly = hub.readHandTracking(0, now + 305ms);
     expect(palmOnly.pose_fresh && !palmOnly.joints_fresh &&
-           palmOnly.published_at_boot_ns == 200 && palmOnly.palm_position[0] == pose[0],
+           palmOnly.published_at_boot_ns == 200 && palmOnly.analyzer_ingress_at_boot_ns == 0 &&
+           palmOnly.palm_position[0] == pose[0],
            "new palm has no stale joints from the preceding publication");
     hub.clearHandPoses(now + 306ms);
     expect(hub.publishExternalHandSample(0, true, pose, true, joints.data(), joints.size(), now + 307ms, 200),

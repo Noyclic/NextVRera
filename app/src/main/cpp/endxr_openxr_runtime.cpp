@@ -170,7 +170,7 @@ struct XrInstance_T {
     bool glesRequirementsQueried = false;
 #if defined(__ANDROID__)
     bool cursorColumnsCached = false;
-    std::array<jint, 42> cursorColumnIndices{};
+    std::array<jint, 43> cursorColumnIndices{};
 #endif
     std::mutex eventMutex;
     std::deque<XrEventDataBuffer> pendingSessionEvents;
@@ -2265,6 +2265,7 @@ endxr::InputFrame readInputFrame(int hand) {
     result.buttons = controller.buttons;
     result.pose_active = tracking.pose_fresh;
     result.pose_published_at_boot_ns = tracking.published_at_boot_ns;
+    result.pose_analyzer_ingress_at_boot_ns = tracking.analyzer_ingress_at_boot_ns;
     result.pose_continuity = tracking.pose_continuity;
     result.palm_pose.position = tracking.palm_position;
     result.palm_pose.orientation = tracking.palm_orientation;
@@ -2425,7 +2426,7 @@ bool refreshExternalControllerInputImpl(
                 break;
             }
 
-            static constexpr std::array<const char*, 42> kInputColumnNames{{
+            static constexpr std::array<const char*, 43> kInputColumnNames{{
                 "stale", "left_active", "left_trigger", "left_grip", "left_stick_x",
                 "left_stick_y", "left_buttons", "right_active", "right_trigger", "right_grip",
                 "right_stick_x", "right_stick_y", "right_buttons", "head_orientation_active",
@@ -2436,7 +2437,8 @@ bool refreshExternalControllerInputImpl(
                 "right_pose_active", "right_pose_x", "right_pose_y", "right_pose_z",
                 "right_pose_qx", "right_pose_qy", "right_pose_qz", "right_pose_qw",
                 "left_joints_active", "left_joints", "right_joints_active", "right_joints",
-                "hand_pose_updated_at_elapsed_realtime_nanos", "hand_pipeline_latency_ms"
+                "hand_pose_updated_at_elapsed_realtime_nanos", "hand_pipeline_latency_ms",
+                "analyzer_ingress_elapsed_realtime_nanos"
             }};
             if (!instance->cursorColumnsCached) {
                 bool cachedOk = true;
@@ -2572,6 +2574,7 @@ bool refreshExternalControllerInputImpl(
             };
             const auto publishedAtNs = readOptionalLong(40);
             const auto pipelineLatencyMs = readOptionalLong(41);
+            const auto analyzerIngressAtNs = readOptionalLong(42);
             env->CallVoidMethod(cursor, jni.close);
             if (env->ExceptionCheck()) {
                 env->ExceptionClear();
@@ -2600,10 +2603,10 @@ bool refreshExternalControllerInputImpl(
                 const auto receivedAt = endxr::TrackingClock::now();
                 endxr::trackingHub().publishExternalHandSample(0, leftPoseActive != 0,
                     {leftPoseX, leftPoseY, leftPoseZ, leftPoseQx, leftPoseQy, leftPoseQz, leftPoseQw},
-                    leftJointsUsable, leftJoints.data(), leftJoints.size(), receivedAt, publishedAtNs);
+                    leftJointsUsable, leftJoints.data(), leftJoints.size(), receivedAt, publishedAtNs, analyzerIngressAtNs);
                 endxr::trackingHub().publishExternalHandSample(1, rightPoseActive != 0,
                     {rightPoseX, rightPoseY, rightPoseZ, rightPoseQx, rightPoseQy, rightPoseQz, rightPoseQw},
-                    rightJointsUsable, rightJoints.data(), rightJoints.size(), receivedAt, publishedAtNs);
+                    rightJointsUsable, rightJoints.data(), rightJoints.size(), receivedAt, publishedAtNs, analyzerIngressAtNs);
             }
             sample = {
                 true,
@@ -2735,6 +2738,7 @@ struct ResolvedActionPose {
     int hand = -1;
     endxr::InputComponent component = endxr::InputComponent::Unknown;
     std::int64_t publishedAtNs = 0;
+    std::int64_t analyzerIngressAtNs = 0;
     XrPosef pose{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
 };
 
@@ -2829,8 +2833,9 @@ ResolvedActionPose resolveActionPose(
         result.active = true;
         result.hand = hand;
         result.component = routed.component;
-        result.publishedAtNs = session->synchronizedInputs[static_cast<std::size_t>(hand)]
-            .pose_published_at_boot_ns;
+        const auto& input = session->synchronizedInputs[static_cast<std::size_t>(hand)];
+        result.publishedAtNs = input.pose_published_at_boot_ns;
+        result.analyzerIngressAtNs = input.pose_analyzer_ingress_at_boot_ns;
         result.pose.position = {
             routed.pose.position[0], routed.pose.position[1], routed.pose.position[2]
         };
@@ -2869,7 +2874,7 @@ bool locateEstimatedHandPoseImpl(
                 instance->poseReadCadence.observe(static_cast<std::size_t>(hand), valid,
                     resolved.component == endxr::InputComponent::GripPose,
                     resolved.component == endxr::InputComponent::AimPose,
-                    resolved.publishedAtNs, elapsedRealtimeNs());
+                    resolved.publishedAtNs, elapsedRealtimeNs(), resolved.analyzerIngressAtNs);
             }
         }
 #endif
@@ -3342,32 +3347,38 @@ bool flushRuntimeTelemetryImpl(XrInstance_T* instance) {
     return success;
 }
 
-void emitPoseReadCadence(XrInstance_T* instance, std::int64_t windowMs) {
+void emitPoseReadCadence(XrInstance_T* instance, std::int64_t windowMs,
+                         std::int64_t windowEndBootMs, bool partial) {
     std::array<endxr::PoseReadWindow, 2> hands;
     {
         std::lock_guard<std::mutex> lock(instance->poseReadCadenceMutex);
         hands = instance->poseReadCadence.takeWindow();
     }
-    const auto meanAge = [](const endxr::PoseReadWindow& hand) {
-        const auto timed = hand.newPoses + hand.repeated;
-        return timed == 0 ? 0LL : static_cast<long long>(hand.ageSumMs / timed);
-    };
     const auto& left = hands[0];
     const auto& right = hands[1];
-    if (left.reads == 0 && right.reads == 0) return;
+    // Two clock phases for the *same* returned pose; no FPS from render counters.
+    // Short fields keep even high-count windows below the provider's 512 byte cap.
     char details[512]{};
-    std::snprintf(details, sizeof(details),
-        "window_ms=%lld;"
-        "left_reads=%u;left_invalid=%u;left_new=%u;left_repeat=%u;left_untimed=%u;"
-        "left_grip=%u;left_aim=%u;left_age_mean_ms=%lld;left_age_max_ms=%lld;"
-        "right_reads=%u;right_invalid=%u;right_new=%u;right_repeat=%u;right_untimed=%u;"
-        "right_grip=%u;right_aim=%u;right_age_mean_ms=%lld;right_age_max_ms=%lld",
-        static_cast<long long>(windowMs),
-        left.reads, left.invalid, left.newPoses, left.repeated, left.untimed, left.grip,
-        left.aim, meanAge(left), static_cast<long long>(left.maxAgeMs),
-        right.reads, right.invalid, right.newPoses, right.repeated, right.untimed, right.grip,
-        right.aim, meanAge(right), static_cast<long long>(right.maxAgeMs));
-    enqueueRuntimeTrace(instance, 0, "INPUT_POSE", "xrLocateSpaceCadence", XR_SUCCESS, 0, 0, details);
+    const int size = std::snprintf(details, sizeof(details),
+        "v=2;win=%lld;end_boot_ms=%lld;partial=%d;"
+        "l_reads=%u;l_invalid=%u;l_new=%u;l_repeat=%u;l_untimed=%u;l_order=%u;"
+        "l_grip=%u;l_aim=%u;l_pub_avg=%lld;l_pub_max=%lld;l_in_n=%u;l_in_pre=%lld;l_in_avg=%lld;l_in_max=%lld;"
+        "r_reads=%u;r_invalid=%u;r_new=%u;r_repeat=%u;r_untimed=%u;r_order=%u;"
+        "r_grip=%u;r_aim=%u;r_pub_avg=%lld;r_pub_max=%lld;r_in_n=%u;r_in_pre=%lld;r_in_avg=%lld;r_in_max=%lld",
+        static_cast<long long>(windowMs), static_cast<long long>(windowEndBootMs), partial ? 1 : 0,
+        left.reads, left.invalid, left.newPoses, left.repeated, left.untimed, left.outOfOrder,
+        left.grip, left.aim, static_cast<long long>(left.meanAgeMs()),
+        static_cast<long long>(left.maxAgeMs), left.ingressTimed,
+        static_cast<long long>(left.meanBeforePublicationMs()), static_cast<long long>(left.meanIngressMs()),
+        static_cast<long long>(left.maxIngressMs),
+        right.reads, right.invalid, right.newPoses, right.repeated, right.untimed, right.outOfOrder,
+        right.grip, right.aim, static_cast<long long>(right.meanAgeMs()),
+        static_cast<long long>(right.maxAgeMs), right.ingressTimed,
+        static_cast<long long>(right.meanBeforePublicationMs()), static_cast<long long>(right.meanIngressMs()),
+        static_cast<long long>(right.maxIngressMs));
+    if (size >= 0 && static_cast<std::size_t>(size) < sizeof(details)) {
+        enqueueRuntimeTrace(instance, 0, "INPUT_POSE", "xrLocateSpaceCadence", XR_SUCCESS, 0, 0, details);
+    }
 }
 
 bool startExternalControllerInputPolling(XrInstance_T* instance) {
@@ -3392,68 +3403,59 @@ bool startExternalControllerInputPolling(XrInstance_T* instance) {
             endxr::InputCadence inputCadence;
             std::int64_t pollWorkTotalUs = 0;
             std::int64_t pollWorkMaxUs = 0;
-            auto windowStartedAt = std::chrono::steady_clock::now();
+            endxr::CadenceWindowClock windowClock(elapsedRealtimeNs());
             for (;;) {
                 const bool stopping = instance->stopExternalInputPollingRequested.load(
                     std::memory_order_acquire
                 );
+                std::int64_t workUs = 0;
                 if (!stopping) {
-                    bool inputSnapshotAvailable = false;
                     endxr::InputPollSample sample;
                     const auto inputStartedAt = std::chrono::steady_clock::now();
                     try {
-                        inputSnapshotAvailable = refreshExternalControllerInputImpl(instance, workerEnv.acquire(), sample);
+                        refreshExternalControllerInputImpl(instance, workerEnv.acquire(), sample);
                     } catch (...) {
                         // A failed snapshot must not terminate the game process.
                         clearFailedExternalInput(instance);
                     }
-                    const auto workUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                    workUs = std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now() - inputStartedAt).count();
                     pollWorkTotalUs += workUs;
-                    pollWorkMaxUs = std::max(pollWorkMaxUs, static_cast<std::int64_t>(workUs));
+                    pollWorkMaxUs = std::max(pollWorkMaxUs, workUs);
                     inputCadence.observe(sample, elapsedRealtimeNs());
-                    const std::uint64_t pollCount =
-                        instance->externalInputPollCount.fetch_add(1, std::memory_order_relaxed) + 1;
-                    if (pollCount % 50 == 0) {
-                        const auto inputDuration = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            std::chrono::steady_clock::now() - inputStartedAt).count();
-                        const auto windowEndedAt = std::chrono::steady_clock::now();
-                        const auto windowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            windowEndedAt - windowStartedAt).count();
-                        windowStartedAt = windowEndedAt;
-                        const auto w = inputCadence.takeWindow();
-                        char details[512]{};
-                        std::snprintf(details, sizeof(details),
-                            "polls=%u;read_fail=%u;stale=%u;no_hand=%u;unknown_age=%u;"
-                            "left_active=%u;right_active=%u;left_new=%u;right_new=%u;"
-                            "window_ms=%lld;pipeline_samples=%u;max_pipeline_ms=%lld;"
-                            "max_publish_age_ms=%lld;max_sample_gap_ms=%lld;max_poll_gap_ms=%lld;"
-                            "ipc_work_mean_us=%lld;ipc_work_max_us=%lld;"
-                            "one_new=%u;two_new=%u;one_gap_ms=%lld;two_gap_ms=%lld",
-                            w.polls, w.readFailures, w.stalePolls, w.noHandPolls, w.unknownAgePolls,
-                            w.leftPolls, w.rightPolls, w.leftUpdates, w.rightUpdates,
-                            static_cast<long long>(windowMs), w.timedPipelineUpdates,
-                            static_cast<long long>(w.maxPipelineMs), static_cast<long long>(w.maxAgeMs),
-                            static_cast<long long>(w.maxSampleGapMs),
-                            static_cast<long long>(w.maxPollGapMs),
-                            static_cast<long long>(pollWorkTotalUs / std::max(1u, w.polls)),
-                            static_cast<long long>(pollWorkMaxUs), w.oneHandUpdates, w.twoHandUpdates,
-                            static_cast<long long>(w.oneHandMaxGapMs),
-                            static_cast<long long>(w.twoHandMaxGapMs));
-                        pollWorkTotalUs = 0;
-                        pollWorkMaxUs = 0;
-                        enqueueRuntimeTrace(
-                            instance, 0, "INPUT_IPC", "xrInputSnapshot",
-                            inputSnapshotAvailable ? XR_SUCCESS : XR_ERROR_RUNTIME_FAILURE,
-                            static_cast<std::uint64_t>(std::max<std::int64_t>(0, inputDuration)),
-                            0, details
-                        );
-                        emitPoseReadCadence(instance, windowMs);
-                    }
-                } else {
-                    const auto windowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now() - windowStartedAt).count();
-                    emitPoseReadCadence(instance, windowMs);
+                    instance->externalInputPollCount.fetch_add(1, std::memory_order_relaxed);
+                }
+                const auto boundary = windowClock.closeIfDue(elapsedRealtimeNs(), stopping);
+                if (boundary.durationMs > 0) {
+                    const auto w = inputCadence.takeWindow();
+                    char details[512]{};
+                    std::snprintf(details, sizeof(details),
+                        "polls=%u;read_fail=%u;stale=%u;no_hand=%u;unknown_age=%u;"
+                        "left_active=%u;right_active=%u;left_new=%u;right_new=%u;"
+                        "window_ms=%lld;end_boot_ms=%lld;partial=%d;pipeline_samples=%u;max_pipeline_ms=%lld;"
+                        "max_publish_age_ms=%lld;max_sample_gap_ms=%lld;max_poll_gap_ms=%lld;"
+                        "ipc_work_mean_us=%lld;ipc_work_max_us=%lld;"
+                        "one_new=%u;two_new=%u;one_gap_ms=%lld;two_gap_ms=%lld",
+                        w.polls, w.readFailures, w.stalePolls, w.noHandPolls, w.unknownAgePolls,
+                        w.leftPolls, w.rightPolls, w.leftUpdates, w.rightUpdates,
+                        static_cast<long long>(boundary.durationMs), static_cast<long long>(boundary.endBootMs),
+                        boundary.partial ? 1 : 0, w.timedPipelineUpdates,
+                        static_cast<long long>(w.maxPipelineMs),
+                        static_cast<long long>(w.maxAgeMs), static_cast<long long>(w.maxSampleGapMs),
+                        static_cast<long long>(w.maxPollGapMs),
+                        static_cast<long long>(w.polls == 0 ? -1 : pollWorkTotalUs / w.polls),
+                        static_cast<long long>(w.polls == 0 ? -1 : pollWorkMaxUs),
+                        w.oneHandUpdates, w.twoHandUpdates,
+                        static_cast<long long>(w.oneHandMaxGapMs), static_cast<long long>(w.twoHandMaxGapMs));
+                    enqueueRuntimeTrace(
+                        instance, 0, "INPUT_IPC", "xrInputSnapshot",
+                        w.polls > 0 && w.readFailures == w.polls ? XR_ERROR_RUNTIME_FAILURE : XR_SUCCESS,
+                        static_cast<std::uint64_t>(std::max<std::int64_t>(0, workUs)) * 1000,
+                        0, details
+                    );
+                    emitPoseReadCadence(instance, boundary.durationMs, boundary.endBootMs, boundary.partial);
+                    pollWorkTotalUs = 0;
+                    pollWorkMaxUs = 0;
                 }
                 try {
                     flushRuntimeTelemetryImpl(instance);

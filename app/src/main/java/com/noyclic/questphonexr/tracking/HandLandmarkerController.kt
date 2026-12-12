@@ -600,7 +600,8 @@ class HandLandmarkerController(
                 sourceHeightPx = sourceHeight,
                 inputWidthPx = outputWidthPx,
                 inputHeightPx = outputHeightPx,
-                preprocessingLatencyMs = preprocessingMs
+                preprocessingLatencyMs = preprocessingMs,
+                analyzerIngressElapsedRealtimeNanos = startedAtNanos
             )
             val sourceCallback = onFrameWithSource
             if (sourceCallback == null || !shouldCaptureSourceFrame(completedFrame)) {

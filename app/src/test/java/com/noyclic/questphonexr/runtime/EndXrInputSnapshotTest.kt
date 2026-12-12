@@ -239,7 +239,8 @@ class EndXrInputSnapshotTest {
             leftJoints = joints,
             rightJoints = EndXrHandJointSample.EMPTY,
             nowElapsedRealtimeNanos = clock.now,
-            handPipelineLatencyMs = 37L
+            handPipelineLatencyMs = 37L,
+            analyzerIngressElapsedRealtimeNanos = clock.now - 41_000_000L
         )
 
         val snapshot = EndXrInputSnapshotStore.snapshotForIpc(clock.now)
@@ -252,8 +253,28 @@ class EndXrInputSnapshotTest {
         assertFalse(snapshot.rightHandJoints.active)
         assertEquals(snapshot.updatedAtElapsedRealtimeNanos, snapshot.handPoseUpdatedAtElapsedRealtimeNanos)
         assertEquals(37L, snapshot.handPipelineLatencyMs)
+        assertEquals(clock.now - 41_000_000L, snapshot.analyzerIngressElapsedRealtimeNanos)
         clock.advance(EndXrInputSnapshotStore.MAX_SAMPLE_AGE_NANOS + 1L)
-        assertEquals(0L, EndXrInputSnapshotStore.snapshotForIpc(clock.now).handPipelineLatencyMs)
+        val stale = EndXrInputSnapshotStore.snapshotForIpc(clock.now)
+        assertEquals(0L, stale.handPipelineLatencyMs)
+        assertEquals(0L, stale.analyzerIngressElapsedRealtimeNanos)
+    }
+
+    @Test
+    fun unknownAndFutureAnalyzerTimingDoesNotChangePoseEligibility() {
+        val pose = EndXrHandPoseSample.fromCameraPose(0f, 0f, -2f, 0f, 0f, 0f, 1f)
+        for (ingress in listOf(0L, -10L, clock.now + 1L)) {
+            EndXrInputSnapshotStore.publishTrackingFrame(
+                FloatArray(6), FloatArray(6), pose, EndXrHandPoseSample.EMPTY,
+                EndXrHandJointSample.EMPTY, EndXrHandJointSample.EMPTY, clock.now,
+                analyzerIngressElapsedRealtimeNanos = ingress
+            )
+            val snapshot = EndXrInputSnapshotStore.snapshotForIpc(clock.now)
+            assertTrue(snapshot.leftHandPose.active)
+            assertEquals(0L, snapshot.analyzerIngressElapsedRealtimeNanos)
+        }
+        EndXrInputSnapshotStore.publishHandPoses(pose, EndXrHandPoseSample.EMPTY, nowElapsedRealtimeNanos = clock.now)
+        assertEquals(0L, EndXrInputSnapshotStore.snapshotForIpc(clock.now).analyzerIngressElapsedRealtimeNanos)
     }
 
     @Test
