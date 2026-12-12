@@ -1,4 +1,6 @@
 #include "endxr_openxr_runtime.hpp"
+#include "endxr_worker_environment.hpp"
+#include "endxr_input_cadence.hpp"
 #include <cstdint>
 #include <array>
 #include <cmath>
@@ -15,6 +17,148 @@ void expect(bool condition, const char* message) {
         std::exit(1);
     }
 }
+void testInputCadenceDistinguishesPollsFromNewPoses() {
+    endxr::InputCadence cadence;
+    constexpr std::int64_t ms = 1000000;
+    cadence.observe({true, false, 1, 100 * ms, 21}, 110 * ms);
+    cadence.observe({true, false, 1, 100 * ms, 88}, 130 * ms);
+    cadence.observe({true, false, 3, 140 * ms}, 170 * ms);
+    cadence.observe({true, true, 0, 140 * ms}, 460 * ms);
+    cadence.observe({}, 480 * ms);
+    cadence.observe({true, false, 0, 490 * ms}, 500 * ms);
+    cadence.observe({true, false, 2, 0}, 520 * ms);
+    const auto window = cadence.takeWindow();
+    expect(window.polls == 7 && window.readFailures == 1 &&
+           window.stalePolls == 1 && window.noHandPolls == 1 && window.unknownAgePolls == 1,
+           "distinguish unavailable, stale, fresh neutral and untimed active input");
+    expect(window.leftPolls == 3 && window.rightPolls == 2 &&
+           window.leftUpdates == 2 && window.rightUpdates == 1,
+           "holding a sample across IPC polls does not inflate pose update rate");
+    expect(window.timedPipelineUpdates == 1 && window.maxPipelineMs == 21,
+           "duplicate polls do not inflate the measured producer pipeline");
+    expect(window.maxAgeMs == 30 && window.maxSampleGapMs == 40 &&
+           window.maxPollGapMs == 290,
+           "report provider age and cadence separately from stalled IPC worker");
+    cadence.observe({true, false, 2, 535 * ms}, 530 * ms);
+    cadence.observe({true, false, 2, 540 * ms}, 560 * ms);
+    cadence.observe({true, false, 2, 540 * ms}, 580 * ms);
+    const auto next = cadence.takeWindow();
+    expect(next.polls == 3 && next.unknownAgePolls == 1 && next.rightUpdates == 1 &&
+           next.maxAgeMs == 40 && next.maxPollGapMs == 30,
+           "reset window without accepting future samples or losing the poll boundary");
+    cadence.observe({true, false, 2, 540 * ms}, 600 * ms);
+    expect(cadence.takeWindow().rightUpdates == 0,
+           "a sample already counted is not counted again at a window boundary");
+}
+
+void testPoseReadsTrackWhichGameRequestsActuallyReceiveFreshPoses() {
+    endxr::PoseReadCadence cadence;
+    constexpr std::int64_t ms = 1000000;
+    cadence.observe(0, true, true, false, 100 * ms, 110 * ms);
+    cadence.observe(0, true, false, true, 100 * ms, 125 * ms);
+    cadence.observe(0, false, false, false, 0, 130 * ms);
+    cadence.observe(1, true, false, true, 0, 130 * ms);
+    cadence.observe(1, true, true, false, 120 * ms, 140 * ms);
+    const auto window = cadence.takeWindow();
+    expect(window[0].reads == 3 && window[0].invalid == 1 &&
+           window[0].newPoses == 1 && window[0].repeated == 1 &&
+           window[0].grip == 1 && window[0].aim == 1,
+           "count successful grip/aim and invalid reads without treating a repeat as a new pose");
+    expect(window[0].ageSumMs == 35 && window[0].maxAgeMs == 25 &&
+           window[1].untimed == 1 && window[1].newPoses == 1 && window[1].maxAgeMs == 20,
+           "measure publication-to-read age only for timed valid poses and separate the hands");
+    cadence.observe(0, true, true, false, 100 * ms, 150 * ms);
+    expect(cadence.takeWindow()[0].repeated == 1, "retain source identity across windows");
+
+    // Boot-time analyzer ingress is earlier than the provider publication. A real
+    // zero age and an unavailable sample must have different wire representations.
+    cadence.observe(0, true, true, false, 200 * ms, 200 * ms, 80 * ms);
+    cadence.observe(0, true, false, true, 190 * ms, 230 * ms, 70 * ms);
+    cadence.observe(1, true, true, false, 230 * ms, 230 * ms, 240 * ms);
+    cadence.observe(1, true, false, true, 0, 245 * ms, 220 * ms);
+    const auto ages = cadence.takeWindow();
+    expect(ages[0].newPoses == 1 && ages[0].outOfOrder == 1 && ages[0].repeated == 0,
+           "a backwards publication is not a duplicate or a fresh result");
+    expect(ages[0].timed() == 1 && ages[0].meanAgeMs() == 0 &&
+           ages[0].ingressTimed == 1 && ages[0].meanIngressMs() == 120,
+           "compute game age from exact analyzer ingress rather than a different frame's timing");
+    expect(ages[1].timed() == 1 && ages[1].ingressTimed == 0 && ages[1].meanIngressMs() == -1,
+           "reject invalid clock order and label missing ingress explicitly");
+    endxr::CadenceWindowClock clock(2000 * ms);
+    expect(clock.closeIfDue(2999 * ms, false).durationMs == 0,
+           "no reports early even if more than fifty polls completed");
+    const auto full = clock.closeIfDue(3350 * ms, false);
+    expect(full.durationMs == 1350 && full.endBootMs == 3350 && !full.partial,
+           "wake jitter uses actual elapsed duration, not a fictional second");
+    const auto tail = clock.closeIfDue(3450 * ms, true);
+    expect(tail.durationMs == 100 && tail.endBootMs == 3450 && tail.partial,
+           "short termination window retains its coverage and shared boundary");
+    expect(clock.closeIfDue(0, true).durationMs == 0,
+           "missing boot time never fabricates a tail");
+
+    const auto empty = cadence.takeWindow();
+    expect(empty[0].meanAgeMs() == -1 && empty[0].meanIngressMs() == -1,
+           "a window without any valid timed reads is not zero-latency");
+}
+
+void testInputCadenceSplitsOneHandAndTwoHandPublicationGaps() {
+    endxr::InputCadence cadence;
+    constexpr std::int64_t ms = 1000000;
+    cadence.observe({true, false, 1, 100 * ms}, 110 * ms);
+    cadence.observe({true, false, 1, 100 * ms}, 120 * ms);
+    cadence.observe({true, false, 2, 130 * ms}, 140 * ms);
+    cadence.observe({true, false, 3, 300 * ms}, 310 * ms);
+    cadence.observe({true, false, 3, 370 * ms}, 380 * ms);
+    cadence.observe({true, true, 0, 370 * ms}, 690 * ms);
+    cadence.observe({true, false, 3, 700 * ms}, 710 * ms);
+    const auto w = cadence.takeWindow();
+    expect(w.oneHandUpdates == 2 && w.twoHandUpdates == 3,
+           "count fresh publications by visible hand count, not repeated IPC polls");
+    expect(w.oneHandMaxGapMs == 30 && w.twoHandMaxGapMs == 70,
+           "avoid blending a hand-count switch or stale interval into same-count gaps");
+}
+void testInputWorkerKeepsOneOwnedAttachment() {
+    struct MockVM {
+        unsigned lookups = 0, attaches = 0, detaches = 0;
+        bool existing = false, reject = false;
+        int env = 42;
+    };
+    using Scope = endxr::WorkerEnvironment<MockVM, int>;
+    const auto lookup = [](MockVM& vm, int*& env) {
+        ++vm.lookups;
+        if (!vm.existing) return endxr::WorkerEnvironmentState::Detached;
+        env = &vm.env;
+        return endxr::WorkerEnvironmentState::Attached;
+    };
+    const auto attach = [](MockVM& vm, int*& env) {
+        ++vm.attaches;
+        if (vm.reject) return false;
+        env = &vm.env;
+        return true;
+    };
+    const auto detach = [](MockVM& vm) { ++vm.detaches; };
+
+    MockVM mock{};
+    {
+        Scope scope(mock, lookup, attach, detach);
+        mock.reject = true;
+        expect(scope.acquire() == nullptr, "a transient attach failure does not expose an environment");
+        mock.reject = false;
+        for (int i = 0; i < 50; ++i) expect(scope.acquire() == &mock.env, "all polls share one environment");
+        expect(mock.attaches == 2 && mock.lookups == 2 && mock.detaches == 0,
+               "one successful attach after failure; no attach/detach per poll");
+    }
+    expect(mock.detaches == 1, "detach exactly once at worker exit");
+
+    MockVM borrowed{};
+    borrowed.existing = true;
+    {
+        Scope scope(borrowed, lookup, attach, detach);
+        expect(scope.acquire() == &borrowed.env, "an existing attachment can be borrowed");
+    }
+    expect(borrowed.attaches == 0 && borrowed.detaches == 0, "borrowed VM ownership is preserved");
+}
+
 void setup(XrNegotiateLoaderInfo& loader, XrNegotiateRuntimeRequest& runtime) {
     loader = {};
     loader.structType = XR_LOADER_INTERFACE_STRUCT_LOADER_INFO;
@@ -886,6 +1030,28 @@ void testActionInputApiLifecycleAndNeutralState() {
     beginInfo.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
     expect(beginSession(session, &beginInfo) == XR_SUCCESS,
            "begin session before synchronizing actions");
+    auto poll = reinterpret_cast<PFN_xrPollEvent>(
+        resolve(request.getInstanceProcAddr, instance, "xrPollEvent"));
+    const auto countProfileEvents = [&]() {
+        int count = 0;
+        XrEventDataBuffer event{};
+        XrResult result;
+        do {
+            event = {};
+            event.type = XR_TYPE_EVENT_DATA_BUFFER;
+            result = poll(instance, &event);
+            if (result == XR_SUCCESS && event.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) {
+                XrEventDataInteractionProfileChanged changed{};
+                std::memcpy(&changed, &event, sizeof(changed));
+                expect(changed.session == session, "profile event identifies the live session");
+                ++count;
+            }
+        } while (result == XR_SUCCESS);
+        expect(result == XR_EVENT_UNAVAILABLE, "drain OpenXR events");
+        return count;
+    };
+    expect(countProfileEvents() == 0, "no input profile event before first sync");
+
 
     auto syncActions = reinterpret_cast<PFN_xrSyncActions>(
         resolve(request.getInstanceProcAddr, instance, "xrSyncActions"));
@@ -896,6 +1062,7 @@ void testActionInputApiLifecycleAndNeutralState() {
     syncInfo.activeActionSets = &activeSet;
     expect(syncActions(session, &syncInfo) == XR_SUCCESS,
            "synchronize attached action sets");
+    expect(countProfileEvents() == 0, "initial inactive snapshot does not report a profile change");
 
     auto getBoolean = reinterpret_cast<PFN_xrGetActionStateBoolean>(
         resolve(request.getInstanceProcAddr, instance, "xrGetActionStateBoolean"));
@@ -916,6 +1083,7 @@ void testActionInputApiLifecycleAndNeutralState() {
            "input remains frozen until the next xrSyncActions");
     expect(syncActions(session, &syncInfo) == XR_SUCCESS,
            "capture injected input at the next action synchronization");
+    expect(countProfileEvents() == 1, "first active controller profile notifies the application");
     expect(getBoolean(session, &stateInfo, &booleanState) == XR_SUCCESS &&
                booleanState.currentState == XR_TRUE && booleanState.isActive == XR_TRUE &&
                booleanState.changedSinceLastSync == XR_TRUE && booleanState.lastChangeTime > 0,
@@ -1033,6 +1201,7 @@ void testActionInputApiLifecycleAndNeutralState() {
            "new physical values do not mutate the already synchronized snapshot");
     expect(syncActions(session, &syncInfo) == XR_SUCCESS,
            "synchronize released trigger state");
+    expect(countProfileEvents() == 0, "button changes do not resend an unchanged profile");
     expect(getBoolean(session, &stateInfo, &booleanState) == XR_SUCCESS &&
                booleanState.currentState == XR_FALSE && booleanState.isActive == XR_TRUE &&
                booleanState.changedSinceLastSync == XR_TRUE &&
@@ -1041,6 +1210,7 @@ void testActionInputApiLifecycleAndNeutralState() {
     endxrClearControllerInput();
     expect(syncActions(session, &syncInfo) == XR_SUCCESS,
            "synchronize controller disconnect");
+    expect(countProfileEvents() == 1, "loss of the active controller removes the profile");
     expect(getBoolean(session, &stateInfo, &booleanState) == XR_SUCCESS &&
                booleanState.currentState == XR_FALSE && booleanState.isActive == XR_FALSE &&
                booleanState.changedSinceLastSync == XR_TRUE,
@@ -1172,6 +1342,7 @@ void testActionInputApiLifecycleAndNeutralState() {
         static_cast<std::uint32_t>(handJointData.size()));
     expect(syncActions(session, &syncInfo) == XR_SUCCESS,
            "synchronize estimated palm and matching joint sample");
+    expect(countProfileEvents() == 1, "transition to camera-hand profile notifies the application");
     expect(currentProfile(session, leftHand, &profileState) == XR_SUCCESS &&
                profileState.interactionProfile == handInteractionProfile,
            "hand-only sample selects EXT hand-interaction profile without controller input");
@@ -1194,12 +1365,37 @@ void testActionInputApiLifecycleAndNeutralState() {
                std::abs(location.pose.orientation.w - 1.0f) < 0.001f,
            "locate approximate palm pose without claiming tracked 6DoF");
     endxrClearHandPoses();
+    expect(locateSpace(actionSpace, localSpace, 1, &location) == XR_SUCCESS &&
+               location.locationFlags == 0,
+           "lost hand input invalidates location even between action syncs");
+    endxrSetHandPose(0, 1, 0.42f, 0.20f, -1.80f, 0, 0, 0, 1);
+    endxrSetHandJointData(0, 1, handJointData.data(),
+        static_cast<std::uint32_t>(handJointData.size()));
+    expect(locateSpace(actionSpace, localSpace, 1, &location) == XR_SUCCESS &&
+               location.locationFlags == 0,
+           "IPC recovery does not revive the old synchronized location");
+    expect(syncActions(session, &syncInfo) == XR_SUCCESS &&
+               locateSpace(actionSpace, localSpace, 1, &location) == XR_SUCCESS &&
+               location.locationFlags != 0 &&
+               std::abs(location.pose.position.x - 0.42f) < 0.001f,
+           "the next sync locates the newly recovered hand rather than the old pose");
+    endxrClearHandPoses();
     expect(syncActions(session, &syncInfo) == XR_SUCCESS &&
                getPose(session, &poseStateInfo, &poseState) == XR_SUCCESS &&
                poseState.isActive == XR_FALSE &&
                locateSpace(actionSpace, localSpace, 1, &location) == XR_SUCCESS &&
                location.locationFlags == 0,
            "clearing estimated hand pose deactivates grip pose and its space");
+    endxrSetControllerInput(0, 1, 0.1f, 0.0f, 0.0f, 0.0f, 0);
+    expect(syncActions(session, &syncInfo) == XR_SUCCESS,
+           "activate Touch before consuming the pending hand-disconnect event");
+    expect(countProfileEvents() == 1, "coalesce changes awaiting delivery for one session");
+    expect(currentProfile(session, leftHand, &profileState) == XR_SUCCESS &&
+               profileState.interactionProfile == touchProfile,
+           "coalesced notification exposes the most recent profile");
+    endxrClearControllerInput();
+    expect(syncActions(session, &syncInfo) == XR_SUCCESS,
+           "leave a profile event queued before session cleanup");
 
     XrReferenceSpaceCreateInfo viewReferenceInfo{};
     viewReferenceInfo.type = XR_TYPE_REFERENCE_SPACE_CREATE_INFO;
@@ -1287,6 +1483,7 @@ void testActionInputApiLifecycleAndNeutralState() {
     auto destroySession = reinterpret_cast<PFN_xrDestroySession>(
         resolve(request.getInstanceProcAddr, instance, "xrDestroySession"));
     expect(destroySession(session) == XR_SUCCESS, "destroy action test session");
+    expect(countProfileEvents() == 0, "destroyed session has no queued profile notification");
 
     endxrClearControllerInput();
     expect(destroyAction(triggerAction) == XR_SUCCESS, "destroy select action");
@@ -2285,6 +2482,10 @@ void testAndroidThreadAndTimespecExtensions() {
 } // namespace
 
 int main() {
+    testInputCadenceDistinguishesPollsFromNewPoses();
+    testPoseReadsTrackWhichGameRequestsActuallyReceiveFreshPoses();
+    testInputWorkerKeepsOneOwnedAttachment();
+    testInputCadenceSplitsOneHandAndTwoHandPublicationGaps();
     testNegotiation();
     testInstanceApiVersionCompatibility();
     testExtensionEnumerationAndInstance();

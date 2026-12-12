@@ -248,6 +248,21 @@ data class SandboxHandState(
     val touchPoint: SandboxVector3? = null
 )
 
+enum class SandboxDockFeedback { READY, DELIVERED, MISSED, INTERRUPTED }
+
+data class SandboxDockSnapshot(
+    val delivered: Int,
+    val goal: Int,
+    val misses: Int,
+    val aligned: Boolean,
+    val feedback: SandboxDockFeedback,
+    /** Lowest miss count from a finished run in this simulation session. */
+    val sessionBestMisses: Int? = null,
+    val paused: Boolean = false
+) {
+    val completed: Boolean get() = delivered >= goal
+}
+
 data class SandboxSceneSnapshot(
     val objects: List<SandboxObjectState>,
     val leftHand: SandboxHandState,
@@ -255,7 +270,8 @@ data class SandboxSceneSnapshot(
     val grabbedObjectCount: Int,
     val score: Int = 0,
     /** World-space player position controlled by the left Joy-Con stick. */
-    val playerPosition: SandboxVector3 = SandboxVector3(0f, 0f, 0f)
+    val playerPosition: SandboxVector3 = SandboxVector3(0f, 0f, 0f),
+    val dockGame: SandboxDockSnapshot? = null
 )
 
 /**
@@ -324,6 +340,13 @@ class SandboxSimulation {
     private var handCalibration = SandboxHandCalibration.DEFAULT
     private var nextObjectId = 1
     private var score = 0
+    private var dockGameActive = false
+    private var dockGamePaused = false
+    private var dockMisses = 0
+    private var dockSessionBestMisses: Int? = null
+    private var dockWaitForLeftRelease = false
+    private var dockWaitForRightRelease = false
+    private var dockFeedback = SandboxDockFeedback.READY
     private var playerPosition = ZERO
 
     init {
@@ -332,6 +355,12 @@ class SandboxSimulation {
 
     @Synchronized
     fun reset() {
+        dockGameActive = false
+        dockGamePaused = false
+        dockMisses = 0
+        dockWaitForLeftRelease = false
+        dockWaitForRightRelease = false
+        dockFeedback = SandboxDockFeedback.READY
         objects.clear()
         nextObjectId = 1
         score = 0
@@ -377,11 +406,77 @@ class SandboxSimulation {
 
     @Synchronized
     fun setBrowserInteractionMode(enabled: Boolean) {
+        if (enabled) cancelDockGrab()
         browserInteractionMode = enabled
+    }
+
+    /** A fixed reach plane keeps this mini-game independent of camera depth calibration. */
+    @Synchronized
+    fun startDockGame() {
+        // A restart while still squeezing is not a new pickup. Keep the
+        // live input latch across repeated restarts until that hand opens.
+        val waitLeft = dockGameActive && (leftGrabbing || dockWaitForLeftRelease)
+        val waitRight = dockGameActive && (rightGrabbing || dockWaitForRightRelease)
+        reset()
+        dockGameActive = true
+        dockWaitForLeftRelease = waitLeft
+        dockWaitForRightRelease = waitRight
+        resetDockRound()
+    }
+
+    @Synchronized
+    fun setDockGamePaused(paused: Boolean) {
+        if (!dockGameActive || score >= DOCK_POSITIONS.size || paused == dockGamePaused) return
+        if (paused) {
+            dockWaitForLeftRelease = dockWaitForLeftRelease || leftGrabbing
+            dockWaitForRightRelease = dockWaitForRightRelease || rightGrabbing
+            cancelDockGrab()
+            leftGrabbing = false
+            rightGrabbing = false
+        }
+        dockGamePaused = paused
+    }
+
+    @Synchronized
+    fun cancelDockGrab() {
+        if (dockGameActive && objects.any { it.heldBy != null }) {
+            dockFeedback = SandboxDockFeedback.INTERRUPTED
+            resetDockRound()
+        }
+    }
+
+    private fun resetDockRound() {
+        objects.clear()
+        if (score < DOCK_POSITIONS.size) {
+            objects += createObject(SandboxObjectType.BALL, DOCK_SPAWN)
+            objects += createObject(SandboxObjectType.TARGET, DOCK_POSITIONS[score])
+        }
+    }
+
+    private fun isInDock(position: SandboxVector3): Boolean =
+        score < DOCK_POSITIONS.size && (position - DOCK_POSITIONS[score]).length() <= DOCK_RADIUS_METERS
+
+    private fun finishDockGrab(position: SandboxVector3, interrupted: Boolean) {
+        dockFeedback = when {
+            interrupted -> SandboxDockFeedback.INTERRUPTED
+            isInDock(position) -> {
+                score += 1
+                if (score == DOCK_POSITIONS.size) {
+                    dockSessionBestMisses = minOf(dockSessionBestMisses ?: dockMisses, dockMisses)
+                }
+                SandboxDockFeedback.DELIVERED
+            }
+            else -> {
+                dockMisses += 1
+                SandboxDockFeedback.MISSED
+            }
+        }
+        resetDockRound()
     }
 
     @Synchronized
     fun spawnCube() {
+        if (dockGameActive) return
         val offset = ((nextObjectId % 5) - 2) * 0.28f
         objects += createObject(
             SandboxObjectType.CUBE,
@@ -405,7 +500,7 @@ class SandboxSimulation {
     ) {
         val dt = deltaSeconds.takeIf { it.isFinite() }?.coerceIn(MIN_STEP_SECONDS, MAX_STEP_SECONDS)
             ?: MIN_STEP_SECONDS
-        movePlayer(controllers, dt)
+        if (!dockGameActive) movePlayer(controllers, dt)
         var leftTrackedHand: TrackedHand? = null
         var rightTrackedHand: TrackedHand? = null
         for (trackedHand in handFrame.hands) {
@@ -448,8 +543,10 @@ class SandboxSimulation {
 
         val leftWorld = left.withWorldOffset(playerPosition)
         val rightWorld = right.withWorldOffset(playerPosition)
-        leftCursor = leftWorld.cursor
-        rightCursor = rightWorld.cursor
+        fun interactionPlane(point: SandboxVector3): SandboxVector3 =
+            if (dockGameActive) point.copy(z = DOCK_SPAWN.z) else point
+        leftCursor = interactionPlane(leftWorld.cursor)
+        rightCursor = interactionPlane(rightWorld.cursor)
         leftPinching = left.pinching
         rightPinching = right.pinching
         leftConnected = left.connected
@@ -484,19 +581,33 @@ class SandboxSimulation {
             right.pinching -> PRECISION_GRAB_DISTANCE
             else -> MAX_GRAB_DISTANCE
         }
+        // An absent hand or browser interception isn't an observed release.
+        if (dockGameActive && !browserInteractionMode) {
+            if (left.connected && (dockGamePaused || !left.grabbing)) {
+                dockWaitForLeftRelease = left.grabbing
+            }
+            if (right.connected && (dockGamePaused || !right.grabbing)) {
+                dockWaitForRightRelease = right.grabbing
+            }
+        }
+        if (dockGamePaused) return
         updateGrab(
-            HandSide.LEFT, left.grabbing, leftGrabAnchor, dt, left.trackingLost,
+            HandSide.LEFT, left.grabbing && !dockWaitForLeftRelease, interactionPlane(leftGrabAnchor), dt,
+            left.trackingLost || (dockGameActive && (!left.connected || browserInteractionMode)),
             leftGrabDistance, left.graspRotationRadians
         )
         updateGrab(
-            HandSide.RIGHT, right.grabbing, rightGrabAnchor, dt, right.trackingLost,
+            HandSide.RIGHT, right.grabbing && !dockWaitForRightRelease, interactionPlane(rightGrabAnchor), dt,
+            right.trackingLost || (dockGameActive && (!right.connected || browserInteractionMode)),
             rightGrabDistance, right.graspRotationRadians
         )
-        if (!browserInteractionMode) {
-            applyFingerContacts(leftWorld, dt)
-            applyFingerContacts(rightWorld, dt)
+        if (!dockGameActive) {
+            if (!browserInteractionMode) {
+                applyFingerContacts(leftWorld, dt)
+                applyFingerContacts(rightWorld, dt)
+            }
+            updatePhysics(dt)
         }
-        updatePhysics(dt)
     }
 
     @Synchronized
@@ -526,7 +637,18 @@ class SandboxSimulation {
             ),
             grabbedObjectCount = objects.count { it.heldBy != null },
             score = score,
-            playerPosition = playerPosition
+            playerPosition = playerPosition,
+            dockGame = if (dockGameActive) {
+                SandboxDockSnapshot(
+                    delivered = score,
+                    goal = DOCK_POSITIONS.size,
+                    misses = dockMisses,
+                    aligned = objects.any { it.heldBy != null && isInDock(it.position) },
+                    feedback = dockFeedback,
+                    sessionBestMisses = dockSessionBestMisses,
+                    paused = dockGamePaused
+                )
+            } else null
         )
     }
 
@@ -774,15 +896,26 @@ class SandboxSimulation {
             val nearest = objects
                 .filter { it.heldBy == null && it.type != SandboxObjectType.TARGET }
                 .minByOrNull { (it.position - cursor).length() }
-            if (nearest != null && (nearest.position - cursor).length() <= maxGrabDistance) {
+            val reach = if (dockGameActive) minOf(maxGrabDistance, DOCK_PICKUP_RADIUS_METERS)
+                else maxGrabDistance
+            if (nearest != null && (nearest.position - cursor).length() <= reach) {
                 nearest.heldBy = hand
-                nearest.heldOffset = nearest.position - cursor
+                // Orbits is an arcade mode: center the orb on the projected cursor.
+                // Normal physics mode continues to preserve the original grip offset.
+                nearest.heldOffset = if (dockGameActive) ZERO else nearest.position - cursor
                 nearest.heldRotationOffsetRadians = graspRotationRadians?.let {
                     nearest.rotationZRadians - it
                 }
                 nearest.velocity = ZERO
             }
         } else if (!isPressed && currentlyHeld != null) {
+            if (dockGameActive) {
+                // Use the last held position, since opening a pinch moves the
+                // cursor anchor and the stick may recenter as a trigger is released.
+                finishDockGrab(currentlyHeld.position, dropWithoutThrow)
+                if (hand == HandSide.LEFT) leftGrabbing = false else rightGrabbing = false
+                return
+            }
             val targetPosition = cursor + (currentlyHeld.heldOffset ?: ZERO)
             currentlyHeld.heldBy = null
             currentlyHeld.heldOffset = null
@@ -848,6 +981,16 @@ class SandboxSimulation {
         private val DEFAULT_LEFT_CURSOR = SandboxVector3(-0.65f, -0.1f, -2.35f)
         private val DEFAULT_RIGHT_CURSOR = SandboxVector3(0.65f, -0.1f, -2.35f)
         private val TARGET_POSITION = SandboxVector3(0f, -0.85f, -2.65f)
+        private val DOCK_SPAWN = SandboxVector3(0.65f, -0.10f, -2.35f)
+        private val DOCK_POSITIONS = listOf(
+            SandboxVector3(-0.88f, 0.18f, DOCK_SPAWN.z),
+            SandboxVector3(0.96f, 0.44f, DOCK_SPAWN.z),
+            SandboxVector3(-0.76f, -0.38f, DOCK_SPAWN.z),
+            SandboxVector3(0.93f, -0.53f, DOCK_SPAWN.z),
+            SandboxVector3(0.12f, 0.65f, DOCK_SPAWN.z)
+        )
+        private const val DOCK_RADIUS_METERS = 0.37f
+        private const val DOCK_PICKUP_RADIUS_METERS = 0.52f
         private const val TARGET_HIT_RADIUS = 0.48f
         private const val GAMEPAD_CURSOR_DEPTH = -2.35f
         private const val GAMEPAD_STICK_DEADZONE = 0.16f

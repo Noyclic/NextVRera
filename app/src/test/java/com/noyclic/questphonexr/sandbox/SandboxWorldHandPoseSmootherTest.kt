@@ -172,6 +172,60 @@ class SandboxWorldHandPoseSmootherTest {
         )
     }
 
+    @Test
+    fun stillPalmAndFingertipJitterIsAttenuatedAt20And30Fps() {
+        for (fps in listOf(20, 30)) {
+            val smoother = SandboxWorldHandPoseSmoother()
+            val origin = handPose(0f)
+            smoother.update(origin, 1f / fps, HandSide.LEFT, 1L)
+
+            var peak = 0f
+            repeat(40) { index ->
+                val noise = if (index % 2 == 0) 0.004f else -0.004f
+                val pose = handPose(noise).mapIndexed { joint, point ->
+                    if (joint == 8) point.copy(x = origin[joint].x - noise) else point
+                }
+                val output = smoother.update(pose, 1f / fps, HandSide.LEFT, 1L)
+                if (index >= 10) {
+                    peak = maxOf(peak, kotlin.math.abs(output[0].x - origin[0].x),
+                        kotlin.math.abs(output[8].x - origin[8].x))
+                }
+            }
+
+            assertTrue("Idle mesh moved $peak m at $fps FPS", peak < 0.00065f)
+        }
+    }
+
+    @Test
+    fun deliberateFingertipBendWithStillPalmKeepsOriginalFirstFrameResponse() {
+        val smoother = SandboxWorldHandPoseSmoother()
+        val origin = handPose(0f)
+        val dt = 1f / 30f
+        smoother.update(origin, dt, HandSide.RIGHT, 1L)
+        val bent = origin.mapIndexed { joint, point ->
+            if (joint == 8) point.copy(y = point.y + 0.04f) else point
+        }
+        val first = smoother.update(bent, dt, HandSide.RIGHT, 1L)
+        val omegaDt = 34.0 * dt
+        val expected = (0.04 * (1.0 - (1.0 + omegaDt) * kotlin.math.exp(-omegaDt))).toFloat()
+        assertEquals(expected, first[8].y - origin[8].y, 0.00001f)
+        assertEquals(origin[0], first[0])
+    }
+
+    @Test
+    fun smallSustainedMovementIsNotDiscarded() {
+        val smoother = SandboxWorldHandPoseSmoother()
+        val origin = handPose(0f)
+        val dt = 1f / 30f
+        smoother.update(origin, dt, HandSide.LEFT, 1L)
+        val target = handPose(0.002f)
+        var output = origin
+        repeat(30) {
+            output = smoother.update(target, dt, HandSide.LEFT, 1L)
+        }
+        assertEquals(target[0].x, output[0].x, 0.00005f)
+    }
+
     private fun handPose(x: Float, depth: Float = -2.5f): List<SandboxVector3> =
         List(21) { index ->
             SandboxVector3(

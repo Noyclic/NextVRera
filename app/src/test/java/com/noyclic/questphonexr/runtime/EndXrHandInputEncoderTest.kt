@@ -245,6 +245,88 @@ class EndXrHandInputEncoderTest {
         assertTrue(closedValue <= 1.0f)
     }
 
+    @Test
+    fun duplicateSideDuringOcclusionCannotStealTheOtherHandsPoseOrTrigger() {
+        val left = trackedHand(HandSide.LEFT, 0.30f).copy(
+            trackingId = 11L, rawTimestampMs = 100L
+        )
+        val right = trackedHand(HandSide.RIGHT, 0.71f).copy(
+            trackingId = 29L, rawTimestampMs = 100L,
+            pinchStrength = 0.9f, isPinching = true
+        )
+        val initial = EndXrHandInputEncoder.encode(HandTrackingFrame(100L, listOf(left, right)))
+        val wronglyLabeledRight = right.copy(side = HandSide.LEFT, rawTimestampMs = 155L)
+        val occluded = EndXrHandInputEncoder.encode(
+            HandTrackingFrame(155L, listOf(left, wronglyLabeledRight))
+        )
+        val reordered = EndXrHandInputEncoder.encode(
+            HandTrackingFrame(170L, listOf(wronglyLabeledRight, left))
+        )
+        for (frame in listOf(occluded, reordered)) {
+            assertEquals(initial.leftPose, frame.leftPose)
+            assertEquals(0f, frame.leftRow[1], 0f)
+            assertFalse(frame.rightPose.active)
+            assertEquals(0f, frame.rightRow[0], 0f)
+        }
+
+        val recovered = EndXrHandInputEncoder.encode(HandTrackingFrame(185L, listOf(
+            right.copy(rawTimestampMs = 185L), left.copy(rawTimestampMs = 185L)
+        )))
+        assertTrue(recovered.leftPose.active)
+        assertTrue(recovered.rightPose.active)
+        assertTrue(recovered.leftPose.x < recovered.rightPose.x)
+        assertEquals(0.9f, recovered.rightRow[1], 0f)
+    }
+
+    @Test
+    fun ambiguousSlotWithoutIncumbentStaysNeutralUntilItHasOneCandidate() {
+        val first = trackedHand(HandSide.LEFT, 0.3f).copy(trackingId = 14L)
+        val second = trackedHand(HandSide.LEFT, 0.7f).copy(trackingId = 15L)
+        for ((time, hands) in listOf(100L to listOf(first, second), 120L to listOf(second, first))) {
+            val encoded = EndXrHandInputEncoder.encode(HandTrackingFrame(time, hands))
+            assertFalse(encoded.leftPose.active)
+            assertEquals(0f, encoded.leftRow[0], 0f)
+        }
+        val alone = EndXrHandInputEncoder.encode(HandTrackingFrame(140L, listOf(second)))
+        assertTrue(alone.leftPose.active)
+        assertEquals(1f, alone.leftRow[0], 0f)
+    }
+
+    @Test
+    fun expiredIncumbentCannotPassItsSideToAnAmbiguousFreshSample() {
+        val left = trackedHand(HandSide.LEFT, 0.3f).copy(
+            trackingId = 11L, rawTimestampMs = 100L, pinchStrength = 0.9f
+        )
+        val right = trackedHand(HandSide.RIGHT, 0.71f).copy(
+            trackingId = 29L, rawTimestampMs = 100L
+        )
+        EndXrHandInputEncoder.encode(HandTrackingFrame(100L, listOf(left, right)))
+        val expired = EndXrHandInputEncoder.encode(HandTrackingFrame(241L, listOf(
+            left, right.copy(side = HandSide.LEFT, rawTimestampMs = 241L)
+        )))
+        assertFalse(expired.leftPose.active)
+        assertFalse(expired.rightPose.active)
+        assertEquals(0f, expired.leftRow[0], 0f)
+        assertEquals(0f, expired.leftRow[1], 0f)
+    }
+
+    @Test
+    fun replacementIdStartsWithItsOwnDepthEvenWhenSlotNeverWentMissing() {
+        val near = trackedHand(HandSide.LEFT, 0.5f).copy(trackingId = 9L, rawTimestampMs = 100L)
+        val farPoints = near.rawPoints.map { it.copy(x = 0.5f + (it.x - 0.5f) * 0.48f) }
+        val far = near.copy(trackingId = 17L, rawTimestampMs = 116L, points = farPoints, rawPoints = farPoints)
+        val nearPose = EndXrHandInputEncoder.encode(HandTrackingFrame(100L, listOf(near))).leftPose
+        val replacement = EndXrHandInputEncoder.encode(HandTrackingFrame(116L, listOf(far))).leftPose
+
+        EndXrHandInputEncoder.encode(HandTrackingFrame(117L, emptyList()))
+        val withoutHistory = EndXrHandInputEncoder.encode(
+            HandTrackingFrame(118L, listOf(far.copy(rawTimestampMs = 118L)))
+        ).leftPose
+        assertTrue(nearPose.active && replacement.active && withoutHistory.active)
+        assertTrue("fixture must measure a clear depth difference", nearPose.z - withoutHistory.z > 0.6f)
+        assertEquals("new identity must not inherit previous hand depth", withoutHistory.z, replacement.z, 0.0001f)
+    }
+
     private fun trackedHand(side: HandSide, centerX: Float): TrackedHand {
         val points = MutableList(21) { HandPoint(centerX, 0.5f, 0f) }
         points[0] = HandPoint(centerX, 0.62f, 0f)

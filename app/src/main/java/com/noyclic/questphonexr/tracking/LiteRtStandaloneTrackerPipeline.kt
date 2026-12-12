@@ -138,6 +138,12 @@ class LiteRtStandaloneTracker(
 
         tracks.values.forEach { track ->
             val prediction = landmarkEstimator.estimate(frame, track.region)
+            // Filtering a poor observation does not undo work already done by LiteRT.
+            // A null result has no stage timing; elapsed pipeline time still includes it.
+            if (prediction != null) {
+                preprocessingLatencyMs += prediction.preprocessingLatencyMs.coerceAtLeast(0L)
+                landmarkInferenceLatencyMs += prediction.inferenceLatencyMs.coerceAtLeast(0L)
+            }
             if (prediction == null ||
                 !prediction.presenceScore.isFinite() ||
                 prediction.presenceScore < minimumPresenceScore ||
@@ -149,8 +155,6 @@ class LiteRtStandaloneTracker(
             }
 
             track.missedFrames = 0
-            preprocessingLatencyMs += prediction.preprocessingLatencyMs.coerceAtLeast(0L)
-            landmarkInferenceLatencyMs += prediction.inferenceLatencyMs.coerceAtLeast(0L)
             track.region = updateRegion(track.region, prediction.points)
 
             val worldPoints = prediction.worldPoints.takeIf {

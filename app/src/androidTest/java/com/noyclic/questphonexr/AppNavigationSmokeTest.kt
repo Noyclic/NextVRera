@@ -345,6 +345,74 @@ class AppNavigationSmokeTest {
             settingsReady && device.wait(Until.hasObject(hideSettingsButton), 3_000)
         )
 
+        val gamesButton = By.text("Игры")
+        for (attempt in 0 until 5) {
+            val node = device.findObject(gamesButton)
+            if (node != null && !node.visibleBounds.isEmpty) break
+            device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
+                device.displayWidth / 2, device.displayHeight / 3, 24)
+            device.waitForIdle()
+        }
+        assertTrue("Sandbox games menu button is missing", device.hasObject(gamesButton))
+        device.findObject(gamesButton).click()
+        val orbitMode = By.text("Орбиты · пять доставок")
+        val orbitMenuOpened = device.wait(Until.hasObject(orbitMode), 10_000)
+        if (!orbitMenuOpened) {
+            saveScreenshot(context, device, "sandbox-orbits-menu-missing.png")
+            val hierarchy = File(context.cacheDir, "sandbox-orbits-menu-hierarchy.xml")
+            device.dumpWindowHierarchy(hierarchy)
+            publishCiArtifact(context, hierarchy, "sandbox-orbits-menu-hierarchy.xml", "application/xml")
+        }
+        assertTrue("Playable Orbits entry is missing after tapping Games", orbitMenuOpened)
+        device.findObject(orbitMode).click()
+        val playOrbits = By.desc("Начать игру Орбиты")
+        val backToGames = By.desc("Вернуться к выбору игры")
+        val instructionsReady = device.wait(Until.hasObject(playOrbits), 10_000)
+        if (!instructionsReady) {
+            saveScreenshot(context, device, "sandbox-orbits-instructions-missing.png")
+            val hierarchy = File(context.cacheDir, "sandbox-orbits-instructions-hierarchy.xml")
+            device.dumpWindowHierarchy(hierarchy)
+            publishCiArtifact(context, hierarchy, "sandbox-orbits-instructions-hierarchy.xml", "application/xml")
+        }
+        assertTrue("Orbits instructions are missing a Play action", instructionsReady)
+        assertTrue("Orbits instructions are missing a Back action", device.hasObject(backToGames))
+        device.findObject(backToGames).click()
+        assertTrue("Orbits instructions did not return to game selection",
+            device.wait(Until.hasObject(By.text("Игры в песочнице")), 5_000))
+        device.findObject(orbitMode).click()
+        assertTrue("Orbits instructions could not be reopened", device.wait(Until.hasObject(playOrbits), 5_000))
+        device.findObject(playOrbits).click()
+        val orbitHud = By.textContains("ОРБИТЫ · 0/5")
+        assertTrue("Orbits did not start or show its score", device.wait(Until.hasObject(orbitHud), 5_000))
+        saveScreenshot(context, device, "sandbox-orbits.png")
+        val inputHelp = By.desc("Источники ввода и помощь с камерой")
+        val inputDialog = By.text("Ввод песочницы")
+        assertTrue("Orbits input help is missing", device.wait(Until.hasObject(inputHelp), 5_000))
+        device.findObject(inputHelp).click()
+        assertTrue("Orbits input help did not open", device.wait(Until.hasObject(inputDialog), 5_000))
+        device.pressBack()
+        assertTrue("Orbits input help did not close", device.wait(Until.gone(inputDialog), 5_000))
+        val pauseOrbits = By.desc("Поставить Орбиты на паузу")
+        val resumeOrbits = By.desc("Продолжить Орбиты")
+        val pausedHud = By.textContains("На паузе · прогресс сохранён")
+        assertTrue("Orbits pause action is missing", device.wait(Until.hasObject(pauseOrbits), 5_000))
+        device.findObject(pauseOrbits).click()
+        assertTrue("Orbits did not report a paused round", device.wait(Until.hasObject(pausedHud), 5_000))
+        assertTrue("Orbits resume action is missing", device.wait(Until.hasObject(resumeOrbits), 5_000))
+        device.findObject(resumeOrbits).click()
+        assertTrue("Orbits did not resume", device.wait(Until.gone(pausedHud), 5_000))
+        assertTrue("Orbits resume did not restore the Pause action", device.hasObject(pauseOrbits))
+        val restartOrbits = By.desc("Начать Орбиты заново")
+        assertTrue("Orbits restart is missing", device.wait(Until.hasObject(restartOrbits), 5_000))
+        device.findObject(restartOrbits).click()
+        assertTrue("Orbits restart did not leave an active round",
+            device.wait(Until.hasObject(orbitHud), 5_000) && device.hasObject(pauseOrbits))
+        val returnToPhysics = By.desc("Вернуться к свободной физике и настройкам")
+        assertTrue("Orbits exit is missing", device.wait(Until.hasObject(returnToPhysics), 5_000))
+        device.findObject(returnToPhysics).click()
+        assertTrue("Leaving Orbits did not reset its HUD", device.wait(Until.gone(orbitHud), 5_000))
+        assertTrue("Settings did not return after Orbits", device.wait(Until.hasObject(hideSettingsButton), 3_000))
+
         // UiScrollable.scrollIntoView() first calls scrollToBeginning(), which throws
         // UiObjectNotFoundException when Android does not expose this ScrollView as a
         // SCROLLABLE accessibility node (for example when its content currently fits).

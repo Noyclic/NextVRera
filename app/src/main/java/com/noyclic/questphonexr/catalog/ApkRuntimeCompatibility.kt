@@ -433,9 +433,21 @@ object ApkRuntimeCompatibility {
             "Не найдены заявленные uses-feature: ${it.sorted().joinToString()}. Это может повлиять на функции приложения и фильтрацию Google Play, но само по себе не доказывает запрет sideload-установки APK."
         }
 
+        // Modern Unity Quest builds can retain a Samsung VR manifest marker.
+        // Require independent client evidence on the selected ABI as well as a
+        // Unity OpenXR subsystem; a stray loader alone must not override Gear VR.
+        val unityOpenXrClientOnTargetAbi = engine == "Unity" && targetNativeAbi != null &&
+            lowerEntries.contains("assets/bin/data/unitysubsystems/unityopenxr/unitysubsystemsmanifest.json") &&
+            nativeOpenXrClientPaths.any { original ->
+                val path = original.lowercase()
+                path.startsWith("lib/$targetNativeAbi/") &&
+                    !path.endsWith("/libopenxr_loader.so") && path !in mismatchedElfPaths
+            }
+
         val route = when {
             hardBlockers.isNotEmpty() -> ApkLaunchRoute.DEVICE_REQUIREMENTS_BLOCKED
-            endGvrAssessment.classification == EndGvrClassification.GEAR_VR_MARKED ->
+            endGvrAssessment.classification == EndGvrClassification.GEAR_VR_MARKED &&
+                !unityOpenXrClientOnTargetAbi ->
                 ApkLaunchRoute.GEAR_VR_LEGACY_CANDIDATE
             // A bundled OpenXR loader wins the static route, but does not prove Unity selected
             // its OpenXR provider at runtime when a legacy OVRPlugin is bundled as well.
@@ -496,6 +508,9 @@ object ApkRuntimeCompatibility {
                 }
                 ApkLaunchRoute.OPENXR_RUNTIME_CANDIDATE -> {
                     add("Обнаружены OpenXR-маркеры. Нужен активный Android OpenXR Runtime с поддержкой расширений и графического API. Один OpenXR Loader в NextVRera не является Runtime.")
+                    if (unityOpenXrClientOnTargetAbi && endGvrAssessment.classification == EndGvrClassification.GEAR_VR_MARKED) {
+                        add("В APK остались Gear VR-маркеры, но найдены Unity OpenXR subsystem и клиентские вызовы OpenXR для ABI $targetNativeAbi. Доступна проверка через EndXR; фактический runtime ещё не подтверждён.")
+                    }
                     if (missingRequiredFeatures.isNotEmpty()) {
                         add(
                             "Android не сообщает об обязательных функциях ${missingRequiredFeatures.sorted().joinToString()}. " +

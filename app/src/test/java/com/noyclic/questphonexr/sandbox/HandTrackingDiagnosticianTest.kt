@@ -118,4 +118,81 @@ class HandTrackingDiagnosticianTest {
         val result = HandTrackingDiagnostician.diagnose(input(interval = 140L))
         assertTrue(result.verdict.startsWith("Интервал обработки увеличен"))
     }
+    @Test fun reportSeparatesSceneFpsFromHandResultsAndModelCost() {
+        val report = HandTrackingDiagnostician.diagnose(input().copy(
+            sceneFramesRendered = 76L,
+            before = metrics(100, 50, 50).copy(totalInferenceNanos = 4_000_000_000L),
+            after = metrics(220, 90, 90).copy(totalInferenceNanos = 5_200_000_000L)
+        )).render()
+        assertTrue(report, report.contains("Сцена: 19.0 FPS"))
+        assertTrue(report, report.contains("10.0 результата/с"))
+        assertTrue(report, report.contains("Модель MediaPipe: 30.0 мс"))
+    }
+
+    @Test fun distinguishesOneHandLimitFromTwoHandDetectionFrequency() {
+        val oneHand = HandTrackingDiagnostician.diagnose(input(after =
+            metrics(120, 40, 40).copy(configuredMaxHands = 1))).render()
+        assertTrue(oneHand, oneHand.contains("Профиль ограничен одной рукой"))
+
+        val twoHands = HandTrackingDiagnostician.diagnose(input(
+            before = metrics(100, 50, 50).copy(rawTwoHandResults = 6L, trackedTwoHandResults = 3L),
+            after = metrics(220, 90, 90).copy(configuredMaxHands = 2,
+                rawTwoHandResults = 30L, trackedTwoHandResults = 19L),
+            hands = 2
+        )).render()
+        assertTrue(twoHands, twoHands.contains("Две руки: модель 24/40 · трекер 16/40"))
+        assertFalse(twoHands.contains("Профиль ограничен одной рукой"))
+    }
+    @Test fun comparisonSeparatesRenderInferenceAndDetection() {
+        val zero = comparisonMetrics(0, 0, 0)
+        val one = comparisonMetrics(120, 40, 4_000_000_000L).copy(rawOneHandResults = 37)
+        val two = comparisonMetrics(240, 60, 8_000_000_000L).copy(
+            rawOneHandResults = 40, rawTwoHandResults = 16, trackedTwoHandResults = 12)
+        val report = renderHandLoadComparison(
+            comparisonWindow(zero, one, 100),
+            comparisonWindow(one, two, 80)
+        )
+        assertTrue(report, report.contains("30.0 / 10.0 / 25.0"))
+        assertTrue(report, report.contains("30.0 / 5.0 / 20.0"))
+        assertTrue(report, report.contains("100.0 / 200.0"))
+        assertTrue(report, report.contains("37/40"))
+        assertTrue(report, report.contains("16/20"))
+        assertTrue(report, report.contains("12/20"))
+    }
+
+    @Test fun comparisonRejectsChangedSettingsOrNoCamera() {
+        val a = comparisonMetrics(60, 30, 2_000_000_000L)
+        val b = comparisonMetrics(120, 60, 4_000_000_000L)
+        val c = comparisonMetrics(180, 90, 6_000_000_000L)
+        val first = comparisonWindow(a, b, 100)
+        for (invalid in listOf(
+            comparisonWindow(b, c.copy(controllerGeneration = 2L), 100),
+            comparisonWindow(b, c.copy(effectiveIntervalMs = 100L), 100),
+            comparisonWindow(b, c.copy(delegateName = "CPU"), 100),
+            comparisonWindow(b, c.copy(lastFrameWidthPx = 320), 100),
+            comparisonWindow(b, c, 100).copy(frontCamera = false),
+            comparisonWindow(b, b, 100)
+        )) {
+            val report = renderHandLoadComparison(first, invalid)
+            assertFalse(report, report.contains("кадры/с"))
+        }
+    }
+
+    @Test fun lowTwoHandCoverageDoesNotClaimMeasuredTwoHandCost() {
+        val a = comparisonMetrics(60, 30, 2_000_000_000L)
+        val b = comparisonMetrics(120, 60, 4_000_000_000L)
+        val c = comparisonMetrics(180, 90, 6_000_000_000L)
+        val report = renderHandLoadComparison(comparisonWindow(a, b, 100), comparisonWindow(b, c, 100))
+        assertTrue(report, report.contains("модель редко видела две руки"))
+    }
+
+    private fun comparisonMetrics(received: Long, completed: Long, inference: Long) =
+        metrics(received, completed, completed).copy(
+            configuredMaxHands = 2, controllerGeneration = 1L, effectiveIntervalMs = 66L,
+            delegateName = "GPU", totalInferenceNanos = inference
+        )
+
+    private fun comparisonWindow(
+        before: HandTrackingMetricsSnapshot, after: HandTrackingMetricsSnapshot, rendered: Long
+    ) = HandLoadWindow(before, after, HandTrackingOwner.SANDBOX, true, 4_000L, rendered)
 }

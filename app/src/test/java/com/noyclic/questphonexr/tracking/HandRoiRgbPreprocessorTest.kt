@@ -243,6 +243,42 @@ class HandRoiRgbPreprocessorTest {
         assertArrayEquals(floatArrayOf(1f, 2f, 3f), output.copyOfRange(0, 3), 0.001f)
         assertEquals(-7f, output[3], 0f)
     }
+    @Test
+    fun rejectsRgbDestinationSizeOverflowBeforeWriting() {
+        val output = FloatArray(3) { -7f }
+        assertFalse(
+            HandRoiRgbPreprocessor.writeRgbFloat(
+                intArrayOf(gray(1)), HandRoiCrop(0, 0, 1, 1, 1),
+                Int.MAX_VALUE, Int.MAX_VALUE, output
+            )
+        )
+        assertArrayEquals(FloatArray(3) { -7f }, output, 0f)
+    }
+
+    @Test
+    fun nchwMatchesRgbReferenceForAllRotationsAndOffCenterCrop() {
+        val source = IntArray(7 * 5) { i ->
+            0xff000000.toInt() or (i * 7 shl 16) or (255 - i * 5 shl 8) or (i * 3)
+        }
+        val means = floatArrayOf(123.675f, 116.28f, 103.53f)
+        val scales = floatArrayOf(58.395f, 57.12f, 57.375f)
+        for (rotation in listOf(0, 90, 180, 270)) {
+            val swapped = rotation == 90 || rotation == 270
+            val crop = HandRoiCrop(1, 2, 3, if (swapped) 5 else 7, if (swapped) 7 else 5)
+            for (size in listOf(1, 2, 3, 5, 11)) {
+                val n = size * size
+                val rgb = FloatArray(3 * n)
+                val nchw = FloatArray(3 * n + 1) { -999f }
+                assertTrue(HandRoiRgbPreprocessor.writeRgbFloat(source, crop, size, size, rgb, rotation))
+                assertTrue(HandRoiRgbPreprocessor.writeRtmposeImageNetNchwFloat(source, crop, size, nchw, rotation))
+                for (i in 0 until n) {
+                    for (c in 0..2) assertEquals((rgb[3 * i + c] - means[c]) / scales[c], nchw[c * n + i], 0f)
+                }
+                assertEquals(-999f, nchw[3 * n], 0f)
+            }
+        }
+    }
+
     private fun gray(value: Int): Int =
         (0xff shl 24) or (value shl 16) or (value shl 8) or value
 

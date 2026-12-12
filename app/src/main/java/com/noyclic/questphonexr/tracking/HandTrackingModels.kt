@@ -253,7 +253,9 @@ data class HandTrackingFrame(
     val inputWidthPx: Int = 0,
     val inputHeightPx: Int = 0,
     /** Provider preprocessing duration, when measured; zero means unavailable. */
-    val preprocessingLatencyMs: Long = 0L
+    val preprocessingLatencyMs: Long = 0L,
+    /** Android elapsed-realtime when accepted analysis began; zero when not measured. */
+    val analyzerIngressElapsedRealtimeNanos: Long = 0L
 ) {
     val handCount: Int get() = hands.size
 }

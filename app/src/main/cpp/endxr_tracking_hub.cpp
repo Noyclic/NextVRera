@@ -73,15 +73,22 @@ void TrackingHub::clearControllers(TrackingClock::time_point now) {
 
 bool TrackingHub::publishHandPose(
     std::size_t hand, bool active, const std::array<float, 7>& pose,
-    TrackingClock::time_point now
+    TrackingClock::time_point now, std::int64_t publishedAtBootNs
 ) {
     if (hand >= hands_.size()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
-    auto& state = hands_[hand];
-    state.pose_updated_at = now;
-    advance(state.sequence);
-    advance(state.pose_sequence);
-    if (!active) {
+    return publishPoseLocked(hands_[hand], active, pose, now, publishedAtBootNs);
+}
+
+bool TrackingHub::publishPoseLocked(
+    HandState& state, bool active, const std::array<float, 7>& pose,
+    TrackingClock::time_point now, std::int64_t publishedAtBootNs,
+    std::int64_t analyzerIngressAtBootNs
+) {
+    const bool wasFresh = state.pose_active && fresh(now, state.pose_updated_at, kTrackingStaleTimeout);
+    if (!wasFresh) advance(state.pose_continuity);
+    const auto invalidate = [&]() {
+        if (wasFresh) advance(state.pose_continuity);
         state.pose_active = false;
         state.palm_position = {0.0f, 0.0f, 0.0f};
         state.palm_orientation = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -90,19 +97,20 @@ bool TrackingHub::publishHandPose(
         state.joints_updated_at = now;
         advance(state.sequence);
         advance(state.joints_sequence);
+    };
+    state.pose_updated_at = now;
+    state.published_at_boot_ns = 0;
+    state.analyzer_ingress_at_boot_ns = 0;
+    advance(state.sequence);
+    advance(state.pose_sequence);
+    if (!active) {
+        invalidate();
         return true;
     }
 
     for (float value : pose) {
         if (!std::isfinite(value)) {
-            state.pose_active = false;
-            state.palm_position = {0.0f, 0.0f, 0.0f};
-            state.palm_orientation = {0.0f, 0.0f, 0.0f, 1.0f};
-            state.joints_active = false;
-            state.joints.fill(0.0f);
-            state.joints_updated_at = now;
-            advance(state.sequence);
-            advance(state.joints_sequence);
+            invalidate();
             return false;
         }
     }
@@ -118,14 +126,7 @@ bool TrackingHub::publishHandPose(
         std::abs(x) <= 8.0f && std::abs(y) <= 6.0f &&
         z <= -0.25f && z >= -6.0f;
     if (!valid) {
-        state.pose_active = false;
-        state.palm_position = {0.0f, 0.0f, 0.0f};
-        state.palm_orientation = {0.0f, 0.0f, 0.0f, 1.0f};
-        state.joints_active = false;
-        state.joints.fill(0.0f);
-        state.joints_updated_at = now;
-        advance(state.sequence);
-        advance(state.joints_sequence);
+        invalidate();
         return false;
     }
 
@@ -138,6 +139,10 @@ bool TrackingHub::publishHandPose(
     advance(state.sequence);
     advance(state.joints_sequence);
     state.pose_active = true;
+    state.published_at_boot_ns = publishedAtBootNs;
+    if (analyzerIngressAtBootNs > 0 && analyzerIngressAtBootNs <= publishedAtBootNs) {
+        state.analyzer_ingress_at_boot_ns = analyzerIngressAtBootNs;
+    }
     state.palm_position = {x, y, z};
     state.palm_orientation = {
         static_cast<float>(pose[3] / magnitude),
@@ -154,7 +159,13 @@ bool TrackingHub::publishHandJoints(
 ) {
     if (hand >= hands_.size()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
-    auto& state = hands_[hand];
+    return publishJointsLocked(hands_[hand], active, values, floatCount, now);
+}
+
+bool TrackingHub::publishJointsLocked(
+    HandState& state, bool active, const float* values, std::size_t floatCount,
+    TrackingClock::time_point now
+) {
     state.joints_updated_at = now;
     advance(state.sequence);
     advance(state.joints_sequence);
@@ -200,20 +211,36 @@ bool TrackingHub::publishHandJoints(
     return true;
 }
 
+bool TrackingHub::publishExternalHandSample(
+    std::size_t hand, bool poseActive, const std::array<float, 7>& pose,
+    bool jointsActive, const float* joints, std::size_t jointFloatCount,
+    TrackingClock::time_point now, std::int64_t publishedAtBootNs,
+    std::int64_t analyzerIngressAtBootNs
+) {
+    if (hand >= hands_.size()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& state = hands_[hand];
+    if (poseActive && state.pose_active && publishedAtBootNs > 0 &&
+        state.published_at_boot_ns == publishedAtBootNs &&
+        state.joints_active == jointsActive) return true;
+    if (!publishPoseLocked(state, poseActive, pose, now, publishedAtBootNs, analyzerIngressAtBootNs)) return false;
+    return !poseActive || !jointsActive ||
+        publishJointsLocked(state, true, joints, jointFloatCount, now);
+}
+
 void TrackingHub::clearHandPoses(TrackingClock::time_point now) {
     std::lock_guard<std::mutex> lock(mutex_);
-    for (auto& state : hands_) {
-        state.pose_active = false;
-        state.palm_position = {0.0f, 0.0f, 0.0f};
-        state.palm_orientation = {0.0f, 0.0f, 0.0f, 1.0f};
-        state.joints_active = false;
-        state.joints.fill(0.0f);
-        state.pose_updated_at = now;
-        state.joints_updated_at = now;
-        advance(state.sequence);
-        advance(state.pose_sequence);
-        advance(state.joints_sequence);
-    }
+    for (auto& state : hands_) publishPoseLocked(state, false, {}, now, 0);
+}
+
+bool TrackingHub::isPoseContinuous(
+    std::size_t hand, std::uint64_t continuity, TrackingClock::time_point now
+) const {
+    if (hand >= hands_.size()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto& state = hands_[hand];
+    return state.pose_active && state.pose_continuity == continuity &&
+        fresh(now, state.pose_updated_at, kTrackingStaleTimeout);
 }
 
 TrackingSnapshot TrackingHub::readSnapshot(
@@ -232,6 +259,7 @@ TrackingSnapshot TrackingHub::readSnapshot(
     auto& tracking = snapshot.hand;
     tracking.sequence = input.sequence;
     tracking.pose_sequence = input.pose_sequence;
+    tracking.pose_continuity = input.pose_continuity;
     tracking.joints_sequence = input.joints_sequence;
     tracking.pose_updated_at = input.pose_updated_at;
     tracking.joints_updated_at = input.joints_updated_at;
@@ -239,6 +267,8 @@ TrackingSnapshot TrackingHub::readSnapshot(
     tracking.joints_fresh = input.joints_active && fresh(now, input.joints_updated_at, timeout);
     tracking.active = tracking.pose_fresh && tracking.joints_fresh;
     if (tracking.pose_fresh) {
+        tracking.published_at_boot_ns = input.published_at_boot_ns;
+        tracking.analyzer_ingress_at_boot_ns = input.analyzer_ingress_at_boot_ns;
         tracking.palm_position = input.palm_position;
         tracking.palm_orientation = input.palm_orientation;
     }

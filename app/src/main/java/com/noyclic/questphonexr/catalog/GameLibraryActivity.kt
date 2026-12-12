@@ -258,7 +258,9 @@ class GameLibraryActivity : ComponentActivity() {
             val inputGranted = manager.isAuthorized(client)
             val telemetryGranted = manager.isRuntimeTelemetryAuthorized(client)
             val traceGranted = manager.isRuntimeTraceAuthorized(client)
+            val frameSignalGranted = traceGranted && manager.isRuntimeFrameSignalAuthorized(client)
             val state = when {
+                inputGranted && frameSignalGranted -> " · ВВОД + ТРАССИРОВКА + ДИАГНОСТИКА ИЗОБРАЖЕНИЯ"
                 inputGranted && traceGranted -> " · ВВОД + ПОДРОБНАЯ ТРАССИРОВКА"
                 inputGranted && telemetryGranted -> " · ВВОД + ЖИЗНЕННЫЙ ЦИКЛ (НУЖНО ПОДТВЕРДИТЬ TRACE)"
                 inputGranted -> " · ТОЛЬКО ВВОД"
@@ -275,7 +277,11 @@ class GameLibraryActivity : ComponentActivity() {
                 val traceGranted = manager.isRuntimeTraceAuthorized(selected)
                 when {
                     inputGranted && telemetryGranted && traceGranted ->
-                        confirmRevokeInputAccess(manager, selected)
+                        if (manager.isRuntimeFrameSignalAuthorized(selected)) {
+                            confirmRevokeInputAccess(manager, selected)
+                        } else {
+                            showRuntimeTraceOptions(manager, selected)
+                        }
                     inputGranted && telemetryGranted ->
                         confirmGrantRuntimeTraceAccess(manager, selected)
                     else -> confirmGrantInputAndTelemetryAccess(manager, selected)
@@ -364,6 +370,42 @@ class GameLibraryActivity : ComponentActivity() {
                         ).show()
                     }
             }
+            .show()
+    }
+
+    private fun showRuntimeTraceOptions(
+        manager: EndXrInputAccessManager,
+        client: com.noyclic.questphonexr.runtime.EndXrInputClient
+    ) {
+        AlertDialog.Builder(this)
+            .setTitle(client.label + " · Трассировка EndXR")
+            .setItems(arrayOf("Диагностика чёрного экрана", "Отозвать доступ")) { _, index ->
+                if (index == 1) {
+                    confirmRevokeInputAccess(manager, client)
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Разрешить диагностику изображения?")
+                        .setMessage(
+                            "Дополнительное разрешение только для " + client.label + ". " +
+                                "EndXR изредка проверит яркость нескольких точек в кадре игры до и после сборки стереоизображения. " +
+                                "В журнал попадёт только признак «тёмно», «есть изображение» или «недоступно», " +
+                                "без скриншотов, координат, цветов и видео. Отзывается вместе с подробной трассировкой."
+                        )
+                        .setNegativeButton("Не сейчас", null)
+                        .setPositiveButton("Разрешить") { _, _ ->
+                            runCatching { manager.authorizeRuntimeFrameSignal(client.packageName) }
+                                .onSuccess {
+                                    Toast.makeText(this, "Диагностика изображения разрешена", Toast.LENGTH_LONG).show()
+                                }
+                                .onFailure {
+                                    Toast.makeText(this, "Не удалось разрешить диагностику: " +
+                                        (it.message ?: "ошибка"), Toast.LENGTH_LONG).show()
+                                }
+                        }
+                        .show()
+                }
+            }
+            .setNegativeButton("Закрыть", null)
             .show()
     }
 

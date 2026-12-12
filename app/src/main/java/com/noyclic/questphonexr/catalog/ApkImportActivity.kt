@@ -32,6 +32,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import com.noyclic.questphonexr.runtime.AndroidRuntimeBrokerContract
 import com.noyclic.questphonexr.runtime.AndroidRuntimeBrokerProbe
+import com.noyclic.questphonexr.runtime.EndXrGameCameraScope
 import com.noyclic.questphonexr.runtime.EndXrHandTrackingService
 import com.noyclic.questphonexr.runtime.EndXrLaunchCapture
 import com.noyclic.questphonexr.runtime.EndXrInputAccessManager
@@ -59,10 +60,14 @@ class ApkImportActivity : ComponentActivity() {
     private val importExecutor = Executors.newSingleThreadExecutor()
     private val pendingAuditIds = mutableSetOf<String>()
     private val launchDiagnosticExport by viewModels<LaunchDiagnosticExportState>()
+    private val lastLaunchCards by lazy { getSharedPreferences("apk_launch_cards", MODE_PRIVATE) }
+    private var pendingLaunchCardInfoId: String? = null
     private var pendingLaunchReport: String? = null
+    private var androidLaunchObservation: AndroidLaunchObservation? = null
     private var pendingLaunchTitle: String = "Диагностика запуска Quest APK"
     private var awaitingBrokerReturnForEndXrId: String? = null
     private var pendingCameraLaunch: PendingEndXrLaunch? = null
+    private var gameCameraScope = EndXrGameCameraScope()
     private var awaitingInstallPermissionForInfoId: String? = null
     private var pendingInstallResultInfoId: String? = null
     private var pendingRuntimeTelemetryPackage: String? = null
@@ -174,12 +179,20 @@ class ApkImportActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        gameCameraScope = EndXrGameCameraScope(
+            savedInstanceState?.getString("endxr_game_camera_scope"),
+            savedInstanceState?.getBoolean("endxr_game_camera_dispatched") == true
+        )
         buildScreen()
         renderEntries()
     }
 
     override fun onResume() {
         super.onResume()
+        val trackerAtReturn = if (pendingLaunchReport != null && pendingRuntimeTraceGranted) {
+            EndXrHandTrackingService.diagnosticReport()
+        } else null
+        stopOwnedGameCamera(gameCameraScope.takeAfterReturn())
         if (::entriesContainer.isInitialized) renderEntries()
         val installPermissionInfoId = awaitingInstallPermissionForInfoId
         if (installPermissionInfoId != null && packageManager.canRequestPackageInstalls()) {
@@ -192,11 +205,16 @@ class ApkImportActivity : ComponentActivity() {
         val report = pendingLaunchReport
         if (report != null) {
             pendingLaunchReport = null
+            val androidEvidence = androidLaunchObservation?.onResume(SystemClock.uptimeMillis())
+            androidLaunchObservation = null
+            val updatedReport = report + androidEvidence?.toReportText().orEmpty()
             val expectedPackage = pendingRuntimeTelemetryPackage
             if (expectedPackage != null) {
                 pollRuntimeTelemetryAfterReturn(
                     title = pendingLaunchTitle,
-                    report = report,
+                    report = updatedReport,
+                    androidEvidence = androidEvidence,
+                    trackerAtReturn = trackerAtReturn,
                     expectedPackage = expectedPackage,
                     baselineSequence = pendingRuntimeTelemetryBaselineSequence,
                     generation = runtimeTelemetryCheckGeneration,
@@ -205,7 +223,7 @@ class ApkImportActivity : ComponentActivity() {
             } else {
                 // Ordinary Android launches do not grant EndXR runtime telemetry.
                 // Do not make their return path wait for an event it cannot receive.
-                showLaunchDiagnostic(pendingLaunchTitle, report)
+                showLaunchDiagnostic(pendingLaunchTitle, updatedReport, androidEvidence = androidEvidence)
             }
         }
 
@@ -247,12 +265,25 @@ class ApkImportActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        androidLaunchObservation?.onPause(SystemClock.uptimeMillis())
+        super.onPause()
+    }
+
     override fun onStop() {
+        androidLaunchObservation?.onStop(SystemClock.uptimeMillis())
         launchVerificationGeneration++
         super.onStop()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("endxr_game_camera_scope", gameCameraScope.token)
+        outState.putBoolean("endxr_game_camera_dispatched", gameCameraScope.dispatched)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onDestroy() {
+        stopOwnedGameCamera(if (isFinishing) gameCameraScope.takeAny() else gameCameraScope.takeOnCancel())
         importExecutor.shutdown()
         super.onDestroy()
     }
@@ -449,7 +480,7 @@ class ApkImportActivity : ComponentActivity() {
             ImportedApkInstallMatch.NOT_INSTALLED ->
                 "Android: не установлено · APK пока только импортирован в NextVRera"
             ImportedApkInstallMatch.MATCHES_IMPORTED_VERSION ->
-                "Android: установлена та же версия · можно запускать"
+                "Android: установлена та же версия · совпадение APK проверяется перед запуском"
             ImportedApkInstallMatch.DIFFERENT_VERSION ->
                 "Android: установлена версия $installedVersionCode, импортирована ${info.versionCode}"
         }
@@ -460,9 +491,19 @@ class ApkImportActivity : ComponentActivity() {
             Typeface.BOLD
         ).apply { setPadding(0, dp(7), 0, dp(3)) })
         val hasLauncherActivity = packageManager.getLaunchIntentForPackage(info.packageName) != null
-        val canLaunchImportedVersion =
-            installMatch == ImportedApkInstallMatch.MATCHES_IMPORTED_VERSION &&
-                hasLauncherActivity && runtimeAssessment != null
+        val launchAvailability = ApkLaunchAvailability.evaluate(
+            installMatch, hasLauncherActivity, runtimeAssessment != null,
+            File(filesDir, "imported-apks/${info.fileName}").isFile
+        )
+        val canLaunchImportedVersion = launchAvailability == ApkLaunchAvailability.READY
+        card.addView(text(launchAvailability.explanation, 12f, 0xFFD0D7E2.toInt())
+            .apply { setPadding(0, dp(4), 0, dp(6)) })
+        ApkLaunchCardResult.decode(lastLaunchCards.getString(info.id, null))?.let { result ->
+            card.addView(text(result.lines()[1], 12f, 0xFF9BC7F5.toInt(), Typeface.BOLD))
+            card.addView(button("Последняя попытка · открыть итог").apply {
+                setOnClickListener { showLaunchCardSummary(info, result) }
+            })
+        }
         card.addView(text(
             "Android API: минимум ${info.minSdk}, target ${info.targetSdk}",
             12f, 0xFFB8C7DB.toInt()
@@ -659,10 +700,8 @@ class ApkImportActivity : ComponentActivity() {
                 "Обычный запуск Android · без EndXR"
             } else if (canLaunchImportedVersion) {
                 "Открыть установленное приложение"
-            } else if (installMatch == ImportedApkInstallMatch.MATCHES_IMPORTED_VERSION && hasLauncherActivity) {
-                "Анализ APK…"
             } else {
-                "Сначала установи импортированную версию APK"
+                launchAvailability.disabledLabel
             }
         ).apply {
             isEnabled = canLaunchImportedVersion
@@ -673,7 +712,7 @@ class ApkImportActivity : ComponentActivity() {
                 if (canLaunchImportedVersion) {
                     "Запустить через NextVRera + EndXR"
                 } else {
-                    "EndXR запуск: сначала установи APK"
+                    "EndXR: " + launchAvailability.disabledLabel
                 }
             ).apply {
                 isEnabled = canLaunchImportedVersion
@@ -681,6 +720,7 @@ class ApkImportActivity : ComponentActivity() {
             })
         }
         card.addView(button("Установить на Android").apply {
+            isEnabled = launchAvailability != ApkLaunchAvailability.IMPORT_AGAIN
             setOnClickListener { installOnAndroid(info) }
         })
         card.addView(button("Удалить импорт").apply {
@@ -691,6 +731,7 @@ class ApkImportActivity : ComponentActivity() {
                     .setNegativeButton("Отмена", null)
                     .setPositiveButton("Удалить") { _, _ ->
                         store.remove(info.id)
+                        lastLaunchCards.edit().remove(info.id).apply()
                         renderEntries()
                         statusView.text = "Локальный APK удалён."
                     }
@@ -784,6 +825,8 @@ class ApkImportActivity : ComponentActivity() {
                 "Android принял запрос startActivity.", installedIdentity = identity
             )
             startActivity(launchIntent)
+            saveLaunchCard(info.id, ApkLaunchCardResult(false, true, false, null))
+            androidLaunchObservation = AndroidLaunchObservation(SystemClock.uptimeMillis())
             val message = when {
                 identity.status == InstalledApkIdentityStatus.DIFFERENT_BASE ->
                     "Android открыл установленную сборку. Её base APK отличается от импортированного."
@@ -795,7 +838,9 @@ class ApkImportActivity : ComponentActivity() {
             statusView.text = message
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }.onFailure { error ->
+            saveLaunchCard(info.id, ApkLaunchCardResult(false, false, false, null), refresh = true)
             pendingLaunchReport = null
+            androidLaunchObservation = null
             val message = error.message ?: error.javaClass.simpleName
             val report = buildLaunchReport(
                 info, assessment, brokerReport, true, ipcGranted,
@@ -910,6 +955,8 @@ class ApkImportActivity : ComponentActivity() {
         endXrPrepDialog = dialog
         dialog.setOnDismissListener {
             if (endXrPrepDialog === dialog) {
+                stopOwnedGameCamera(gameCameraScope.takeOnCancel())
+                pendingCameraLaunch = null
                 launchVerificationGeneration++
                 endXrPrepDialog = null
                 endXrPrepActionButton = null
@@ -1254,21 +1301,23 @@ class ApkImportActivity : ComponentActivity() {
             return
         }
 
-        if (EndXrHandTrackingService.isRunning() &&
-            EndXrHandTrackingService.diagnosticState() == "running"
-        ) {
+        if (EndXrHandTrackingService.canReuseForGame()) {
             updateEndXrPrepStep("camera", "Сервис трекинга активен; проверяем свежесть последнего кадра.")
             waitForEndXrCameraReady(pending, launchIntent, assessment, attempt = 0)
             return
         }
 
         updateEndXrPrepStep("camera", "Запускаем foreground-сервис камеры и ждём свежий кадр MediaPipe…")
+        val cameraToken = gameCameraScope.beginIfNeeded(
+            UUID.randomUUID().toString(), EndXrHandTrackingService.isRunning()
+        )
         runCatching {
             ContextCompat.startForegroundService(
                 this,
-                EndXrHandTrackingService.createResumeIntent(this)
+                EndXrHandTrackingService.createGameLaunchIntent(this, cameraToken)
             )
         }.onFailure { error ->
+            stopOwnedGameCamera(gameCameraScope.takeOnCancel())
             EndXrHandTrackingService.markStartFailed(
                 error.message ?: error.javaClass.simpleName
             )
@@ -1284,13 +1333,17 @@ class ApkImportActivity : ComponentActivity() {
         waitForEndXrCameraReady(pending, launchIntent, assessment, attempt = 0)
     }
 
+    private fun stopOwnedGameCamera(token: String?) {
+        token?.let { EndXrHandTrackingService.stopGameCamera(this, it) }
+    }
+
     private fun waitForEndXrCameraReady(
         pending: PendingEndXrLaunch,
         launchIntent: Intent,
         assessment: ApkRuntimeAssessment,
         attempt: Int
     ) {
-        if (isFinishing || isDestroyed) return
+        if (isFinishing || isDestroyed || endXrPrepDialog?.isShowing != true) return
         val state = EndXrHandTrackingService.diagnosticState()
         val frameAgeMs = if (EndXrHandTrackingService.latestFrameReceivedAtMs() > 0L) {
             SystemClock.uptimeMillis() - EndXrHandTrackingService.latestFrameReceivedAtMs()
@@ -1348,10 +1401,14 @@ class ApkImportActivity : ComponentActivity() {
     ) {
         val info = store.getAll().firstOrNull { it.id == pending.infoId }
         if (info == null) {
+            stopOwnedGameCamera(gameCameraScope.takeOnCancel())
             statusView.text = "APK удалён из NextVRera; запуск отменён."
             return
         }
-        if (!ensureImportedVersionInstalled(info)) return
+        if (!ensureImportedVersionInstalled(info)) {
+            stopOwnedGameCamera(gameCameraScope.takeOnCancel())
+            return
+        }
         verifyInstalledApkForLaunch(info) { identity ->
             if (identity.status == InstalledApkIdentityStatus.DIFFERENT_BASE ||
                 identity.status == InstalledApkIdentityStatus.INSTALLATION_CHANGED
@@ -1377,6 +1434,7 @@ class ApkImportActivity : ComponentActivity() {
     ) {
         val broker = runCatching { AndroidRuntimeBrokerProbe.inspect(this, runtimeAbiFor(info)) }.getOrNull()
         if (broker?.endXrIsLikelySelected != true) {
+            stopOwnedGameCamera(gameCameraScope.takeOnCancel())
             statusView.text = "RuntimeBroker больше не подтверждает EndXR. Игра не запущена; повтори preflight."
             Toast.makeText(this, statusView.text, Toast.LENGTH_LONG).show()
             return
@@ -1423,6 +1481,10 @@ class ApkImportActivity : ComponentActivity() {
             ) + launchDetails
             updateEndXrPrepStep("launch", "Передаём запрос запуска в Android…")
             startActivity(launchIntent)
+            gameCameraScope.gameDispatched()
+            pendingLaunchCardInfoId = info.id
+            saveLaunchCard(info.id, ApkLaunchCardResult(true, true, pending.inputIpcGranted, null))
+            androidLaunchObservation = AndroidLaunchObservation(SystemClock.uptimeMillis())
             updateEndXrPrepStep(
                 "launch",
                 "Android принял startActivity для " + info.displayName + ".",
@@ -1442,12 +1504,16 @@ class ApkImportActivity : ComponentActivity() {
             statusView.text = message
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }.onFailure { error ->
+            stopOwnedGameCamera(gameCameraScope.takeOnCancel())
             updateEndXrPrepStep(
                 "launch",
                 "Android отклонил запуск: " + (error.message ?: error.javaClass.simpleName),
                 0xFFFFD28A.toInt()
             )
             pendingLaunchReport = null
+            androidLaunchObservation = null
+            pendingLaunchCardInfoId = null
+            saveLaunchCard(info.id, ApkLaunchCardResult(true, false, pending.inputIpcGranted, null), refresh = true)
             runtimeTelemetryCheckGeneration += 1L
             pendingRuntimeTelemetryPackage = null
             pendingRuntimeTelemetryBaselineSequence = null
@@ -1543,6 +1609,8 @@ class ApkImportActivity : ComponentActivity() {
     private fun pollRuntimeTelemetryAfterReturn(
         title: String,
         report: String,
+        androidEvidence: AndroidLaunchObservation.Evidence?,
+        trackerAtReturn: String?,
         expectedPackage: String,
         baselineSequence: Long?,
         generation: Long,
@@ -1579,6 +1647,8 @@ class ApkImportActivity : ComponentActivity() {
                 pollRuntimeTelemetryAfterReturn(
                     title,
                     report,
+                    androidEvidence,
+                    trackerAtReturn,
                     expectedPackage,
                     baselineSequence,
                     generation,
@@ -1594,12 +1664,38 @@ class ApkImportActivity : ComponentActivity() {
             lifecycle,
             capture,
             trace,
-            traceConsentGranted = pendingRuntimeTraceGranted
+            traceConsentGranted = pendingRuntimeTraceGranted,
+            trackerAtReturn = trackerAtReturn
         )
-        showLaunchDiagnostic(title, report + telemetryReport, capture, trace)
+        pendingLaunchCardInfoId?.let { id ->
+            ApkLaunchCardResult.decode(lastLaunchCards.getString(id, null))?.let { current ->
+                if (current.managed && current.accepted) {
+                    saveLaunchCard(id, current.copy(capture = capture), refresh = true)
+                }
+            }
+        }
+        pendingLaunchCardInfoId = null
+        showLaunchDiagnostic(title, report + telemetryReport, capture, trace, androidEvidence)
         pendingRuntimeTelemetryPackage = null
         pendingRuntimeTelemetryBaselineSequence = null
         pendingRuntimeTraceGranted = false
+    }
+
+    private fun saveLaunchCard(id: String, result: ApkLaunchCardResult, refresh: Boolean = false) {
+        lastLaunchCards.edit().putString(id, result.encode()).apply()
+        if (refresh) renderEntries()
+    }
+
+    private fun showLaunchCardSummary(info: ImportedApkInfo, result: ApkLaunchCardResult) {
+        val summary = result.lines().joinToString("\n")
+        AlertDialog.Builder(this)
+            .setTitle("Последняя попытка · ${info.displayName}")
+            .setMessage(summary)
+            .setPositiveButton("Закрыть", null)
+            .setNeutralButton("Скопировать итог") { _, _ ->
+                copyDevelopmentReport("NextVRera · итог запуска", summary, "Краткий итог скопирован.")
+            }
+            .show()
     }
 
     private fun readLatestRuntimeTelemetry(): Result<RuntimeTelemetrySnapshot?> {
@@ -1655,7 +1751,8 @@ class ApkImportActivity : ComponentActivity() {
         telemetry: RuntimeTelemetrySnapshot?,
         capture: EndXrLaunchCapture,
         trace: String,
-        traceConsentGranted: Boolean
+        traceConsentGranted: Boolean,
+        trackerAtReturn: String?
     ): String = buildString {
         appendLine()
         appendLine("[ENDXR RUNTIME TELEMETRY]")
@@ -1694,6 +1791,10 @@ class ApkImportActivity : ComponentActivity() {
         }
 
         appendLine()
+        if (traceConsentGranted) {
+            appendLine("[HAND TRACKER AT RETURN]")
+            appendLine(trackerAtReturn ?: "Not captured at return.")
+        }
         appendLine("[ENDXR LOW-LEVEL TRACE]")
         when {
             !traceConsentGranted -> appendLine("Status: NOT ENABLED (separate opt-in)")
@@ -1714,7 +1815,8 @@ class ApkImportActivity : ComponentActivity() {
         title: String,
         report: String,
         capture: EndXrLaunchCapture? = null,
-        traceJsonLines: String = ""
+        traceJsonLines: String = "",
+        androidEvidence: AndroidLaunchObservation.Evidence? = null
     ) {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1756,6 +1858,12 @@ class ApkImportActivity : ComponentActivity() {
             captureExplanation,
             12f, 0xFFD0D7E2.toInt()
         ).apply { setPadding(0, 0, 0, dp(10)) })
+        androidEvidence?.let { evidence ->
+            content.addView(text("ПЕРЕХОД МЕЖДУ ПРИЛОЖЕНИЯМИ", 12f, Color.WHITE, Typeface.BOLD))
+            content.addView(text(evidence.displayText(), 12f, 0xFFD0D7E2.toInt()).apply {
+                setPadding(0, dp(4), 0, dp(10))
+            })
+        }
         content.addView(text(report, 10f, 0xFFB8C2D0.toInt()))
         val scroll = ScrollView(this).apply { addView(content); isFillViewport = true }
         val dialog = AlertDialog.Builder(this)

@@ -13,7 +13,8 @@ import kotlin.math.exp
  * A single response frequency is shared by all landmarks in a hand. This keeps the palm
  * and fingers temporally coherent instead of making individual joints lag by different
  * amounts. The response gets faster when the palm is moving quickly and stays softer
- * while the hand is nearly still.
+ * while the hand is nearly still. A small visual residual gets extra damping; any
+ * clearly moving joint restores the usual response, even if the palm is stationary.
  */
 internal class SandboxWorldHandPoseSmoother(
     private val minimumResponseRadiansPerSecond: Float = DEFAULT_MIN_RESPONSE,
@@ -109,7 +110,27 @@ internal class SandboxWorldHandPoseSmoother(
 
         // Exact critically damped spring integration for a stationary target over dt.
         // Unlike a fixed lerp factor, this behaves consistently at 20, 30 and 60 render FPS.
-        val omega = responseRadiansPerSecond
+        // Use the largest residual, not an average: one deliberate finger bend should
+        // be enough to restore the normal response for the whole mesh. Keep a positive
+        // spring frequency even near rest so a small sustained movement is not lost.
+        var maxResidualSquared = 0f
+        for (index in safeTarget.indices) {
+            val goal = safeTarget[index]
+            val dx = goal.x - x[index]
+            val dy = goal.y - y[index]
+            val dz = goal.z - z[index]
+            maxResidualSquared = maxOf(maxResidualSquared, dx * dx + dy * dy + dz * dz)
+            if (maxResidualSquared >= NORMAL_RESIDUAL_SQUARED) break
+        }
+        val transition = ((maxResidualSquared - IDLE_RESIDUAL_SQUARED) /
+            (NORMAL_RESIDUAL_SQUARED - IDLE_RESIDUAL_SQUARED)).coerceIn(0f, 1f)
+        val motionWeight = transition * transition * (3f - 2f * transition)
+        val omega = if (motionWeight == 1f) {
+            responseRadiansPerSecond
+        } else {
+            val idleResponse = minOf(responseRadiansPerSecond, IDLE_RESPONSE)
+            idleResponse + (responseRadiansPerSecond - idleResponse) * motionWeight
+        }
         val decay = exp((-omega * dt).toDouble()).toFloat()
         val output = ArrayList<SandboxVector3>(safeTarget.size)
         val maximumStep = MAX_LANDMARK_SPEED_METERS_PER_SECOND * dt
@@ -196,6 +217,9 @@ internal class SandboxWorldHandPoseSmoother(
     private companion object {
         const val NO_TRACKING_ID = Long.MIN_VALUE
         val PALM_CENTER_INDICES = intArrayOf(0, 5, 9, 13, 17)
+        const val IDLE_RESIDUAL_SQUARED = 0.005f * 0.005f
+        const val NORMAL_RESIDUAL_SQUARED = 0.012f * 0.012f
+        const val IDLE_RESPONSE = 18f
         const val DEFAULT_MIN_RESPONSE = 34f
         const val DEFAULT_MAX_RESPONSE = 72f
         const val DEFAULT_MOTION_RESPONSE_GAIN = 8f

@@ -12,6 +12,12 @@ object ProbeResultFormatter {
         appendLine("detail=${safe(result.detail)}")
         appendLine("backendEvidence=${result.backendEvidence.name}")
         appendLine("operatorPlacement=${if (result.backendEvidence == BackendEvidence.PLACEMENT_VERIFIED) "VERIFIED" else "NOT_VERIFIED"}")
+        result.rtmposeIdentity?.let {
+            appendLine("loadedModelSha256=${it.modelSha256}")
+            appendLine("syntheticInputSha256=${it.inputSha256}")
+            appendLine("tensorContractSha256=${it.tensorSha256}")
+            appendLine("warmupInvocations=${it.warmupInvocations}")
+        }
         appendLine("recordedAt=${Instant.now()}")
         warmupMs?.let { appendLine("warmupMs=${formatNumber(it)}") }
         result.input?.let { appendLine("input=${safe(it.compact())}") } ?: appendLine("input=UNAVAILABLE")

@@ -308,11 +308,13 @@ RoutedPose InputRouter::resolveActionPose(
         switch (component) {
             case InputComponent::GripPose:
                 result.active = true;
+                result.component = component;
                 result.pose = palm;
                 return result;
             case InputComponent::AimPose:
                 offset.position = {0.0f, 0.0f, -0.12f};
                 result.active = true;
+                result.component = component;
                 result.pose = composePose(palm, offset);
                 return result;
             case InputComponent::PinchPose:
@@ -332,6 +334,7 @@ RoutedPose InputRouter::resolveActionPose(
                         : std::array<float, 3>{{0.0f, 0.0f, -0.06f}};
                 }
                 result.active = true;
+                result.component = component;
                 result.pose = composePose(palm, offset);
                 return result;
             default:

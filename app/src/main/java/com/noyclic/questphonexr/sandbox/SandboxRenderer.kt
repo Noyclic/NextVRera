@@ -37,6 +37,8 @@ class SandboxRenderer : GLSurfaceView.Renderer {
 
     private lateinit var cubeMesh: Mesh
     private lateinit var ballMesh: Mesh
+    private lateinit var dockRingMesh: Mesh
+    private lateinit var dockAlignedRingMesh: Mesh
     private lateinit var leftCursorMesh: Mesh
     private lateinit var rightCursorMesh: Mesh
     private lateinit var leftHandMesh: Mesh
@@ -68,6 +70,8 @@ class SandboxRenderer : GLSurfaceView.Renderer {
     private var startedAtNanos = 0L
     private val frameRateCounter = FrameRateCounter()
     @Volatile private var measuredFramesPerSecond = 0f
+    @Volatile var renderedFrameCount: Long = 0L
+        private set
     @Volatile var lastFrameCompleted: Boolean = false
         private set
 
@@ -136,6 +140,8 @@ class SandboxRenderer : GLSurfaceView.Renderer {
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         cubeMesh = createCubeMesh()
         ballMesh = createSphereMesh(0.95f, 0.42f, 0.18f)
+        dockRingMesh = createDockRingMesh(color(0.19f, 0.78f, 1f))
+        dockAlignedRingMesh = createDockRingMesh(color(0.23f, 1f, 0.48f))
         leftCursorMesh = createSphereMesh(0.16f, 0.88f, 0.62f)
         rightCursorMesh = createSphereMesh(0.95f, 0.58f, 0.25f)
         // Hand primitives use a compact sphere tessellation; batching them into one draw
@@ -260,15 +266,18 @@ class SandboxRenderer : GLSurfaceView.Renderer {
                         0.25f,
                         item.rotationZRadians
                     )
-                    SandboxObjectType.TARGET -> drawMesh(
-                        cubeMesh,
-                        item.position.x,
-                        item.position.y + bob,
-                        item.position.z,
-                        0.45f,
-                        0.08f,
-                        0.45f
-                    )
+                    SandboxObjectType.TARGET -> {
+                        val dock = snapshot.dockGame
+                        if (dock == null) {
+                            drawMesh(cubeMesh, item.position.x, item.position.y + bob,
+                                item.position.z, 0.45f, 0.08f, 0.45f)
+                        } else {
+                            val ring = if (dock.aligned) dockAlignedRingMesh else dockRingMesh
+                            // Render slightly behind the orb so their centers line up in both eyes.
+                            drawMesh(ring, item.position.x, item.position.y, item.position.z - 0.03f,
+                                0.42f, 0.42f, 1f)
+                        }
+                    }
                 }
             }
 
@@ -278,23 +287,14 @@ class SandboxRenderer : GLSurfaceView.Renderer {
                 drawBrowserPointer(snapshot.rightHand, rightCursorMesh)
             }
 
-            val leftHand = snapshot.leftHand
-            val rightHand = snapshot.rightHand
-            if (!(leftHand.cameraTracked && leftHand.landmarks.size >= HAND_LANDMARK_COUNT)) {
-                val cursor = leftHand.cursor
-                val size = if (leftHand.grabbing) 0.13f else 0.09f
-                drawMesh(leftCursorMesh, cursor.x, cursor.y, cursor.z, size, size, size)
-            }
-            if (!(rightHand.cameraTracked && rightHand.landmarks.size >= HAND_LANDMARK_COUNT)) {
-                val cursor = rightHand.cursor
-                val size = if (rightHand.grabbing) 0.13f else 0.09f
-                drawMesh(rightCursorMesh, cursor.x, cursor.y, cursor.z, size, size, size)
-            }
+            drawHandCursor(snapshot.leftHand, leftCursorMesh, snapshot.dockGame != null)
+            drawHandCursor(snapshot.rightHand, rightCursorMesh, snapshot.dockGame != null)
             drawHandBatch()
         }
         frameRateCounter.onFrame(System.nanoTime())?.let { measured ->
             measuredFramesPerSecond = measured
         }
+        renderedFrameCount++
         lastFrameCompleted = true
     }
 
@@ -359,6 +359,19 @@ class SandboxRenderer : GLSurfaceView.Renderer {
         GLES20.glDisableVertexAttribArray(browserTexturePositionHandle)
         GLES20.glDisableVertexAttribArray(browserTextureUvHandle)
         browserQuadBuffer.position(0)
+    }
+
+    private fun drawHandCursor(hand: SandboxHandState, pointerMesh: Mesh, docking: Boolean) {
+        if (docking && (!hand.connected || browserVisible)) return
+        val hasHandMesh = hand.cameraTracked && hand.landmarks.size >= HAND_LANDMARK_COUNT
+        if (!docking && hasHandMesh) return
+        val cursor = hand.cursor
+        val size = when {
+            hand.grabbing -> 0.13f
+            docking && hasHandMesh -> 0.055f
+            else -> 0.09f
+        }
+        drawMesh(pointerMesh, cursor.x, cursor.y, cursor.z, size, size, size)
     }
 
     private fun drawBrowserPointer(hand: SandboxHandState, pointerMesh: Mesh) {
@@ -793,6 +806,28 @@ class SandboxRenderer : GLSurfaceView.Renderer {
                 val vertex = face.points[index]
                 appendVertex(values, vertex, face.color)
             }
+        }
+        return mesh(values)
+    }
+
+    private fun createDockRingMesh(color: FloatArray): Mesh {
+        val values = ArrayList<Float>(32 * 6 * FLOATS_PER_VERTEX)
+        fun ringPoint(step: Int, radius: Float): FloatArray {
+            val angle = step * (2.0 * Math.PI / 32.0)
+            return point(kotlin.math.cos(angle).toFloat() * radius,
+                kotlin.math.sin(angle).toFloat() * radius, 0f)
+        }
+        for (segment in 0 until 32) {
+            val outerStart = ringPoint(segment, 1f)
+            val outerEnd = ringPoint(segment + 1, 1f)
+            val innerStart = ringPoint(segment, 0.76f)
+            val innerEnd = ringPoint(segment + 1, 0.76f)
+            appendVertex(values, innerStart, color)
+            appendVertex(values, outerStart, color)
+            appendVertex(values, outerEnd, color)
+            appendVertex(values, innerStart, color)
+            appendVertex(values, outerEnd, color)
+            appendVertex(values, innerEnd, color)
         }
         return mesh(values)
     }

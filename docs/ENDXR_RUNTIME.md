@@ -16,6 +16,9 @@ EndXR is an early, minimal runtime implementation. It is not yet a conformant, g
 - Action-set/action creation and destruction, per-instance path interning, suggested interaction-profile bindings, session attachment, `xrSyncActions`, boolean/float/vector/pose state queries, action spaces and localized source-name queries. These APIs are covered by native host tests.
 - A read-only Android ContentProvider exposes input snapshots across the app-process boundary. EndXR starts a per-instance native polling worker after instance creation; Binder queries run on that worker at a bounded cadence, while `xrLocateViews`, `xrLocateSpace` and `xrSyncActions` consume cached state without synchronously querying Android IPC. The worker is stopped and joined before the runtime releases its global Activity reference. The default read permission remains signature-protected. QuestPhoneXR can issue a user-approved, read-only URI grant for the exact `controller_state` path to one selected installed launcher app; the approval is tied to that package's signing-certificate fingerprint and can be revoked. The paired diagnostic APK continues to use the signature permission directly.
 - The native worker publishes validated snapshots into the platform-independent TrackingHub. Controller controls, palm poses and 26-joint buffers have independent freshness clocks; `xrSyncActions` can consume a coherent combined hand/controller snapshot without allowing an update in one channel to revive stale data in another. This is input-state integrity, not a claim of improved model accuracy or metric 6DoF. A new palm pose invalidates the previous joint buffer until its matching 26-joint payload is published.
+- If two observations briefly claim the same hand, the camera encoder preserves that slot's previous tracking ID only while its sample is still within the existing 140 ms hold window. An unresolved slot is inactive, not remapped by observation order. A replacement ID starts with independent depth history. This does not improve the camera's inference rate or count a held pose as a new camera observation.
+- A failed external input read clears cached controller/pose state and discards the cursor column map. Controller action state is neutral at the next sync if input is still unavailable. Action-space location immediately rejects a lost/expired hand and cannot reuse its pre-loss synchronized pose after a reconnect; the next sync can pick up the new sample.
+- A user revocation first removes the exact package approval, then attempts both Android URI removals independently. Partial Android cleanup or grant rollback cannot restore app consent during reconciliation. Package/UID/scope cache results computed against the old consent revision are discarded. Reinstall/update reconciliation still requires an exact package and current signer match.
 - A platform-independent InputRouter selects among controller, hand-only and hybrid sources. It allows controller-style profiles to be emulated from a complete fresh hand sample, while hand-interaction availability requires either a complete fresh hand sample or a fresh palm pose paired with an active controller-style channel. In hybrid mode the upstream trigger/grip values stay authoritative; hand-only pinch/grasp are derived from the 26-joint sample. A fresh palm pose can activate a pose action without a parallel controller-active flag. Hand-only input does not fabricate physical thumbsticks or face buttons.
 - A user-started camera foreground service that can keep CameraX and MediaPipe tracking active while Sandbox is paused and another app is in the foreground, provided the user starts it while QuestPhoneXR is visible and grants camera permission. Android displays a persistent notification while the camera remains active. The service uses `START_STICKY` so Android can recreate it after reclaiming the process, and it restores the last selected camera settings; an explicit user stop remains non-sticky.
 - MediaPipe pinch trigger, continuous 0..1 finger-closure grasp strength (with the existing three-or-more-finger power-grip threshold), and approximate left/right palm poses are mapped to the existing controller Action sample. Camera-derived stick axes and physical face buttons remain neutral.
@@ -42,6 +45,19 @@ The EGL lookup may also be tested on a Linux host with EGL development headers a
 c++ -std=c++17 -Wall -Wextra -Werror -I app/src/main/cpp \
   app/src/test/cpp/endxr_egl_config_recovery_test.cpp -lEGL -o /tmp/endxr-egl-config-test
 EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 /tmp/endxr-egl-config-test
+```
+
+### External GLES black-screen diagnostics
+
+In Games → EndXR access, first enable detailed tracing for the target game. Select the same game again, choose black-screen diagnostics, and confirm the additional package- and signer-bound frame sampling permission. Prior trace grants do not enable readback. Revoking detailed tracing also revokes sampling. The renderer does no readback without a recent positive receipt from the telemetry provider and never calls `eglSwapBuffers` on the game's behalf.
+
+An opt-in `endxrFrameSignal` trace entry classifies a few points in each submitted eye texture and in each half of the composed EGL draw buffer. `nonblack` means at least one sampled point had RGB above the near-black threshold; `near_black` describes the sampled points only; `unavailable` is not a black frame. If the read and draw surfaces differ, target samples are unavailable. The entry records the EGL buffer mode separately and always uses `present=not_observed`, because neither a back-buffer sample nor a successful blit proves physical display output. No actual pixel values, screenshots, saved files, or video are retained.
+
+Host Mesa integration test (requires EGL/GLES development headers and libraries):
+```sh
+c++ -std=c++17 -Wall -Wextra -Werror -I app/src/main/cpp \
+  app/src/test/cpp/endxr_gles_frame_probe_test.cpp -lEGL -lGLESv2 -o /tmp/endxr-frame-probe
+EGL_PLATFORM=surfaceless /tmp/endxr-frame-probe
 ```
 
 ## Android runtime selection is a separate stage
@@ -193,7 +209,56 @@ The shell's return/relaunch action is user-triggered. It never force-stops the g
 
 When the APK manager is opened from the Shell, it receives an explicit return-to-shell navigation flag and labels its back action accordingly. After a game returns and the user dismisses the launch diagnostic, the manager finishes so Android reveals the Shell beneath it. When APK management is opened from Game Library, no such flag is set; the manager keeps its library parent and does not unexpectedly redirect home.
 
+The APK manager report now separates accepted Android dispatch, the manager's own pause/stop/resume timing, and independently confirmed EndXR lifecycle. A prompt return with no new EndXR event narrows the observed outcome, but does not distinguish an early Unity exit from a different/unreached XR provider. No foreign process exit reason or Unity log is inferred.
+
+If NextVRera starts camera tracking only for a managed launch, that service remains available while the external app is foreground and stops when the launcher resumes or the launch is canceled. It is not automatically restarted after Android kills the service. An already-running, explicitly enabled background tracker remains under its existing controls. The service rejects live setting updates without camera permission and stops if that permission is revoked. This does not change lens selection.
+
+Imported APK cards keep only the structured result of the last attempt for that import. Installation/version, Android dispatch, verified EndXR session, compositor output, and input permission stay separate. The copyable summary omits private trace and input data. Visible stereo and actual use of input still need a user check.
+
+| Phone test (Redmi Note 13 4G, 2026-12-12) | Observed | Not established |
+| --- | --- | --- |
+| BoredSaber 0.7.67 | EndXR reported composition; the tester saw the stereo menu and head movement. Later saber movement was visible but lagged and jumped. | Sustained playability and smooth two-hand tracking. |
+| Baldi’s Basics VR 1.02 | Android accepted launch; the tester reported a return to the launcher. No fresh package-scoped EndXR event was present in that report. | Which provider Unity chose, why the game returned, and whether it opened an XR session. |
+
 On every Shell resume, its home ScrollView returns to the top. This keeps the home actions immediately visible after returning from the secondary Mode Selector, APK management, or a third-party game task; it does not change task ownership or launch behavior.
 
 The emulator navigation smoke test now treats the stable accessibility description nextvrera:quest-apk-import as the contract for the APK import action, rather than coupling the test to a Russian display label that may be revised.
 
+
+
+## Game hand-pose timing
+
+With detailed per-game tracing enabled, launch ZIPs include timing windows in the OpenXR trace.
+The IPC worker reuses one Java attachment for the whole instance, rather than attaching
+and detaching on each snapshot read. `ipc_work_mean_us` and `ipc_work_max_us`
+separate snapshot work from the interval between worker polls. `one_new` / `two_new`
+count distinct producer publications with one / two hands; corresponding gap fields
+only compare adjacent publications of the same hand count, excluding loss boundaries.
+These are transport measures, not game frame rate.
+
+Use `end_boot_ms` from the same runtime instance to pair the `INPUT_IPC` and
+`INPUT_POSE` windows. The worker targets one second and records the actual elapsed
+duration (`window_ms` / `win`, both in milliseconds). A short shutdown window is
+marked `partial=1`; it should not be compared as if it were a full second. Zero
+`l_reads` / `r_reads` means no attributable action-space reads in that window,
+not zero latency. An absent event is missing evidence, not an empty window.
+
+The `INPUT_POSE` version 2 fields start with `l_` or `r_` for the two hands:
+- `new` counts newly read publications, `repeat` counts reuse of the same timestamp,
+  and `order` counts older timestamps. Grip and aim may both read the same pose.
+- `pub_avg` / `pub_max` measure store publication → successful game pose return.
+- `in_pre` measures accepted MediaPipe analyzer ingress → store publication
+  (including the encoder and handoff). `in_avg` / `in_max` measure that **same
+  sample's** analyzer ingress → game return, with `in_n` reporting coverage.
+  These are per-read measurements, not per-new-frame percentiles.
+- `-1` denotes a missing latency measurement; it is not the measured value 0 ms.
+
+MediaPipe ingress is sampled on the Android elapsed-realtime clock when the
+analyzer accepts a frame. It is **not the sensor exposure timestamp**, so
+camera queue and exposure time are not measured. Other providers may omit
+ingress timing; do not reconstruct it by adding a provider's maximum to an IPC
+or game average. The provider pipeline duration already exported in `INPUT_IPC`
+covers the provider's own processing scope and is available only with
+`pipeline_samples>0`. Use compositor projection frame counts for render rate
+and distinct publications per real reporting interval for hand rate. These
+diagnostics expose no coordinates, images, or per-frame timestamps.

@@ -137,6 +137,46 @@ void testNewPalmPoseInvalidatesPreviousJointSnapshot() {
            "paired fresh pose and joint channels restore active hand");
 }
 
+void testExternalHandPublicationIsCoherentAndRepeatsDoNotRefreshIt() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 46s;
+    auto pose = validPose();
+    auto joints = validJoints();
+    expect(hub.publishExternalHandSample(0, true, pose, true, joints.data(), joints.size(), now, 100, 55),
+           "publish a coherent externally timestamped sample");
+    const auto first = hub.readHandTracking(0, now);
+    expect(first.active && first.pose_updated_at == first.joints_updated_at &&
+           first.published_at_boot_ns == 100 && first.analyzer_ingress_at_boot_ns == 55,
+           "joint and palm become visible together");
+    expect(hub.publishExternalHandSample(0, true, pose, true, joints.data(), joints.size(), now + 290ms, 100, 65),
+           "accept the same producer sample without republishing");
+    const auto repeat = hub.readHandTracking(0, now + 290ms);
+    expect(repeat.pose_sequence == first.pose_sequence && repeat.joints_sequence == first.joints_sequence &&
+           repeat.analyzer_ingress_at_boot_ns == 55,
+           "identical IPC polls do not churn native state");
+    expect(!hub.readHandTracking(0, now + 301ms).pose_fresh,
+           "identical IPC polls cannot extend the native freshness lifetime");
+    pose[0] += 0.02f;
+    expect(hub.publishExternalHandSample(0, true, pose, false, nullptr, 0, now + 305ms, 200),
+           "a new palm with no joints is usable");
+    const auto palmOnly = hub.readHandTracking(0, now + 305ms);
+    expect(palmOnly.pose_fresh && !palmOnly.joints_fresh &&
+           palmOnly.published_at_boot_ns == 200 && palmOnly.analyzer_ingress_at_boot_ns == 0 &&
+           palmOnly.palm_position[0] == pose[0],
+           "new palm has no stale joints from the preceding publication");
+    hub.clearHandPoses(now + 306ms);
+    expect(hub.publishExternalHandSample(0, true, pose, true, joints.data(), joints.size(), now + 307ms, 200),
+           "resume after explicit clear even when producer timestamp has not advanced");
+    expect(hub.readHandTracking(0, now + 307ms).active, "fresh sample restored after IPC outage");
+    expect(!hub.publishExternalHandSample(0, true, pose, true, joints.data(), joints.size() - 1, now + 308ms, 300),
+           "malformed active joints rejected without abandoning a valid palm");
+    const auto malformed = hub.readHandTracking(0, now + 308ms);
+    expect(malformed.pose_fresh && !malformed.joints_fresh, "malformed joint bytes cannot neutralize a valid palm");
+    expect(hub.publishExternalHandSample(0, false, pose, false, nullptr, 0, now + 309ms, 300),
+           "loss takes effect even at the same producer timestamp");
+    expect(!hub.readHandTracking(0, now + 309ms).pose_fresh, "loss clears the palm immediately");
+}
+
 void testClearingControllerAndHandChannelsIsIndependent() {
     endxr::TrackingHub hub;
     const auto now = Clock::time_point{} + 50s;
@@ -202,6 +242,27 @@ void testCombinedSnapshotSharesOneSequenceBoundary() {
            "aggregate sequence includes hand-channel publication after controller input");
 }
 
+void testPoseContinuitySurvivesFreshUpdatesButNotClearOrTimeout() {
+    endxr::TrackingHub hub;
+    const auto now = Clock::time_point{} + 67s;
+    const auto pose = validPose();
+    expect(hub.publishHandPose(0, true, pose, now), "first valid tracking sample");
+    const auto initial = hub.readSnapshot(0, now).hand.pose_continuity;
+    expect(hub.publishHandPose(0, true, pose, now + 30ms), "fresh update");
+    expect(hub.isPoseContinuous(0, initial, now + 32ms),
+           "normal updates leave synchronized geometry usable");
+    expect(!hub.isPoseContinuous(0, initial, now + 331ms), "pose expires while IPC is silent");
+    expect(hub.publishHandPose(0, true, pose, now + 340ms), "update after timeout");
+    expect(!hub.isPoseContinuous(0, initial, now + 341ms),
+           "update after timeout cannot restore the old synchronized pose");
+    const auto resumed = hub.readSnapshot(0, now + 341ms).hand.pose_continuity;
+    expect(hub.isPoseContinuous(0, resumed, now + 341ms), "new epoch supplies usable pose");
+    hub.clearHandPoses(now + 342ms);
+    expect(hub.publishHandPose(0, true, pose, now + 343ms), "update after explicit loss");
+    expect(!hub.isPoseContinuous(0, resumed, now + 344ms),
+           "a clear followed by a rapid update cannot revive the old epoch");
+}
+
 void testConcurrentLeftAndRightPublication() {
     endxr::TrackingHub hub;
     const auto now = Clock::time_point{} + 70s;
@@ -236,9 +297,11 @@ int main() {
     testChannelsExpireIndependently();
     testInvalidJointPayloadCannotPublishPartialData();
     testNewPalmPoseInvalidatesPreviousJointSnapshot();
+    testExternalHandPublicationIsCoherentAndRepeatsDoNotRefreshIt();
     testClearingControllerAndHandChannelsIsIndependent();
     testInvalidPoseClearsOnlyHandTracking();
     testCombinedSnapshotSharesOneSequenceBoundary();
+    testPoseContinuitySurvivesFreshUpdatesButNotClearOrTimeout();
     testConcurrentLeftAndRightPublication();
     std::cout << "EndXR TrackingHub: all native tests passed.\n";
     return 0;

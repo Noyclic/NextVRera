@@ -156,6 +156,31 @@ class EndXrInputSnapshotTest {
     }
 
     @Test
+    fun serializedJointSampleIsStableAcrossReadsAndCannotBeChangedByCallers() {
+        val raw = FloatArray(EndXrHandJointSample.FLOAT_COUNT)
+        for (index in 0 until EndXrHandJointSample.JOINT_COUNT) {
+            val offset = index * EndXrHandJointSample.FLOATS_PER_JOINT
+            raw[offset] = 0.02f
+            raw[offset + 3] = 0.009f
+            raw[offset + 7] = 1.2f
+        }
+        val sample = EndXrHandJointSample.fromValues(raw)
+        assertTrue(sample.active)
+        assertEquals(1.2f, raw[7])
+        val first = sample.toBlob()
+        val expected = first.copyOf()
+        raw.fill(0f)
+        sample.values.fill(0f)
+        first.fill(0)
+        assertTrue(expected.contentEquals(sample.toBlob()))
+        assertEquals(0.02f, sample.values[0])
+        assertEquals(1f, sample.values[7])
+        val neutral = EndXrHandJointSample.EMPTY.toBlob()
+        neutral[0] = 1
+        assertTrue(EndXrHandJointSample.EMPTY.toBlob().all { it == 0.toByte() })
+    }
+
+    @Test
     fun handJointBufferRoundTripsAndExpiresWithItsPalmPose() {
         val pose = EndXrHandPoseSample.fromCameraPose(
             x = 0.1f, y = 0.05f, z = -2.5f,
@@ -213,7 +238,9 @@ class EndXrInputSnapshotTest {
             rightPose = EndXrHandPoseSample.EMPTY,
             leftJoints = joints,
             rightJoints = EndXrHandJointSample.EMPTY,
-            nowElapsedRealtimeNanos = clock.now
+            nowElapsedRealtimeNanos = clock.now,
+            handPipelineLatencyMs = 37L,
+            analyzerIngressElapsedRealtimeNanos = clock.now - 41_000_000L
         )
 
         val snapshot = EndXrInputSnapshotStore.snapshotForIpc(clock.now)
@@ -225,6 +252,29 @@ class EndXrInputSnapshotTest {
         assertFalse(snapshot.right.active)
         assertFalse(snapshot.rightHandJoints.active)
         assertEquals(snapshot.updatedAtElapsedRealtimeNanos, snapshot.handPoseUpdatedAtElapsedRealtimeNanos)
+        assertEquals(37L, snapshot.handPipelineLatencyMs)
+        assertEquals(clock.now - 41_000_000L, snapshot.analyzerIngressElapsedRealtimeNanos)
+        clock.advance(EndXrInputSnapshotStore.MAX_SAMPLE_AGE_NANOS + 1L)
+        val stale = EndXrInputSnapshotStore.snapshotForIpc(clock.now)
+        assertEquals(0L, stale.handPipelineLatencyMs)
+        assertEquals(0L, stale.analyzerIngressElapsedRealtimeNanos)
+    }
+
+    @Test
+    fun unknownAndFutureAnalyzerTimingDoesNotChangePoseEligibility() {
+        val pose = EndXrHandPoseSample.fromCameraPose(0f, 0f, -2f, 0f, 0f, 0f, 1f)
+        for (ingress in listOf(0L, -10L, clock.now + 1L)) {
+            EndXrInputSnapshotStore.publishTrackingFrame(
+                FloatArray(6), FloatArray(6), pose, EndXrHandPoseSample.EMPTY,
+                EndXrHandJointSample.EMPTY, EndXrHandJointSample.EMPTY, clock.now,
+                analyzerIngressElapsedRealtimeNanos = ingress
+            )
+            val snapshot = EndXrInputSnapshotStore.snapshotForIpc(clock.now)
+            assertTrue(snapshot.leftHandPose.active)
+            assertEquals(0L, snapshot.analyzerIngressElapsedRealtimeNanos)
+        }
+        EndXrInputSnapshotStore.publishHandPoses(pose, EndXrHandPoseSample.EMPTY, nowElapsedRealtimeNanos = clock.now)
+        assertEquals(0L, EndXrInputSnapshotStore.snapshotForIpc(clock.now).analyzerIngressElapsedRealtimeNanos)
     }
 
     @Test

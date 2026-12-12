@@ -324,10 +324,15 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
     private val recoveryPolicy = TrackingRecoveryPolicy()
     private var cameraStartAttemptAtMs = 0L
     private var recoveryInProgress = false
+    private var managedGameToken: String? = null
     private var pendingRecoveryRunnable: Runnable? = null
     private val trackingWatchdog = object : Runnable {
         override fun run() {
             if (!activeOrPending) return
+            if (EndXrCameraCommandPolicy.shouldStopForRevocation(activeOrPending, cameraPermissionGranted())) {
+                stopAfterPermissionLoss()
+                return
+            }
             EndXrTrackingInputBridge.tick()
             checkTrackingHealth()
             mainHandler.postDelayed(this, WATCHDOG_POLL_INTERVAL_MS)
@@ -378,6 +383,21 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        val isLiveUpdate = intent?.action == ACTION_UPDATE_INTERVAL ||
+            intent?.action == ACTION_UPDATE_RTMPOSE_REFINEMENT
+        val permissionGranted = cameraPermissionGranted()
+        if (!permissionGranted) {
+            stopAfterPermissionLoss()
+            return START_NOT_STICKY
+        }
+        if (isLiveUpdate && !EndXrCameraCommandPolicy.acceptLiveUpdate(
+                activeOrPending, lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.STARTED),
+                permissionGranted
+            )
+        ) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_UPDATE_INTERVAL) {
             val updatedInterval = intent.getLongExtra(EXTRA_INTERVAL_MS, minimumInferenceIntervalMs)
                 .coerceIn(0L, 1_000L)
@@ -386,7 +406,7 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
             handTracker?.updateMinimumInferenceIntervalMs(updatedInterval)
             EndXrHandTrackingDiagnostics.updateInferenceInterval(updatedInterval)
             Log.i(TAG, "Updated live inference interval to ${updatedInterval}ms")
-            return START_STICKY
+            return activeRestartMode()
         }
         if (intent?.action == ACTION_UPDATE_RTMPOSE_REFINEMENT) {
             rtmposeRefinementEnabled = intent.getBooleanExtra(
@@ -398,12 +418,19 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
                 .apply()
             if (rtmposeRefinementEnabled) startRtmposeRefinement()
             else stopRtmposeRefinement()
-            return START_STICKY
+            return activeRestartMode()
         }
 
+        val requestedGameToken = intent?.getStringExtra(EXTRA_GAME_CAMERA_TOKEN)
+        if (requestedGameToken != null && requestedGameToken != gameCameraOwner) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        managedGameToken = requestedGameToken
         cancelPendingRecovery()
         recoveryPolicy.reset()
         readConfiguration(intent)
+        gameProfileActive = intent?.action == ACTION_GAME_TRACKING
         EndXrHandTrackingDiagnostics.begin(
             cameraWidthPx,
             cameraHeightPx,
@@ -441,10 +468,27 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
         startCamera()
         mainHandler.removeCallbacks(trackingWatchdog)
         mainHandler.postDelayed(trackingWatchdog, WATCHDOG_POLL_INTERVAL_MS)
-        // This camera service is explicitly enabled by the user and should recover
-        // if Android reclaims the app process under memory pressure. A null restart
-        // intent restores the last user-selected camera configuration below.
-        return START_STICKY
+        return activeRestartMode()
+    }
+
+    private fun activeRestartMode(): Int = when {
+        managedGameToken != null -> START_NOT_STICKY
+        gameProfileActive -> START_REDELIVER_INTENT
+        else -> START_STICKY
+    }
+
+    private fun cameraPermissionGranted(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun stopAfterPermissionLoss() {
+        activeOrPending = false
+        cameraGeneration++
+        mainHandler.removeCallbacks(trackingWatchdog)
+        cancelPendingRecovery()
+        EndXrHandTrackingDiagnostics.markError("Camera permission is not granted")
+        EndXrTrackingInputBridge.clearFrames()
+        stopSelf()
     }
 
     private fun readConfiguration(intent: Intent?) {
@@ -484,6 +528,18 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
         modelInputHeightPx = (intent?.getIntExtra(EXTRA_MODEL_INPUT_HEIGHT, savedModelInputHeight)
             ?: savedModelInputHeight).coerceIn(1, MAX_MODEL_INPUT_HEIGHT_PX)
             .coerceAtMost(cameraHeightPx)
+
+        if (intent?.action == ACTION_GAME_TRACKING) {
+            // Reserve the Adreno for the foreground game. Keep both hands and the
+            // selected lens, and limit CameraX conversion and bitmap copy work.
+            cameraWidthPx = minOf(cameraWidthPx, 320)
+            cameraHeightPx = minOf(cameraHeightPx, 240)
+            modelInputWidthPx = minOf(modelInputWidthPx, cameraWidthPx)
+            modelInputHeightPx = minOf(modelInputHeightPx, cameraHeightPx)
+            minimumInferenceIntervalMs = minOf(minimumInferenceIntervalMs, 33L)
+            preferGpuDelegate = false
+            return
+        }
 
         servicePreferences.edit()
             .putInt(EXTRA_WIDTH, cameraWidthPx)
@@ -951,6 +1007,7 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
 
     override fun onDestroy() {
         activeOrPending = false
+        if (managedGameToken != null && managedGameToken == gameCameraOwner) gameCameraOwner = null
         mainHandler.removeCallbacks(trackingWatchdog)
         cancelPendingRecovery()
         EndXrHandTrackingDiagnostics.markStopped()
@@ -987,6 +1044,7 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
             "com.noyclic.questphonexr.action.UPDATE_RTMPOSE_REFINEMENT"
         private const val EXTRA_RTMPOSE_REFINEMENT_ENABLED = "endxr.rtmpose.refinement.enabled"
         private const val KEY_RTMPOSE_REFINEMENT_ENABLED = "rtmpose_refinement_enabled"
+        private const val EXTRA_GAME_CAMERA_TOKEN = "endxr.camera.game_scope"
         private const val EXTRA_WIDTH = "endxr.camera.width"
         private const val EXTRA_HEIGHT = "endxr.camera.height"
         private const val EXTRA_MAX_HANDS = "endxr.camera.max_hands"
@@ -1010,6 +1068,15 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
         private const val CAMERA_START_TIMEOUT_MS = 8_000L
 
         @Volatile private var activeOrPending = false
+        @Volatile private var gameCameraOwner: String? = null
+
+        private const val ACTION_GAME_TRACKING = "com.noyclic.questphonexr.action.GAME_TRACKING"
+        @Volatile private var gameProfileActive = false
+
+        private fun usesGameProfile(): Boolean = Build.MODEL.equals("23124RA7EO", ignoreCase = true)
+
+        fun canReuseForGame(): Boolean = isRunning() &&
+            (!usesGameProfile() || gameProfileActive) && diagnosticState() == "running"
 
         fun isRunning(): Boolean = activeOrPending
 
@@ -1032,15 +1099,28 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
                 val updateIntent = Intent(context, EndXrHandTrackingService::class.java)
                     .setAction(ACTION_UPDATE_RTMPOSE_REFINEMENT)
                     .putExtra(EXTRA_RTMPOSE_REFINEMENT_ENABLED, enabled)
-                ContextCompat.startForegroundService(context, updateIntent)
+                runCatching { context.startService(updateIntent) }
+                    .onFailure { Log.w(TAG, "Could not update live refinement", it) }
             }
             return true
         }
 
         /** Restarts the user-configured camera pipeline with its last saved settings. */
-        fun createResumeIntent(context: Context): Intent {
+        fun createGameLaunchIntent(context: Context, gameToken: String?): Intent {
             activeOrPending = true
-            return Intent(context, EndXrHandTrackingService::class.java)
+            gameCameraOwner = gameToken
+            return Intent(context, EndXrHandTrackingService::class.java).apply {
+                if (usesGameProfile()) action = ACTION_GAME_TRACKING
+                gameToken?.let { putExtra(EXTRA_GAME_CAMERA_TOKEN, it) }
+            }
+        }
+
+        /** Only the launch that opened the camera may stop its temporary service. */
+        fun stopGameCamera(context: Context, gameToken: String) {
+            if (gameCameraOwner != gameToken) return
+            gameCameraOwner = null
+            activeOrPending = false
+            context.stopService(Intent(context, EndXrHandTrackingService::class.java))
         }
 
         fun diagnosticReport(): String = EndXrHandTrackingDiagnostics.report()
@@ -1077,6 +1157,7 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
             preferGpuDelegate: Boolean = true
         ): Intent {
             activeOrPending = true
+            gameCameraOwner = null
             return Intent(context, EndXrHandTrackingService::class.java).apply {
                 putExtra(EXTRA_WIDTH, widthPx)
                 putExtra(EXTRA_HEIGHT, heightPx)

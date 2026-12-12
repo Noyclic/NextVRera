@@ -19,6 +19,7 @@ add_library(questphonexr_native SHARED
 )
 
 find_library(android-log-lib log)
+find_library(android-native-lib android)
 find_library(dl-lib dl)
 find_library(vulkan-lib vulkan)
 find_library(egl-lib EGL)
@@ -70,7 +71,7 @@ target_compile_options(endxr_openxr PRIVATE
     $<$<CONFIG:Debug>:-O2>
     $<$<NOT:$<CONFIG:Debug>>:-O3>
 )
-target_link_libraries(endxr_openxr PRIVATE endxr_core ${egl-lib} ${gles-lib} ${android-log-lib})
+target_link_libraries(endxr_openxr PRIVATE endxr_core ${egl-lib} ${gles-lib} ${android-log-lib} ${android-native-lib})
 target_link_libraries(questphonexr_native PRIVATE endxr_openxr)
 set_target_properties(endxr_openxr PROPERTIES
     OUTPUT_NAME "endxr_openxr"

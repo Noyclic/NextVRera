@@ -7,7 +7,6 @@ import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
-import java.util.concurrent.ConcurrentHashMap
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -39,7 +38,7 @@ class EndXrInputAccessManager(context: Context) {
         if (!EndXrInputGrantCodec.isValidPackageName(packageName)) return null
         val resolveInfo = queryLauncherActivities(packageName).firstOrNull() ?: return null
         val activity = resolveInfo.activityInfo ?: return null
-        if (activity.packageName != packageName ||
+        if (activity.packageName != packageName || !activity.exported ||
             (activity.applicationInfo.flags and
                 android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
         ) return null
@@ -58,7 +57,7 @@ class EndXrInputAccessManager(context: Context) {
                 val activity = resolveInfo.activityInfo ?: return@mapNotNull null
                 val packageName = activity.packageName?.takeIf(String::isNotBlank)
                     ?: return@mapNotNull null
-                if (packageName == appContext.packageName) return@mapNotNull null
+                if (packageName == appContext.packageName || !activity.exported) return@mapNotNull null
                 if ((activity.applicationInfo.flags and
                         android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
                 ) return@mapNotNull null
@@ -92,6 +91,21 @@ class EndXrInputAccessManager(context: Context) {
             EndXrInputGrantCodec.matches(it, client) &&
                 it.runtimeTelemetryGranted && it.runtimeTraceGranted
         }
+
+    fun isRuntimeFrameSignalAuthorized(client: EndXrInputClient): Boolean =
+        readRecords().any {
+            EndXrInputGrantCodec.matches(it, client) &&
+                it.runtimeTelemetryGranted && it.runtimeTraceGranted && it.runtimeFrameSignalGranted
+        }
+
+    fun authorizeRuntimeFrameSignal(packageName: String) {
+        require(EndXrInputGrantCodec.isValidPackageName(packageName))
+        val client = installedLaunchableClient(packageName)
+            ?: throw IllegalStateException("Установленное приложение не найдено или его подпись не подтверждена.")
+        synchronized(GRANT_STATE_LOCK) {
+            writeRecords(EndXrInputGrantCodec.withRuntimeFrameSignalConsent(readRecords(), client))
+        }
+    }
 
     /** Enables detailed OpenXR tracing only after its dedicated UI confirmation. */
     fun authorizeRuntimeTrace(packageName: String): EndXrInputClient {
@@ -135,36 +149,32 @@ class EndXrInputAccessManager(context: Context) {
         packageName: String,
         callingUid: Int,
         requireRuntimeTelemetry: Boolean,
-        requireRuntimeTrace: Boolean = false
+        requireRuntimeTrace: Boolean = false,
+        requireRuntimeFrameSignal: Boolean = false
     ): Boolean {
         if (!EndXrInputGrantCodec.isValidPackageName(packageName)) return false
         val cacheKey = "$packageName|$callingUid|" + when {
+            requireRuntimeFrameSignal -> "frame_signal"
             requireRuntimeTrace -> "trace"
             requireRuntimeTelemetry -> "telemetry"
             else -> "input"
         }
-        val now = SystemClock.elapsedRealtime()
-        val cached = CALLER_ACCESS_CACHE[cacheKey]
-        if (cached != null) {
-            val maxAgeMs = if (cached.allowed) 5_000L else 1_000L
-            if (now - cached.checkedAtElapsedMs in 0L..maxAgeMs) return cached.allowed
+        return CALLER_ACCESS_CACHE.check(cacheKey, SystemClock.elapsedRealtime()) {
+            val packageUid = runCatching {
+                packageManager.getApplicationInfo(packageName, 0).uid
+            }.getOrNull()
+            val client = if (packageUid == callingUid) {
+                installedLaunchableClient(packageName)
+            } else {
+                null
+            }
+            client != null && when {
+                requireRuntimeFrameSignal -> isRuntimeFrameSignalAuthorized(client)
+                requireRuntimeTrace -> isRuntimeTraceAuthorized(client)
+                requireRuntimeTelemetry -> isRuntimeTelemetryAuthorized(client)
+                else -> isAuthorized(client)
+            }
         }
-
-        val packageUid = runCatching {
-            packageManager.getApplicationInfo(packageName, 0).uid
-        }.getOrNull()
-        val client = if (packageUid == callingUid) {
-            installedLaunchableClient(packageName)
-        } else {
-            null
-        }
-        val allowed = client != null && when {
-            requireRuntimeTrace -> isRuntimeTraceAuthorized(client)
-            requireRuntimeTelemetry -> isRuntimeTelemetryAuthorized(client)
-            else -> isAuthorized(client)
-        }
-        CALLER_ACCESS_CACHE[cacheKey] = CachedCallerAuthorization(allowed, now)
-        return allowed
     }
 
     /**
@@ -227,9 +237,9 @@ class EndXrInputAccessManager(context: Context) {
             )
 
         synchronized(GRANT_STATE_LOCK) {
-            val existingTraceConsent = readRecords().firstOrNull {
+            val existingApproval = readRecords().firstOrNull {
                 EndXrInputGrantCodec.matches(it, client)
-            }?.runtimeTraceGranted == true
+            }
             try {
                 appContext.grantUriPermission(
                     client.packageName,
@@ -247,22 +257,13 @@ class EndXrInputAccessManager(context: Context) {
                             client.packageName,
                             client.signingCertificateSha256,
                             runtimeTelemetryGranted = true,
-                            runtimeTraceGranted = existingTraceConsent
+                            runtimeTraceGranted = existingApproval?.runtimeTraceGranted == true,
+                            runtimeFrameSignalGranted = existingApproval?.runtimeFrameSignalGranted == true
                         )
                 )
-            } catch (error: Throwable) {
-                runCatching {
-                    appContext.revokeUriPermission(
-                        client.packageName,
-                        INPUT_URI,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                    appContext.revokeUriPermission(
-                        client.packageName,
-                        RUNTIME_EVENT_URI,
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    )
-                }
+            } catch (error: Exception) {
+                val cleanupFailure = revokeApprovalAndScopes(client.packageName)
+                if (cleanupFailure != null && cleanupFailure !== error) error.addSuppressed(cleanupFailure)
                 throw error
             }
         }
@@ -273,17 +274,13 @@ class EndXrInputAccessManager(context: Context) {
     fun revoke(packageName: String): Boolean {
         if (!EndXrInputGrantCodec.isValidPackageName(packageName)) return false
         synchronized(GRANT_STATE_LOCK) {
-            appContext.revokeUriPermission(
-                packageName,
-                INPUT_URI,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-            appContext.revokeUriPermission(
-                packageName,
-                RUNTIME_EVENT_URI,
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-            writeRecords(readRecords().filterNot { it.packageName == packageName })
+            val scopeFailure = revokeApprovalAndScopes(packageName)
+            if (scopeFailure != null) {
+                throw IllegalStateException(
+                    "NextVRera сняла согласие, но Android не подтвердил очистку обоих разрешений.",
+                    scopeFailure
+                )
+            }
         }
         return true
     }
@@ -304,39 +301,49 @@ class EndXrInputAccessManager(context: Context) {
         EndXrInputGrantCodec.decode(preferences.getStringSet(KEY_GRANTS, null))
 
     private fun writeRecords(records: Collection<EndXrInputGrantRecord>) {
-        preferences.edit()
-            .putStringSet(KEY_GRANTS, EndXrInputGrantCodec.encode(records))
-            .apply()
-        invalidateAuthorizationCache()
-    }
-
-    private fun revokeQuietly(packageName: String) {
-        runCatching {
-            appContext.revokeUriPermission(
-                packageName,
-                INPUT_URI,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-            appContext.revokeUriPermission(
-                packageName,
-                RUNTIME_EVENT_URI,
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
+        CALLER_ACCESS_CACHE.updatePolicy {
+            preferences.edit()
+                .putStringSet(KEY_GRANTS, EndXrInputGrantCodec.encode(records))
+                .apply()
         }
     }
 
+    private fun revokeApprovalAndScopes(packageName: String): Exception? = revokeEndXrAccess(
+        forgetApproval = { writeRecords(readRecords().filterNot { it.packageName == packageName }) },
+        revokeRead = { revokeInputUri(packageName) },
+        revokeTelemetry = { revokeTelemetryUri(packageName) }
+    )
+
+    private fun revokeQuietly(packageName: String) {
+        revokeEndXrUriScopes(
+            revokeRead = { revokeInputUri(packageName) },
+            revokeTelemetry = { revokeTelemetryUri(packageName) }
+        )
+    }
+
+    private fun revokeInputUri(packageName: String) = appContext.revokeUriPermission(
+        packageName, INPUT_URI, Intent.FLAG_GRANT_READ_URI_PERMISSION
+    )
+
+    private fun revokeTelemetryUri(packageName: String) = appContext.revokeUriPermission(
+        packageName, RUNTIME_EVENT_URI, Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    )
+
     private fun queryLauncherActivities(packageName: String? = null): List<ResolveInfo> {
+        // Launcher activities resolve through MAIN + LAUNCHER; a standard launcher,
+        // including a Quest APK, need not declare CATEGORY_DEFAULT.
+
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).apply {
             if (!packageName.isNullOrBlank()) setPackage(packageName)
         }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             packageManager.queryIntentActivities(
                 intent,
-                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                PackageManager.ResolveInfoFlags.of(0L)
             )
         } else {
             @Suppress("DEPRECATION")
-            packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            packageManager.queryIntentActivities(intent, 0)
         }
     }
 
@@ -372,18 +379,9 @@ class EndXrInputAccessManager(context: Context) {
         joinToString("") { byte -> "%02x".format(Locale.ROOT, byte.toInt() and 0xff) }
 
     companion object {
-        private data class CachedCallerAuthorization(
-            val allowed: Boolean,
-            val checkedAtElapsedMs: Long
-        )
-
         private val GRANT_STATE_LOCK = Any()
         @Volatile private var traceConsentMigrationCompleted = false
-        private val CALLER_ACCESS_CACHE = ConcurrentHashMap<String, CachedCallerAuthorization>()
-
-        internal fun invalidateAuthorizationCache() {
-            CALLER_ACCESS_CACHE.clear()
-        }
+        private val CALLER_ACCESS_CACHE = EndXrCallerAccessCache()
         private const val PREFERENCES_NAME = "endxr_input_access"
         private const val KEY_GRANTS = "approved_package_signers"
         private const val KEY_TRACE_CONSENT_VERSION = "runtime_trace_consent_version"
@@ -398,7 +396,8 @@ internal data class EndXrInputGrantRecord(
     val packageName: String,
     val signingCertificateSha256: String,
     val runtimeTelemetryGranted: Boolean = false,
-    val runtimeTraceGranted: Boolean = false
+    val runtimeTraceGranted: Boolean = false,
+    val runtimeFrameSignalGranted: Boolean = false
 )
 
 internal object EndXrInputGrantCodec {
@@ -417,7 +416,7 @@ internal object EndXrInputGrantCodec {
     /** Old combined approvals are reset once so detailed tracing must be explicitly re-confirmed. */
     fun clearRuntimeTraceConsent(
         records: Collection<EndXrInputGrantRecord>
-    ): List<EndXrInputGrantRecord> = records.map { it.copy(runtimeTraceGranted = false) }
+    ): List<EndXrInputGrantRecord> = records.map { it.copy(runtimeTraceGranted = false, runtimeFrameSignalGranted = false) }
 
     /** Updates only the detailed-trace scope; a matching lifecycle grant is mandatory. */
     fun withRuntimeTraceConsent(
@@ -431,7 +430,23 @@ internal object EndXrInputGrantCodec {
             "Detailed runtime tracing requires an existing package- and signer-bound lifecycle consent."
         }
         return records.map { record ->
-            if (matches(record, client)) record.copy(runtimeTraceGranted = enabled) else record
+            if (matches(record, client)) record.copy(
+                runtimeTraceGranted = enabled,
+                runtimeFrameSignalGranted = enabled && record.runtimeFrameSignalGranted
+            ) else record
+        }
+    }
+
+    /** A separate scope; existing detailed trace never implies frame sampling. */
+    fun withRuntimeFrameSignalConsent(
+        records: Collection<EndXrInputGrantRecord>,
+        client: EndXrInputClient
+    ): List<EndXrInputGrantRecord> {
+        require(records.any { matches(it, client) && it.runtimeTelemetryGranted && it.runtimeTraceGranted }) {
+            "Диагностика изображения требует подробной трассировки для этого пакета и подписи."
+        }
+        return records.map { record ->
+            if (matches(record, client)) record.copy(runtimeFrameSignalGranted = true) else record
         }
     }
 
@@ -445,14 +460,16 @@ internal object EndXrInputGrantCodec {
             .map {
                 it.packageName + "|" + it.signingCertificateSha256 + "|" +
                     (if (it.runtimeTelemetryGranted) "1" else "0") + "|" +
-                    (if (it.runtimeTraceGranted && it.runtimeTelemetryGranted) "1" else "0")
+                    (if (it.runtimeTraceGranted && it.runtimeTelemetryGranted) "1" else "0") +
+                    (if (it.runtimeFrameSignalGranted && it.runtimeTraceGranted &&
+                        it.runtimeTelemetryGranted) "|1" else "")
             }
             .toSet()
 
     fun decode(values: Set<String>?): List<EndXrInputGrantRecord> =
         values.orEmpty().mapNotNull { value ->
             val parts = value.split('|')
-            if (parts.size !in 2..4) return@mapNotNull null
+            if (parts.size !in 2..5) return@mapNotNull null
             val packageName = parts[0]
             val fingerprint = parts[1]
             if (!isValidPackageName(packageName) || !isValidFingerprint(fingerprint)) {
@@ -470,6 +487,11 @@ internal object EndXrInputGrantCodec {
                 "1" -> telemetryGranted
                 else -> return@mapNotNull null
             }
-            EndXrInputGrantRecord(packageName, fingerprint, telemetryGranted, traceGranted)
+            val frameSignalGranted = when (parts.getOrNull(4)) {
+                null, "0" -> false
+                "1" -> traceGranted
+                else -> return@mapNotNull null
+            }
+            EndXrInputGrantRecord(packageName, fingerprint, telemetryGranted, traceGranted, frameSignalGranted)
         }.distinctBy { it.packageName }
 }

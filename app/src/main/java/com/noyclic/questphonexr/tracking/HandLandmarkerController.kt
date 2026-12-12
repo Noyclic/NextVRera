@@ -58,6 +58,7 @@ class HandLandmarkerController(
 
     private val closed = AtomicBoolean(false)
     private val taskCreationThreadId = Thread.currentThread().id
+    private val controllerGeneration = SystemClock.elapsedRealtimeNanos()
     private val lastAnalyzeThreadId = AtomicLong(0L)
     private val processing = AtomicBoolean(false)
     private val lastAcceptedFrameMs = AtomicLong(0L)
@@ -92,6 +93,9 @@ class HandLandmarkerController(
     private val totalInferenceNanos = AtomicLong(0L)
     private val lastResultProcessingMs = AtomicLong(0L)
     private val resultProcessingSamples = AtomicLong(0L)
+    private val rawTwoHandResults = AtomicLong(0L)
+    private val rawOneHandResults = AtomicLong(0L)
+    private val trackedTwoHandResults = AtomicLong(0L)
     private val totalResultProcessingNanos = AtomicLong(0L)
     private val lastMetricsPublishedAtMs = AtomicLong(0L)
     // Analyzer-thread confined: this signal is diagnostic only, not part of the tracking path.
@@ -111,7 +115,6 @@ class HandLandmarkerController(
     private var sourceWidth = 0
     private var sourceHeight = 0
     private var packedPixels: ByteBuffer? = null
-    private var rowScratch: ByteArray? = null
     private var modelBitmap: Bitmap? = null
     private var modelCanvas: Canvas? = null
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -178,6 +181,16 @@ class HandLandmarkerController(
             receivedFrames = receivedFrames.get(),
             submittedFrames = submittedFrames.get(),
             completedFrames = completedFrames.get(),
+            configuredMaxHands = maxHands,
+            rawTwoHandResults = rawTwoHandResults.get(),
+            rawOneHandResults = rawOneHandResults.get(),
+            trackedTwoHandResults = trackedTwoHandResults.get(),
+            totalInferenceNanos = totalInferenceNanos.get(),
+            totalResultProcessingNanos = totalResultProcessingNanos.get(),
+            controllerGeneration = controllerGeneration,
+            effectiveIntervalMs = minimumInferenceIntervalMs.get(),
+            modelWidthPx = outputWidthPx,
+            modelHeightPx = outputHeightPx,
             droppedBusyFrames = droppedBusyFrames.get(),
             droppedIntervalFrames = droppedIntervalFrames.get(),
             lastPreprocessingMs = lastPreprocessingMs.get(),
@@ -231,7 +244,8 @@ class HandLandmarkerController(
         lastFrameWidthPx = imageProxy.width
         lastFrameHeightPx = imageProxy.height
         lastFrameFormat = imageProxy.format
-        lastFrameRotationDegrees = imageProxy.imageInfo.rotationDegrees
+        val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+        lastFrameRotationDegrees = rotationDegrees
         imageProxy.planes.firstOrNull()?.let { plane ->
             lastFrameRowStride = plane.rowStride
             lastFramePixelStride = plane.pixelStride
@@ -265,14 +279,19 @@ class HandLandmarkerController(
         inFlightStartedAtNanos.set(startedAtNanos)
         inFlightSourceWidth.set(imageProxy.width.toLong())
         inFlightSourceHeight.set(imageProxy.height.toLong())
-        inFlightRotationDegrees.set(imageProxy.imageInfo.rotationDegrees.toLong())
+        inFlightRotationDegrees.set(rotationDegrees.toLong())
 
         var requestTicket: InFlightFrameGate.Ticket<MPImage>? = null
         try {
-            val source = copyRgbaFrame(imageProxy)
+            val source = copyAndReleaseCameraFrame(release = { imageProxy.close() }) {
+                copyRgbaFrame(imageProxy)
+            }
+            // Only our own bitmap is used past this point; let CameraX recycle its
+            // source buffer while this thread prepares and submits inference.
+            updateFrameSignalMetrics(source)
             val transform = drawModelInput(
                 source = source,
-                rotationDegrees = imageProxy.imageInfo.rotationDegrees,
+                rotationDegrees = rotationDegrees,
                 mirror = mirrorFrontCamera
             )
             inFlightTransform.set(transform)
@@ -319,8 +338,6 @@ class HandLandmarkerController(
             publishMetrics(force = true)
             Log.e(TAG, "Could not process camera frame", error)
             onError(error.message ?: "MediaPipe could not process the camera frame.")
-        } finally {
-            imageProxy.close()
         }
     }
 
@@ -346,7 +363,6 @@ class HandLandmarkerController(
             sourceWidth = width
             sourceHeight = height
             packedPixels = null
-            rowScratch = null
         }
 
         val bitmap = checkNotNull(sourceBitmap)
@@ -359,23 +375,14 @@ class HandLandmarkerController(
             input.limit(initialPosition + requiredBytes)
             bitmap.copyPixelsFromBuffer(input)
         } else {
-            // Preserve support for padded camera rows on devices with unusual strides.
+            // Bulk-copy directly from the duplicated plane into the reusable packed buffer.
             if (packedPixels == null || packedPixels?.capacity() != requiredBytes) {
                 packedPixels = ByteBuffer.allocateDirect(requiredBytes)
-                rowScratch = ByteArray(rowBytes)
             }
             val packed = checkNotNull(packedPixels)
-            val scratch = checkNotNull(rowScratch)
-            packed.clear()
-            for (row in 0 until height) {
-                input.position(initialPosition + row * plane.rowStride)
-                input.get(scratch, 0, rowBytes)
-                packed.put(scratch, 0, rowBytes)
-            }
-            packed.flip()
+            PaddedRgbaRows.pack(input, packed, rowBytes, plane.rowStride, height)
             bitmap.copyPixelsFromBuffer(packed)
         }
-        updateFrameSignalMetrics(bitmap)
         return bitmap
     }
 
@@ -580,6 +587,9 @@ class HandLandmarkerController(
             val preprocessingMs = preprocessingNanos / NANOS_PER_MILLISECOND
 
             if (closed.get() || taskFailed.get() || !requestGate.isCurrent(ticket)) return
+            if (landmarkLists.size >= 2) rawTwoHandResults.incrementAndGet()
+            else if (landmarkLists.size == 1) rawOneHandResults.incrementAndGet()
+            if (hands.size >= 2) trackedTwoHandResults.incrementAndGet()
             completedFrames.incrementAndGet()
             publishMetrics()
             val completedFrame = HandTrackingFrame(
@@ -590,7 +600,8 @@ class HandLandmarkerController(
                 sourceHeightPx = sourceHeight,
                 inputWidthPx = outputWidthPx,
                 inputHeightPx = outputHeightPx,
-                preprocessingLatencyMs = preprocessingMs
+                preprocessingLatencyMs = preprocessingMs,
+                analyzerIngressElapsedRealtimeNanos = startedAtNanos
             )
             val sourceCallback = onFrameWithSource
             if (sourceCallback == null || !shouldCaptureSourceFrame(completedFrame)) {
@@ -679,7 +690,6 @@ class HandLandmarkerController(
             modelBitmap = null
             modelCanvas = null
             packedPixels = null
-            rowScratch = null
         }
 
         val executor = ownerExecutor

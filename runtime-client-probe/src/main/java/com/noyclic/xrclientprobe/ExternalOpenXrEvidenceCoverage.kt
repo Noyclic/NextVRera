@@ -131,8 +131,7 @@ internal object ExternalOpenXrEvidenceCoverage {
             listOf("xrGetOpenGLESGraphicsRequirementsKHR")
         )),
         Contract(ExternalOpenXrCompatibilityAssessment.StageId.SESSION_CREATION, listOf(
-            listOf("external_xrCreateSession"),
-            listOf("external_gles_session")
+            listOf("external_xrCreateSession")
         )),
         Contract(ExternalOpenXrCompatibilityAssessment.StageId.SWAPCHAIN, listOf(
             listOf("external_xrCreateSwapchain"),

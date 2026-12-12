@@ -155,6 +155,15 @@ class EndXrRuntimeEventContentProvider : ContentProvider() {
 
         val prefs = context.getSharedPreferences(PREFERENCES_NAME, 0)
         if (event == EVENT_TRACE) {
+            val frameSignalGranted = accessManager.isPackageAuthorized(
+                callerPackage,
+                callingUid,
+                requireRuntimeTelemetry = true,
+                requireRuntimeFrameSignal = true
+            )
+            if (!frameSignalGranted &&
+                values?.getAsString(COLUMN_TRACE_OPERATION) == "endxrFrameSignal"
+            ) return Uri.withAppendedPath(uri, "trace")
             appendTraceEvent(
                 prefs = prefs,
                 values = requireNotNull(values),
@@ -164,7 +173,7 @@ class EndXrRuntimeEventContentProvider : ContentProvider() {
                 sessionId = sessionId,
                 uri = uri
             )
-            return Uri.withAppendedPath(uri, "trace")
+            return Uri.withAppendedPath(uri, if (frameSignalGranted) "trace-frame-signal" else "trace")
         }
 
         synchronized(LOCK) {

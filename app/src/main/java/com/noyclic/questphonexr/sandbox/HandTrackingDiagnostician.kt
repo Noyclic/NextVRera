@@ -30,7 +30,8 @@ internal data class HandDiagnosisInput(
     val lastPipelineLatencyMs: Long,
     val inferenceIntervalMs: Long,
     val lastError: String = "",
-    val frontCameraEnabled: Boolean = false
+    val frontCameraEnabled: Boolean = false,
+    val sceneFramesRendered: Long? = null
 )
 
 internal data class HandDiagnosisReport(
@@ -127,6 +128,15 @@ internal object HandTrackingDiagnostician {
         }
 
         val seconds = (input.windowMs / 1000f).coerceAtLeast(0.1f)
+        input.sceneFramesRendered?.takeIf { it >= 0L }?.let { frames ->
+            findings += DiagnosisFinding(DiagnosisLevel.INFO,
+                "Сцена: " + String.format(Locale.US, "%.1f FPS", frames / seconds))
+        }
+        if (after.configuredMaxHands == 1) {
+            findings += DiagnosisFinding(DiagnosisLevel.INFO,
+                "Профиль ограничен одной рукой", "Для двух рук выбери «Баланс» или «Плавность».")
+        }
+
         val received = (after.receivedFrames - before.receivedFrames).coerceAtLeast(0L)
         val submitted = (after.submittedFrames - before.submittedFrames).coerceAtLeast(0L)
         val completed = (after.completedFrames - before.completedFrames).coerceAtLeast(0L)
@@ -221,6 +231,21 @@ internal object HandTrackingDiagnostician {
         }
 
         if (completed > 0L) {
+            val inferenceNanos = after.totalInferenceNanos - before.totalInferenceNanos
+            if (inferenceNanos > 0L) {
+                val averageInferenceMs = inferenceNanos.toDouble() / completed / 1_000_000.0
+                findings += DiagnosisFinding(DiagnosisLevel.INFO,
+                    "Модель MediaPipe: " + String.format(Locale.US, "%.1f мс", averageInferenceMs) +
+                        " в среднем · " + after.delegateName)
+            }
+            if (after.configuredMaxHands == 2) {
+                val raw = after.rawTwoHandResults - before.rawTwoHandResults
+                val tracked = after.trackedTwoHandResults - before.trackedTwoHandResults
+                if (raw in 0L..completed && tracked in 0L..completed) {
+                    findings += DiagnosisFinding(DiagnosisLevel.INFO,
+                        "Две руки: модель $raw/$completed · трекер $tracked/$completed")
+                }
+            }
             findings += if (input.maxHandsSeen > 0) {
                 DiagnosisFinding(DiagnosisLevel.OK, "Найдено рук за проверку: " + input.maxHandsSeen)
             } else {
@@ -242,5 +267,99 @@ internal object HandTrackingDiagnostician {
             ?: findings.firstOrNull { it.level == DiagnosisLevel.WARN }?.title
             ?: "всё работает"
         return HandDiagnosisReport(findings, verdict)
+    }
+}
+
+
+/** Two windows from the same live MediaPipe configuration, with different hands held in view. */
+internal data class HandLoadWindow(
+    val before: HandTrackingMetricsSnapshot,
+    val after: HandTrackingMetricsSnapshot,
+    val owner: HandTrackingOwner,
+    val frontCamera: Boolean,
+    val elapsedMs: Long,
+    val renderFrames: Long,
+    val renderCap: Int = 0
+)
+
+private data class HandLoadConfig(
+    val generation: Long,
+    val maxHands: Int,
+    val delegate: String,
+    val intervalMs: Long,
+    val cameraWidth: Int,
+    val cameraHeight: Int,
+    val modelWidth: Int,
+    val modelHeight: Int
+)
+
+internal fun sameHandLoadConfig(a: HandTrackingMetricsSnapshot, b: HandTrackingMetricsSnapshot) =
+    a.controllerGeneration > 0L && a.loadConfig() == b.loadConfig()
+
+private fun HandTrackingMetricsSnapshot.loadConfig() = HandLoadConfig(
+    controllerGeneration, configuredMaxHands, delegateName, effectiveIntervalMs,
+    lastFrameWidthPx, lastFrameHeightPx, modelWidthPx, modelHeightPx
+)
+
+private data class HandLoadDelta(
+    val camera: Long, val completed: Long, val busy: Long, val interval: Long,
+    val inferenceNs: Long, val processingNs: Long, val rawOne: Long,
+    val rawTwo: Long, val trackedTwo: Long
+)
+
+private fun HandLoadWindow.delta() = HandLoadDelta(
+    after.receivedFrames - before.receivedFrames,
+    after.completedFrames - before.completedFrames,
+    after.droppedBusyFrames - before.droppedBusyFrames,
+    after.droppedIntervalFrames - before.droppedIntervalFrames,
+    after.totalInferenceNanos - before.totalInferenceNanos,
+    after.totalResultProcessingNanos - before.totalResultProcessingNanos,
+    after.rawOneHandResults - before.rawOneHandResults,
+    after.rawTwoHandResults - before.rawTwoHandResults,
+    after.trackedTwoHandResults - before.trackedTwoHandResults
+)
+
+internal fun renderHandLoadComparison(one: HandLoadWindow, two: HandLoadWindow): String {
+    val config = one.before.loadConfig()
+    if (one.owner == HandTrackingOwner.NONE || one.owner != two.owner ||
+        one.frontCamera != two.frontCamera || one.renderCap != two.renderCap ||
+        config.generation == 0L ||
+        listOf(one.after, two.before, two.after).any { it.loadConfig() != config }
+    ) return "Сравнение отменено: в ходе замера изменился трекер, камера, профиль или рендер."
+    if (config.maxHands < 2) {
+        return "Выбран профиль для одной руки. Для сравнения выбери двухручный профиль вручную."
+    }
+
+    val a = one.delta()
+    val b = two.delta()
+    fun HandLoadDelta.valid() = camera > 0 && completed > 0 && busy >= 0 && interval >= 0 &&
+        inferenceNs >= 0 && processingNs >= 0 && rawTwo in 0..completed &&
+        rawOne in 0..(completed - rawTwo) && trackedTwo in 0..completed
+    if (!a.valid() || !b.valid() || one.elapsedMs <= 0 || two.elapsedMs <= 0 ||
+        one.renderFrames < 0 || two.renderFrames < 0
+    ) return "Сравнение недоступно: в одном из замеров нет сопоставимых кадров и результатов."
+
+    fun rate(value: Long, window: HandLoadWindow) =
+        String.format(Locale.US, "%.1f", value * 1000.0 / window.elapsedMs)
+    fun mean(ns: Long, n: Long) = String.format(Locale.US, "%.1f", ns / 1_000_000.0 / n)
+    return buildString {
+        appendLine("MediaPipe: " + config.delegate + " · " +
+            "камера ${config.cameraWidth}×${config.cameraHeight} → " +
+            "модель ${config.modelWidth}×${config.modelHeight} · интервал ${config.intervalMs} мс")
+        appendLine("Камера / результаты модели / сцена, кадры/с")
+        appendLine("1 ладонь: ${rate(a.camera, one)} / ${rate(a.completed, one)} / ${rate(one.renderFrames, one)}")
+        appendLine("2 ладони: ${rate(b.camera, two)} / ${rate(b.completed, two)} / ${rate(two.renderFrames, two)}")
+        appendLine("Модель, среднее (мс): ${mean(a.inferenceNs, a.completed)} / ${mean(b.inferenceNs, b.completed)}")
+        appendLine("Обработка результата (мс): ${mean(a.processingNs, a.completed)} / ${mean(b.processingNs, b.completed)}")
+        appendLine("Пропуски: занято ${a.busy}/${b.busy}, интервал ${a.interval}/${b.interval} (1/2 ладони)")
+        appendLine("Одна рука на первом этапе: модель ${a.rawOne}/${a.completed}.")
+        appendLine("Две руки на втором этапе: модель ${b.rawTwo}/${b.completed}, трекер ${b.trackedTwo}/${b.completed}.")
+        if (b.rawTwo < b.completed - b.rawTwo) {
+            appendLine("Внимание: модель редко видела две руки; стоимость обработки двух рук не измерена.")
+        }
+        if (a.rawOne < a.completed - a.rawOne) {
+            appendLine("Модель редко видела ровно одну руку на первом этапе.")
+        }
+        appendLine("Замер из Sandbox; не измеряет задержку меча в игре.")
     }
 }

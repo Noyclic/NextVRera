@@ -1,5 +1,9 @@
 ## 2026-12-12
 
+### EndXR — game hand-pose timing
+- Compare tracker processing, IPC polling and OpenXR grip/aim reads in per-launch traces.
+- Record independent left/right counts, repeated and invalid reads, and age of timed poses returned to games.
+
 ### EndXR — missing client EGLConfig
 - Recover an omitted Android GLES binding config only by looking up the exact positive EGL config ID of the caller's current GLES context. Reject missing or mismatched display/context, unavailable IDs, and unverified lookups.
 - Report individual GLES binding fields and the config resolution outcome in the launch trace without exposing EGL handles.

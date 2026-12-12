@@ -31,7 +31,13 @@
 
 #if defined(__ANDROID__)
 #include <jni.h>
+#include <time.h>
+#include "endxr_input_cadence.hpp"
+#include "endxr_worker_environment.hpp"
 #include "endxr_egl_config.hpp"
+#include "endxr_egl_draw_target.hpp"
+#include "endxr_godot_window.hpp"
+#include "endxr_gles_frame_probe.hpp"
 #include <GLES3/gl3.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -141,7 +147,11 @@ struct XrInstance_T {
     std::deque<PendingRuntimeTelemetry> pendingRuntimeTelemetry;
     std::chrono::steady_clock::time_point runtimeTelemetryRetryAt{};
     std::atomic<bool> runtimeTelemetryUnavailableLogged{false};
+    // Refreshed only by the worker after a positive package-scoped trace receipt.
+    std::atomic<std::int64_t> lastTraceConsentReceiptMs{0};
     std::atomic<std::uint64_t> externalInputPollCount{0};
+    std::mutex poseReadCadenceMutex;
+    endxr::PoseReadCadence poseReadCadence;
 #else
     void* applicationVm = nullptr;
     void* applicationActivity = nullptr;
@@ -160,7 +170,7 @@ struct XrInstance_T {
     bool glesRequirementsQueried = false;
 #if defined(__ANDROID__)
     bool cursorColumnsCached = false;
-    std::array<jint, 40> cursorColumnIndices{};
+    std::array<jint, 43> cursorColumnIndices{};
 #endif
     std::mutex eventMutex;
     std::deque<XrEventDataBuffer> pendingSessionEvents;
@@ -179,6 +189,7 @@ struct XrSession_T {
 #if defined(__ANDROID__)
     EGLSurface lastDrawSurface = EGL_NO_SURFACE;
     EGLSurface lastReadSurface = EGL_NO_SURFACE;
+    endxr::GodotWindowOutput godotWindow;
 #endif
     XrSessionState state = XR_SESSION_STATE_IDLE;
     endxr::RuntimeCore runtimeCore;
@@ -195,6 +206,7 @@ struct XrSession_T {
     std::unordered_set<XrActionSet> attachedActionSets;
     std::vector<XrActiveActionSet> activeActionSets;
     std::array<endxr::InputFrame, endxr::kInputRouterHandCount> synchronizedInputs{};
+    std::array<XrPath, endxr::kInputRouterHandCount> synchronizedProfiles{};
     std::unordered_map<XrActionStateKey, XrActionStateSnapshot, XrActionStateKeyHash>
         actionStateSnapshots;
     GLuint compositorFramebuffer = 0;
@@ -522,6 +534,30 @@ void queueInstanceEvent(XrInstance_T* instance, const EventT& event) {
     instance->pendingSessionEvents.push_back(buffer);
 }
 
+bool isInteractionProfileEventForSession(const XrEventDataBuffer& buffer, XrSession session) {
+    if (buffer.type != XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) return false;
+    XrEventDataInteractionProfileChanged event{};
+    std::memcpy(&event, &buffer, sizeof(event));
+    return event.session == session;
+}
+
+void queueInteractionProfileChanged(XrInstance_T* instance, XrSession session) {
+    if (instance == nullptr) return;
+    std::lock_guard<std::mutex> lock(instance->eventMutex);
+    auto& events = instance->pendingSessionEvents;
+    // The event tells the application to query the *current* profile. One pending
+    // notification suffices if several changes occur before the next xrPollEvent.
+    if (std::any_of(events.begin(), events.end(), [&](const XrEventDataBuffer& buffer) {
+        return isInteractionProfileEventForSession(buffer, session);
+    })) return;
+    XrEventDataInteractionProfileChanged event{};
+    event.type = XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED;
+    event.session = session;
+    XrEventDataBuffer buffer{};
+    std::memcpy(&buffer, &event, sizeof(event));
+    events.push_back(buffer);
+}
+
 void queueSessionState(XrSession_T* session, XrSessionState state) {
     session->state = state;
     XrInstance_T* instance = getInstance(session->owner);
@@ -752,6 +788,37 @@ bool compositeProjectionLayer(XrSession_T* session,
 
     session->lastDrawSurface = surface;
     session->lastReadSurface = eglGetCurrentSurface(EGL_READ);
+
+    // Godot Android in OpenXR mode deliberately binds a 16x16 pbuffer rather
+    // than connecting its GLES SurfaceView to EGL. Use that view's own native
+    // window as the presentable destination, without changing its render context.
+    endxr::ScopedEglDrawTarget windowBinding;
+    const bool godotPbufferCandidate = screenWidth == 16 && screenHeight == 16;
+    bool useGodotWindow = false;
+    if (godotPbufferCandidate) {
+        auto* owner = getInstance(session->owner);
+        if (owner != nullptr) {
+            EGLSurface output = session->godotWindow.refresh(
+                session->display, session->config, owner->applicationVm, owner->applicationActivity);
+            if (output != EGL_NO_SURFACE) {
+                EGLint windowWidth = 0;
+                EGLint windowHeight = 0;
+                if (eglQuerySurface(session->display, output, EGL_WIDTH, &windowWidth) == EGL_TRUE &&
+                    eglQuerySurface(session->display, output, EGL_HEIGHT, &windowHeight) == EGL_TRUE &&
+                    windowWidth > 16 && windowHeight > 16 &&
+                    windowBinding.bind(session->display, session->context, output)) {
+                    surface = output;
+                    screenWidth = windowWidth;
+                    screenHeight = windowHeight;
+                    useGodotWindow = true;
+                } else {
+                    eglGetError();
+                    session->godotWindow.reset();
+                }
+            }
+        }
+    }
+
     GLint previousReadFramebuffer = 0;
     GLint previousDrawFramebuffer = 0;
     GLint previousScissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
@@ -775,6 +842,17 @@ bool compositeProjectionLayer(XrSession_T* session,
 
     bool success = true;
     const GLint halfWidth = screenWidth / 2;
+    const auto sampleFrameIndex = session->telemetryFrameCount + 1;
+    auto* sampleOwner = (sampleFrameIndex == 30 || sampleFrameIndex % 120 == 0)
+        ? getInstance(session->owner) : nullptr;
+    const bool sampleFrame = sampleOwner != nullptr &&
+        swapchains[0]->fboValidated && swapchains[1]->fboValidated && endxr::allowFrameSample(
+        sampleFrameIndex, sampleOwner->lastTraceConsentReceiptMs.load(std::memory_order_relaxed),
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    endxr::ScopedGlesFrameProbe frameProbe(sampleFrame);
+    std::array<endxr::SampleSignal, 2> sourceSignals{};
+    std::array<endxr::SampleSignal, 2> targetSignals{};
     for (std::uint32_t eye = 0; eye < 2; ++eye) {
         const auto& subImage = projection->views[eye].subImage;
         const auto& rect = subImage.imageRect;
@@ -819,10 +897,16 @@ bool compositeProjectionLayer(XrSession_T* session,
             success = false;
             break;
         }
+        if (sampleFrame) {
+            sourceSignals[eye] = frameProbe.sample(rect.offset.x, rect.offset.y,
+                                                  rect.extent.width, rect.extent.height);
+        }
     }
-    if (success) {
-        swapchains[0]->fboValidated = true;
-        swapchains[1]->fboValidated = true;
+    const bool sameReadSurface = useGodotWindow || session->lastReadSurface == surface;
+    if (sampleFrame && success && sameReadSurface) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        targetSignals[0] = frameProbe.sample(0, 0, halfWidth, screenHeight);
+        targetSignals[1] = frameProbe.sample(halfWidth, 0, screenWidth - halfWidth, screenHeight);
     }
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previousReadFramebuffer));
@@ -831,6 +915,48 @@ bool compositeProjectionLayer(XrSession_T* session,
                 previousColorMask[2], previousColorMask[3]);
     if (previousScissorEnabled == GL_TRUE) glEnable(GL_SCISSOR_TEST);
     else glDisable(GL_SCISSOR_TEST);
+
+    // The usual client-managed surfaces are never swapped by EndXR. Swap
+    // only the EGL window surface that EndXR itself opened for the Godot view.
+    const bool submitted = success && useGodotWindow && windowBinding.swap();
+    if (sampleFrame && success) {
+        EGLint surfaceBuffer = EGL_NONE;
+        const bool surfaceKnown = eglQuerySurface(
+            session->display, surface, EGL_RENDER_BUFFER, &surfaceBuffer) == EGL_TRUE;
+        const char* surfaceMode = !surfaceKnown ? "unknown" :
+            surfaceBuffer == EGL_BACK_BUFFER ? "back_buffer" :
+            surfaceBuffer == EGL_SINGLE_BUFFER ? "single_buffer" : "unknown";
+        try {
+            const std::string details = std::string("src_left=") +
+                endxr::sampleSignalName(sourceSignals[0]) + ";src_right=" +
+                endxr::sampleSignalName(sourceSignals[1]) + ";target_left=" +
+                endxr::sampleSignalName(targetSignals[0]) + ";target_right=" +
+                endxr::sampleSignalName(targetSignals[1]) + ";surface_read_matches_draw=" +
+                (sameReadSurface ? "true" : "false") + ";surface_buffer=" + surfaceMode +
+                ";surface_size=" + std::to_string(screenWidth) + "x" + std::to_string(screenHeight) +
+                ";output=" + (useGodotWindow ? "godot_window" :
+                    godotPbufferCandidate ? "client_16x16" : "client_surface") +
+                ";present=" + (useGodotWindow ? (submitted ? "egl_swap_accepted" :
+                    "egl_swap_failed") : "not_observed");
+            enqueueRuntimeTrace(sampleOwner, session->telemetryId, "COMPOSITOR",
+                "endxrFrameSignal", XR_SUCCESS, 0, session->diagnosticFrameIndex, details.c_str());
+        } catch (...) {
+            // Diagnostics must not change the result of xrEndFrame.
+        }
+    }
+    if (success) {
+        swapchains[0]->fboValidated = true;
+        swapchains[1]->fboValidated = true;
+    }
+
+    if (useGodotWindow) {
+        const bool restored = windowBinding.restore();
+        if (!submitted || !restored) session->godotWindow.reset();
+        if (!restored) {
+            if (error != nullptr) *error = XR_ERROR_GRAPHICS_DEVICE_INVALID;
+            return false;
+        }
+    }
 
     if (!success) {
         if (error != nullptr) *error = XR_ERROR_RUNTIME_FAILURE;
@@ -1355,6 +1481,14 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrDestroySessionImpl(XrSession session) {
         }
     }
     if (!destroySessionFramebuffer(object)) return XR_ERROR_RUNTIME_FAILURE;
+    if (auto* instance = getInstance(object->owner)) {
+        std::lock_guard<std::mutex> lock(instance->eventMutex);
+        auto& events = instance->pendingSessionEvents;
+        events.erase(std::remove_if(events.begin(), events.end(),
+            [session](const XrEventDataBuffer& buffer) {
+                return isInteractionProfileEventForSession(buffer, session);
+            }), events.end());
+    }
     {
         std::lock_guard<std::mutex> lock(g_sessionMutex);
         g_sessions.erase(session);
@@ -2130,6 +2264,9 @@ endxr::InputFrame readInputFrame(int hand) {
     result.stick_y = controller.stick_y;
     result.buttons = controller.buttons;
     result.pose_active = tracking.pose_fresh;
+    result.pose_published_at_boot_ns = tracking.published_at_boot_ns;
+    result.pose_analyzer_ingress_at_boot_ns = tracking.analyzer_ingress_at_boot_ns;
+    result.pose_continuity = tracking.pose_continuity;
     result.palm_pose.position = tracking.palm_position;
     result.palm_pose.orientation = tracking.palm_orientation;
     result.hand_joints_active = tracking.joints_fresh;
@@ -2161,34 +2298,32 @@ EndXrHandTrackingSample readFreshHandTrackingInput(int hand) {
 }
 
 #if defined(__ANDROID__)
-bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
-    if (instance == nullptr || !instance->androidExtensionEnabled ||
-        instance->applicationVm == nullptr || instance->applicationActivity == nullptr) {
+// Android elapsedRealtimeNanos and CLOCK_BOOTTIME share the same epoch.
+std::int64_t elapsedRealtimeNs() {
+    timespec bootTime{};
+    return clock_gettime(CLOCK_BOOTTIME, &bootTime) == 0
+        ? static_cast<std::int64_t>(bootTime.tv_sec) * 1000000000LL + bootTime.tv_nsec
+        : 0LL;
+}
+
+void clearFailedExternalInput(XrInstance_T* instance) {
+    // Binder/provider failures can span a package/provider restart. Recover
+    // using the next cursor's actual column layout, never cached indices.
+    if (instance != nullptr) instance->cursorColumnsCached = false;
+    endxrClearControllerInput();
+    endxrClearHeadOrientation();
+    endxrClearHandPoses();
+}
+
+bool refreshExternalControllerInputImpl(
+    XrInstance_T* instance, JNIEnv* env, endxr::InputPollSample& sample
+) {
+    if (instance == nullptr || instance->applicationActivity == nullptr || env == nullptr) {
+        clearFailedExternalInput(instance);
         return false;
     }
-
-    // This function is called only by the per-instance polling worker. Binder
-    // and ContentProvider latency must never be paid by xrLocateViews,
-    // xrLocateSpace or xrSyncActions on an application's frame/input thread.
-    JNIEnv* env = nullptr;
-    bool attachedHere = false;
-    const jint envStatus = instance->applicationVm->GetEnv(
-        reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
-    if (envStatus == JNI_EDETACHED) {
-        if (instance->applicationVm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
-            endxrClearControllerInput();
-            endxrClearHeadOrientation();
-            endxrClearHandPoses();
-            return false;
-        }
-        attachedHere = true;
-    } else if (envStatus != JNI_OK || env == nullptr) {
-        endxrClearControllerInput();
-        endxrClearHeadOrientation();
-        endxrClearHandPoses();
-        return false;
-    }
-
+    // Called only by the per-instance polling worker; no Binder call is made
+    // by xrLocateSpace or xrSyncActions on the application's frame thread.
     struct InputJniCache {
         JavaVM* vm = nullptr;
         jobject controllerUri = nullptr;
@@ -2197,6 +2332,7 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
         jmethodID moveToFirst = nullptr;
         jmethodID getColumnIndex = nullptr;
         jmethodID getInt = nullptr;
+        jmethodID getLong = nullptr;
         jmethodID getFloat = nullptr;
         jmethodID getBlob = nullptr;
         jmethodID close = nullptr;
@@ -2232,6 +2368,7 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                     jmethodID getColumnIndex = env->GetMethodID(
                         cursorClass, "getColumnIndexOrThrow", "(Ljava/lang/String;)I");
                     jmethodID getInt = env->GetMethodID(cursorClass, "getInt", "(I)I");
+                    jmethodID getLong = env->GetMethodID(cursorClass, "getLong", "(I)J");
                     jmethodID getFloat = env->GetMethodID(cursorClass, "getFloat", "(I)F");
                     jmethodID getBlob = env->GetMethodID(cursorClass, "getBlob", "(I)[B");
                     jmethodID close = env->GetMethodID(cursorClass, "close", "()V");
@@ -2246,7 +2383,7 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                     if (!env->ExceptionCheck() && globalUri != nullptr &&
                         getContentResolver != nullptr && query != nullptr &&
                         moveToFirst != nullptr && getColumnIndex != nullptr &&
-                        getInt != nullptr && getFloat != nullptr &&
+                        getInt != nullptr && getLong != nullptr && getFloat != nullptr &&
                         getBlob != nullptr && close != nullptr) {
                         g_inputJniCache.vm = instance->applicationVm;
                         g_inputJniCache.controllerUri = globalUri;
@@ -2255,6 +2392,7 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                         g_inputJniCache.moveToFirst = moveToFirst;
                         g_inputJniCache.getColumnIndex = getColumnIndex;
                         g_inputJniCache.getInt = getInt;
+                        g_inputJniCache.getLong = getLong;
                         g_inputJniCache.getFloat = getFloat;
                         g_inputJniCache.getBlob = getBlob;
                         g_inputJniCache.close = close;
@@ -2288,7 +2426,7 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                 break;
             }
 
-            static constexpr std::array<const char*, 40> kInputColumnNames{{
+            static constexpr std::array<const char*, 43> kInputColumnNames{{
                 "stale", "left_active", "left_trigger", "left_grip", "left_stick_x",
                 "left_stick_y", "left_buttons", "right_active", "right_trigger", "right_grip",
                 "right_stick_x", "right_stick_y", "right_buttons", "head_orientation_active",
@@ -2298,7 +2436,9 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                 "left_pose_qx", "left_pose_qy", "left_pose_qz", "left_pose_qw",
                 "right_pose_active", "right_pose_x", "right_pose_y", "right_pose_z",
                 "right_pose_qx", "right_pose_qy", "right_pose_qz", "right_pose_qw",
-                "left_joints_active", "left_joints", "right_joints_active", "right_joints"
+                "left_joints_active", "left_joints", "right_joints_active", "right_joints",
+                "hand_pose_updated_at_elapsed_realtime_nanos", "hand_pipeline_latency_ms",
+                "analyzer_ingress_elapsed_realtime_nanos"
             }};
             if (!instance->cursorColumnsCached) {
                 bool cachedOk = true;
@@ -2311,6 +2451,12 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                     const jint idx = env->CallIntMethod(cursor, jni.getColumnIndex, columnName);
                     env->DeleteLocalRef(columnName);
                     if (env->ExceptionCheck() || idx < 0) {
+                        // The final columns are diagnostic only.
+                        if (col >= 40) {
+                            if (env->ExceptionCheck()) env->ExceptionClear();
+                            instance->cursorColumnIndices[col] = -1;
+                            continue;
+                        }
                         cachedOk = false;
                         break;
                     }
@@ -2401,11 +2547,34 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
                 readFloatAt(34, &rightPoseQz) &&
                 readFloatAt(35, &rightPoseQw) &&
                 readIntAt(36, &leftJointsActive) &&
-                readJointBlobAt(37, &leftJoints) &&
-                readIntAt(38, &rightJointsActive) &&
-                readJointBlobAt(39, &rightJoints);
+                readIntAt(38, &rightJointsActive);
+            const auto readUsableJoints = [&](jint poseActive, jint jointsActive, std::size_t column,
+                                              auto& joints) {
+                if (!columnsRead || handPoseStale != 0 || poseActive == 0 || jointsActive == 0) {
+                    return false;
+                }
+                const bool valid = readJointBlobAt(column, &joints);
+                // Failed joint transfer must not reset the independent palm/head
+                // channels or prevent the other hand from being transferred.
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                return valid;
+            };
+            const bool leftJointsUsable = readUsableJoints(leftPoseActive, leftJointsActive, 37, leftJoints);
+            const bool rightJointsUsable = readUsableJoints(rightPoseActive, rightJointsActive, 39, rightJoints);
             if (!columnsRead) instance->cursorColumnsCached = false;
             if (env->ExceptionCheck()) env->ExceptionClear();
+            const auto readOptionalLong = [&](std::size_t column) -> jlong {
+                const auto index = instance->cursorColumnIndices[column];
+                if (!columnsRead || handPoseStale != 0 ||
+                    (leftPoseActive == 0 && rightPoseActive == 0) || index < 0) return 0;
+                const auto value = env->CallLongMethod(cursor, jni.getLong, index);
+                if (!env->ExceptionCheck()) return value;
+                env->ExceptionClear();
+                return 0;
+            };
+            const auto publishedAtNs = readOptionalLong(40);
+            const auto pipelineLatencyMs = readOptionalLong(41);
+            const auto analyzerIngressAtNs = readOptionalLong(42);
             env->CallVoidMethod(cursor, jni.close);
             if (env->ExceptionCheck()) {
                 env->ExceptionClear();
@@ -2431,40 +2600,34 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance) {
             if (handPoseStale != 0) {
                 endxrClearHandPoses();
             } else {
-                endxrSetHandPose(0, static_cast<std::uint32_t>(leftPoseActive != 0),
-                    leftPoseX, leftPoseY, leftPoseZ,
-                    leftPoseQx, leftPoseQy, leftPoseQz, leftPoseQw);
-                endxrSetHandPose(1, static_cast<std::uint32_t>(rightPoseActive != 0),
-                    rightPoseX, rightPoseY, rightPoseZ,
-                    rightPoseQx, rightPoseQy, rightPoseQz, rightPoseQw);
-                endxrSetHandJointData(0, static_cast<std::uint32_t>(leftJointsActive != 0),
-                    leftJoints.data(), static_cast<std::uint32_t>(leftJoints.size()));
-                endxrSetHandJointData(1, static_cast<std::uint32_t>(rightJointsActive != 0),
-                    rightJoints.data(), static_cast<std::uint32_t>(rightJoints.size()));
+                const auto receivedAt = endxr::TrackingClock::now();
+                endxr::trackingHub().publishExternalHandSample(0, leftPoseActive != 0,
+                    {leftPoseX, leftPoseY, leftPoseZ, leftPoseQx, leftPoseQy, leftPoseQz, leftPoseQw},
+                    leftJointsUsable, leftJoints.data(), leftJoints.size(), receivedAt, publishedAtNs, analyzerIngressAtNs);
+                endxr::trackingHub().publishExternalHandSample(1, rightPoseActive != 0,
+                    {rightPoseX, rightPoseY, rightPoseZ, rightPoseQx, rightPoseQy, rightPoseQz, rightPoseQw},
+                    rightJointsUsable, rightJoints.data(), rightJoints.size(), receivedAt, publishedAtNs, analyzerIngressAtNs);
             }
+            sample = {
+                true,
+                handPoseStale != 0,
+                (leftPoseActive != 0 ? 1u : 0u) | (rightPoseActive != 0 ? 2u : 0u),
+                static_cast<std::int64_t>(publishedAtNs),
+                static_cast<std::int64_t>(pipelineLatencyMs)
+            };
             success = true;
         } while (false);
 
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
-            endxrClearControllerInput();
-            endxrClearHeadOrientation();
-            endxrClearHandPoses();
+            success = false;
         }
         env->PopLocalFrame(nullptr);
-    } else {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        endxrClearControllerInput();
-        endxrClearHeadOrientation();
-        endxrClearHandPoses();
+    } else if (env->ExceptionCheck()) {
+        env->ExceptionClear();
     }
 
-    if (!success) {
-        endxrClearControllerInput();
-        endxrClearHeadOrientation();
-        endxrClearHandPoses();
-    }
-    if (attachedHere) instance->applicationVm->DetachCurrentThread();
+    if (!success) clearFailedExternalInput(instance);
     return success;
 }
 #endif
@@ -2572,6 +2735,10 @@ ResolvedActionInput resolveActionInput(
 
 struct ResolvedActionPose {
     bool active = false;
+    int hand = -1;
+    endxr::InputComponent component = endxr::InputComponent::Unknown;
+    std::int64_t publishedAtNs = 0;
+    std::int64_t analyzerIngressAtNs = 0;
     XrPosef pose{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
 };
 
@@ -2601,7 +2768,7 @@ XrPosef inversePose(const XrPosef& value) {
 }
 
 ResolvedActionPose resolveActionPose(
-    XrSession_T* session, XrAction_T* action, XrPath requestedHand
+    XrSession_T* session, XrAction_T* action, XrPath requestedHand, bool requireLivePose = false
 ) {
     ResolvedActionPose result{};
     if (session == nullptr || action == nullptr) return result;
@@ -2655,10 +2822,20 @@ ResolvedActionPose resolveActionPose(
                 components.push_back(component);
         }
 
-        const auto routed = endxr::InputRouter::resolveActionPose(
-            components, profileName, session->synchronizedInputs[static_cast<std::size_t>(hand)]);
+        const auto handIndex = static_cast<std::size_t>(hand);
+        const auto& synchronized = session->synchronizedInputs[handIndex];
+        const auto routed = endxr::InputRouter::resolveActionPose(components, profileName, synchronized);
+        // Keep geometry synchronized, but never locate through an IPC reset or
+        // a stale gap. A new sample cannot revive the old synchronized pose.
+        if (requireLivePose && routed.active &&
+            !endxr::trackingHub().isPoseContinuous(handIndex, synchronized.pose_continuity)) continue;
         if (!routed.active) continue;
         result.active = true;
+        result.hand = hand;
+        result.component = routed.component;
+        const auto& input = session->synchronizedInputs[static_cast<std::size_t>(hand)];
+        result.publishedAtNs = input.pose_published_at_boot_ns;
+        result.analyzerIngressAtNs = input.pose_analyzer_ingress_at_boot_ns;
         result.pose.position = {
             routed.pose.position[0], routed.pose.position[1], routed.pose.position[2]
         };
@@ -2680,8 +2857,30 @@ bool locateEstimatedHandPoseImpl(
     if (session == nullptr) return false;
     XrAction_T* action = getAction(object->action);
     const ResolvedActionPose resolved =
-        resolveActionPose(session, action, object->actionSubactionPath);
-    if (!resolved.active) return false;
+        resolveActionPose(session, action, object->actionSubactionPath, true);
+    const auto observeReturn = [&](bool valid) {
+#if defined(__ANDROID__)
+        auto* instance = getInstance(session->owner);
+        if (instance != nullptr) {
+            int hand = resolved.hand;
+            if (hand < 0 && object->actionSubactionPath != XR_NULL_PATH) {
+                std::string path;
+                if (pathBelongsToInstance(session->owner, object->actionSubactionPath, &path)) {
+                    hand = handIndexFromPath(path);
+                }
+            }
+            if (hand >= 0) {
+                std::lock_guard<std::mutex> lock(instance->poseReadCadenceMutex);
+                instance->poseReadCadence.observe(static_cast<std::size_t>(hand), valid,
+                    resolved.component == endxr::InputComponent::GripPose,
+                    resolved.component == endxr::InputComponent::AimPose,
+                    resolved.publishedAtNs, elapsedRealtimeNs(), resolved.analyzerIngressAtNs);
+            }
+        }
+#endif
+        return valid;
+    };
+    if (!resolved.active) return observeReturn(false);
 
     XrPosef pose = composePose(resolved.pose, object->poseInReferenceSpace);
     const bool isFloorBase =
@@ -2689,7 +2888,7 @@ bool locateEstimatedHandPoseImpl(
         base->type == XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR;
     if (base->type == XR_REFERENCE_SPACE_TYPE_LOCAL || isFloorBase) {
         XrQuaternionf headOrientation{};
-        if (!readFreshHeadOrientation(&headOrientation)) return false;
+        if (!readFreshHeadOrientation(&headOrientation)) return observeReturn(false);
         XrPosef headPose{};
         headPose.orientation = headOrientation;
         headPose.position = {
@@ -2699,11 +2898,11 @@ bool locateEstimatedHandPoseImpl(
         };
         pose = composePose(headPose, pose);
     } else if (base->type != XR_REFERENCE_SPACE_TYPE_VIEW) {
-        return false;
+        return observeReturn(false);
     }
 
     *poseOutput = composePose(inversePose(base->poseInReferenceSpace), pose);
-    return true;
+    return observeReturn(true);
 }
 
 XrActionStateSnapshot getActionStateSnapshot(
@@ -2994,6 +3193,9 @@ bool flushRuntimeTelemetryImpl(XrInstance_T* instance) {
                 "(Ljava/lang/String;)Landroid/net/Uri;"
             );
             if (parseUri == nullptr || env->ExceptionCheck()) break;
+            const jmethodID lastPathSegment = env->GetMethodID(
+                uriClass, "getLastPathSegment", "()Ljava/lang/String;");
+            if (env->ExceptionCheck()) env->ExceptionClear();
             jstring uriText = env->NewStringUTF(kRuntimeTelemetryUri);
             if (uriText == nullptr || env->ExceptionCheck()) break;
             jobject uri = env->CallStaticObjectMethod(uriClass, parseUri, uriText);
@@ -3087,6 +3289,26 @@ bool flushRuntimeTelemetryImpl(XrInstance_T* instance) {
                     inserted = env->CallObjectMethod(resolver, insert, uri, values);
                     itemOk = inserted != nullptr && !env->ExceptionCheck();
                 }
+                if (event.eventName == "xr_trace") {
+                    std::int64_t consentReceiptMs = 0;
+                    if (itemOk && lastPathSegment != nullptr) {
+                        auto segment = static_cast<jstring>(
+                            env->CallObjectMethod(inserted, lastPathSegment));
+                        if (segment != nullptr && !env->ExceptionCheck()) {
+                            const char* value = env->GetStringUTFChars(segment, nullptr);
+                            if (value != nullptr) {
+                                if (std::strcmp(value, "trace-frame-signal") == 0) {
+                                    consentReceiptMs = std::chrono::duration_cast<
+                                        std::chrono::milliseconds>(
+                                            std::chrono::steady_clock::now().time_since_epoch()
+                                        ).count();
+                                }
+                                env->ReleaseStringUTFChars(segment, value);
+                            }
+                        }
+                    }
+                    instance->lastTraceConsentReceiptMs.store(consentReceiptMs, std::memory_order_relaxed);
+                }
                 if (env->ExceptionCheck()) env->ExceptionClear();
                 env->PopLocalFrame(nullptr);
                 if (!itemOk) {
@@ -3125,6 +3347,40 @@ bool flushRuntimeTelemetryImpl(XrInstance_T* instance) {
     return success;
 }
 
+void emitPoseReadCadence(XrInstance_T* instance, std::int64_t windowMs,
+                         std::int64_t windowEndBootMs, bool partial) {
+    std::array<endxr::PoseReadWindow, 2> hands;
+    {
+        std::lock_guard<std::mutex> lock(instance->poseReadCadenceMutex);
+        hands = instance->poseReadCadence.takeWindow();
+    }
+    const auto& left = hands[0];
+    const auto& right = hands[1];
+    // Two clock phases for the *same* returned pose; no FPS from render counters.
+    // Short fields keep even high-count windows below the provider's 512 byte cap.
+    char details[512]{};
+    const int size = std::snprintf(details, sizeof(details),
+        "v=2;win=%lld;end_boot_ms=%lld;partial=%d;"
+        "l_reads=%u;l_invalid=%u;l_new=%u;l_repeat=%u;l_untimed=%u;l_order=%u;"
+        "l_grip=%u;l_aim=%u;l_pub_avg=%lld;l_pub_max=%lld;l_in_n=%u;l_in_pre=%lld;l_in_avg=%lld;l_in_max=%lld;"
+        "r_reads=%u;r_invalid=%u;r_new=%u;r_repeat=%u;r_untimed=%u;r_order=%u;"
+        "r_grip=%u;r_aim=%u;r_pub_avg=%lld;r_pub_max=%lld;r_in_n=%u;r_in_pre=%lld;r_in_avg=%lld;r_in_max=%lld",
+        static_cast<long long>(windowMs), static_cast<long long>(windowEndBootMs), partial ? 1 : 0,
+        left.reads, left.invalid, left.newPoses, left.repeated, left.untimed, left.outOfOrder,
+        left.grip, left.aim, static_cast<long long>(left.meanAgeMs()),
+        static_cast<long long>(left.maxAgeMs), left.ingressTimed,
+        static_cast<long long>(left.meanBeforePublicationMs()), static_cast<long long>(left.meanIngressMs()),
+        static_cast<long long>(left.maxIngressMs),
+        right.reads, right.invalid, right.newPoses, right.repeated, right.untimed, right.outOfOrder,
+        right.grip, right.aim, static_cast<long long>(right.meanAgeMs()),
+        static_cast<long long>(right.maxAgeMs), right.ingressTimed,
+        static_cast<long long>(right.meanBeforePublicationMs()), static_cast<long long>(right.meanIngressMs()),
+        static_cast<long long>(right.maxIngressMs));
+    if (size >= 0 && static_cast<std::size_t>(size) < sizeof(details)) {
+        enqueueRuntimeTrace(instance, 0, "INPUT_POSE", "xrLocateSpaceCadence", XR_SUCCESS, 0, 0, details);
+    }
+}
+
 bool startExternalControllerInputPolling(XrInstance_T* instance) {
     if (instance == nullptr || !instance->androidExtensionEnabled ||
         instance->applicationVm == nullptr || instance->applicationActivity == nullptr ||
@@ -3133,36 +3389,73 @@ bool startExternalControllerInputPolling(XrInstance_T* instance) {
     instance->stopExternalInputPollingRequested.store(false, std::memory_order_release);
     try {
         instance->externalInputPollThread = std::thread([instance]() {
+            endxr::WorkerEnvironment<JavaVM, JNIEnv> workerEnv(
+                *instance->applicationVm,
+                [](JavaVM& vm, JNIEnv*& env) {
+                    const auto status = vm.GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+                    if (status == JNI_OK) return endxr::WorkerEnvironmentState::Attached;
+                    if (status == JNI_EDETACHED) return endxr::WorkerEnvironmentState::Detached;
+                    return endxr::WorkerEnvironmentState::Unavailable;
+                },
+                [](JavaVM& vm, JNIEnv*& env) { return vm.AttachCurrentThread(&env, nullptr) == JNI_OK; },
+                [](JavaVM& vm) { vm.DetachCurrentThread(); }
+            );
+            endxr::InputCadence inputCadence;
+            std::int64_t pollWorkTotalUs = 0;
+            std::int64_t pollWorkMaxUs = 0;
+            endxr::CadenceWindowClock windowClock(elapsedRealtimeNs());
             for (;;) {
                 const bool stopping = instance->stopExternalInputPollingRequested.load(
                     std::memory_order_acquire
                 );
+                std::int64_t workUs = 0;
                 if (!stopping) {
-                    bool inputSnapshotAvailable = false;
+                    endxr::InputPollSample sample;
                     const auto inputStartedAt = std::chrono::steady_clock::now();
                     try {
-                        inputSnapshotAvailable = refreshExternalControllerInputImpl(instance);
+                        refreshExternalControllerInputImpl(instance, workerEnv.acquire(), sample);
                     } catch (...) {
                         // A failed snapshot must not terminate the game process.
-                        endxrClearControllerInput();
-                        endxrClearHeadOrientation();
-                        endxrClearHandPoses();
+                        clearFailedExternalInput(instance);
                     }
-                    const std::uint64_t pollCount =
-                        instance->externalInputPollCount.fetch_add(1, std::memory_order_relaxed) + 1;
-                    if (pollCount % 50 == 0) {
-                        const auto inputDuration = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            std::chrono::steady_clock::now() - inputStartedAt).count();
-                        enqueueRuntimeTrace(
-                            instance, 0, "INPUT_IPC", "xrInputSnapshot",
-                            inputSnapshotAvailable ? XR_SUCCESS : XR_ERROR_RUNTIME_FAILURE,
-                            static_cast<std::uint64_t>(std::max<std::int64_t>(0, inputDuration)),
-                            0,
-                            inputSnapshotAvailable
-                                ? "polls=50;result=provider_snapshot_read"
-                                : "polls=50;result=provider_snapshot_unavailable_or_stale"
-                        );
-                    }
+                    workUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - inputStartedAt).count();
+                    pollWorkTotalUs += workUs;
+                    pollWorkMaxUs = std::max(pollWorkMaxUs, workUs);
+                    inputCadence.observe(sample, elapsedRealtimeNs());
+                    instance->externalInputPollCount.fetch_add(1, std::memory_order_relaxed);
+                }
+                const auto boundary = windowClock.closeIfDue(elapsedRealtimeNs(), stopping);
+                if (boundary.durationMs > 0) {
+                    const auto w = inputCadence.takeWindow();
+                    char details[512]{};
+                    std::snprintf(details, sizeof(details),
+                        "polls=%u;read_fail=%u;stale=%u;no_hand=%u;unknown_age=%u;"
+                        "left_active=%u;right_active=%u;left_new=%u;right_new=%u;"
+                        "window_ms=%lld;end_boot_ms=%lld;partial=%d;pipeline_samples=%u;max_pipeline_ms=%lld;"
+                        "max_publish_age_ms=%lld;max_sample_gap_ms=%lld;max_poll_gap_ms=%lld;"
+                        "ipc_work_mean_us=%lld;ipc_work_max_us=%lld;"
+                        "one_new=%u;two_new=%u;one_gap_ms=%lld;two_gap_ms=%lld",
+                        w.polls, w.readFailures, w.stalePolls, w.noHandPolls, w.unknownAgePolls,
+                        w.leftPolls, w.rightPolls, w.leftUpdates, w.rightUpdates,
+                        static_cast<long long>(boundary.durationMs), static_cast<long long>(boundary.endBootMs),
+                        boundary.partial ? 1 : 0, w.timedPipelineUpdates,
+                        static_cast<long long>(w.maxPipelineMs),
+                        static_cast<long long>(w.maxAgeMs), static_cast<long long>(w.maxSampleGapMs),
+                        static_cast<long long>(w.maxPollGapMs),
+                        static_cast<long long>(w.polls == 0 ? -1 : pollWorkTotalUs / w.polls),
+                        static_cast<long long>(w.polls == 0 ? -1 : pollWorkMaxUs),
+                        w.oneHandUpdates, w.twoHandUpdates,
+                        static_cast<long long>(w.oneHandMaxGapMs), static_cast<long long>(w.twoHandMaxGapMs));
+                    enqueueRuntimeTrace(
+                        instance, 0, "INPUT_IPC", "xrInputSnapshot",
+                        w.polls > 0 && w.readFailures == w.polls ? XR_ERROR_RUNTIME_FAILURE : XR_SUCCESS,
+                        static_cast<std::uint64_t>(std::max<std::int64_t>(0, workUs)) * 1000,
+                        0, details
+                    );
+                    emitPoseReadCadence(instance, boundary.durationMs, boundary.endBootMs, boundary.partial);
+                    pollWorkTotalUs = 0;
+                    pollWorkMaxUs = 0;
                 }
                 try {
                     flushRuntimeTelemetryImpl(instance);
@@ -3541,8 +3834,17 @@ XRAPI_ATTR XrResult XRAPI_CALL endxrSyncActions(
     for (int hand = 0; hand < 2; ++hand) {
         owner->synchronizedInputs[static_cast<std::size_t>(hand)] = readInputFrame(hand);
     }
+    bool profileChanged = false;
+    for (std::size_t hand = 0; hand < owner->synchronizedProfiles.size(); ++hand) {
+        const XrPath profile = currentProfileForHand(owner, static_cast<int>(hand));
+        if (profile != owner->synchronizedProfiles[hand]) {
+            owner->synchronizedProfiles[hand] = profile;
+            profileChanged = true;
+        }
+    }
     rebuildActionStateSnapshots(owner);
     owner->actionSyncCompleted = true;
+    if (profileChanged) queueInteractionProfileChanged(getInstance(owner->owner), session);
     return XR_SUCCESS;
 }
 
