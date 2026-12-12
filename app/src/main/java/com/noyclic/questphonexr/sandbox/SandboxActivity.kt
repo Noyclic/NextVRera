@@ -1599,6 +1599,7 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
 
                 val before = metrics
                 val baselineAtMs = SystemClock.uptimeMillis()
+                val baselineRenderFrames = renderer.renderedFrameCount
                 var maxHands = currentDiagnosticHandFrame().handCount
                 val sampler = object : Runnable {
                     override fun run() {
@@ -1610,7 +1611,9 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
                         if (SystemClock.uptimeMillis() - baselineAtMs < 4_000L) {
                             handler.postDelayed(this, 200L)
                         } else {
-                            finishHandDiagnostics(permissionGranted, before, maxHands, baselineAtMs)
+                            finishHandDiagnostics(
+                                permissionGranted, before, maxHands, baselineAtMs, baselineRenderFrames
+                            )
                         }
                     }
                 }
@@ -1624,7 +1627,8 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         permissionGranted: Boolean,
         before: HandTrackingMetricsSnapshot?,
         maxHands: Int,
-        baselineAtMs: Long
+        baselineAtMs: Long,
+        baselineRenderFrames: Long
     ) {
         handDiagnosticsRunning = false
         if (isFinishing || isDestroyed) return
@@ -1652,7 +1656,8 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
                 lastPipelineLatencyMs = currentDiagnosticHandFrame().pipelineLatencyMs,
                 inferenceIntervalMs = adaptivePerformanceState.minimumInferenceIntervalMs,
                 lastError = lastError,
-                frontCameraEnabled = HandCameraPreference.isFrontCameraEnabled(this)
+                frontCameraEnabled = HandCameraPreference.isFrontCameraEnabled(this),
+                sceneFramesRendered = renderer.renderedFrameCount - baselineRenderFrames
             )
         )
         val reportText = report.render() + "\n— Статус камеры: " + status +

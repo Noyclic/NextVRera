@@ -30,7 +30,8 @@ internal data class HandDiagnosisInput(
     val lastPipelineLatencyMs: Long,
     val inferenceIntervalMs: Long,
     val lastError: String = "",
-    val frontCameraEnabled: Boolean = false
+    val frontCameraEnabled: Boolean = false,
+    val sceneFramesRendered: Long? = null
 )
 
 internal data class HandDiagnosisReport(
@@ -127,6 +128,15 @@ internal object HandTrackingDiagnostician {
         }
 
         val seconds = (input.windowMs / 1000f).coerceAtLeast(0.1f)
+        input.sceneFramesRendered?.takeIf { it >= 0L }?.let { frames ->
+            findings += DiagnosisFinding(DiagnosisLevel.INFO,
+                "Сцена: " + String.format(Locale.US, "%.1f FPS", frames / seconds))
+        }
+        if (after.configuredMaxHands == 1) {
+            findings += DiagnosisFinding(DiagnosisLevel.INFO,
+                "Профиль ограничен одной рукой", "Для двух рук выбери «Баланс» или «Плавность».")
+        }
+
         val received = (after.receivedFrames - before.receivedFrames).coerceAtLeast(0L)
         val submitted = (after.submittedFrames - before.submittedFrames).coerceAtLeast(0L)
         val completed = (after.completedFrames - before.completedFrames).coerceAtLeast(0L)
@@ -221,6 +231,21 @@ internal object HandTrackingDiagnostician {
         }
 
         if (completed > 0L) {
+            val inferenceNanos = after.totalInferenceNanos - before.totalInferenceNanos
+            if (inferenceNanos > 0L) {
+                val averageInferenceMs = inferenceNanos.toDouble() / completed / 1_000_000.0
+                findings += DiagnosisFinding(DiagnosisLevel.INFO,
+                    "Модель MediaPipe: " + String.format(Locale.US, "%.1f мс", averageInferenceMs) +
+                        " в среднем · " + after.delegateName)
+            }
+            if (after.configuredMaxHands == 2) {
+                val raw = after.rawTwoHandResults - before.rawTwoHandResults
+                val tracked = after.trackedTwoHandResults - before.trackedTwoHandResults
+                if (raw in 0L..completed && tracked in 0L..completed) {
+                    findings += DiagnosisFinding(DiagnosisLevel.INFO,
+                        "Две руки: модель $raw/$completed · трекер $tracked/$completed")
+                }
+            }
             findings += if (input.maxHandsSeen > 0) {
                 DiagnosisFinding(DiagnosisLevel.OK, "Найдено рук за проверку: " + input.maxHandsSeen)
             } else {

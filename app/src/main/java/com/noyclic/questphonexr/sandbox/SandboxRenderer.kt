@@ -68,6 +68,8 @@ class SandboxRenderer : GLSurfaceView.Renderer {
     private var startedAtNanos = 0L
     private val frameRateCounter = FrameRateCounter()
     @Volatile private var measuredFramesPerSecond = 0f
+    @Volatile var renderedFrameCount: Long = 0L
+        private set
     @Volatile var lastFrameCompleted: Boolean = false
         private set
 
@@ -295,6 +297,7 @@ class SandboxRenderer : GLSurfaceView.Renderer {
         frameRateCounter.onFrame(System.nanoTime())?.let { measured ->
             measuredFramesPerSecond = measured
         }
+        renderedFrameCount++
         lastFrameCompleted = true
     }
 

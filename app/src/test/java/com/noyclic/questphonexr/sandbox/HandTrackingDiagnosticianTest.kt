@@ -118,4 +118,29 @@ class HandTrackingDiagnosticianTest {
         val result = HandTrackingDiagnostician.diagnose(input(interval = 140L))
         assertTrue(result.verdict.startsWith("Интервал обработки увеличен"))
     }
+    @Test fun reportSeparatesSceneFpsFromHandResultsAndModelCost() {
+        val report = HandTrackingDiagnostician.diagnose(input().copy(
+            sceneFramesRendered = 76L,
+            before = metrics(100, 50, 50).copy(totalInferenceNanos = 4_000_000_000L),
+            after = metrics(220, 90, 90).copy(totalInferenceNanos = 5_200_000_000L)
+        )).render()
+        assertTrue(report, report.contains("Сцена: 19.0 FPS"))
+        assertTrue(report, report.contains("10.0 результата/с"))
+        assertTrue(report, report.contains("Модель MediaPipe: 30.0 мс"))
+    }
+
+    @Test fun distinguishesOneHandLimitFromTwoHandDetectionFrequency() {
+        val oneHand = HandTrackingDiagnostician.diagnose(input(after =
+            metrics(120, 40, 40).copy(configuredMaxHands = 1))).render()
+        assertTrue(oneHand, oneHand.contains("Профиль ограничен одной рукой"))
+
+        val twoHands = HandTrackingDiagnostician.diagnose(input(
+            before = metrics(100, 50, 50).copy(rawTwoHandResults = 6L, trackedTwoHandResults = 3L),
+            after = metrics(220, 90, 90).copy(configuredMaxHands = 2,
+                rawTwoHandResults = 30L, trackedTwoHandResults = 19L),
+            hands = 2
+        )).render()
+        assertTrue(twoHands, twoHands.contains("Две руки: модель 24/40 · трекер 16/40"))
+        assertFalse(twoHands.contains("Профиль ограничен одной рукой"))
+    }
 }

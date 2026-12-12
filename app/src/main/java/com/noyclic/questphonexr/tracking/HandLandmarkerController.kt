@@ -92,6 +92,8 @@ class HandLandmarkerController(
     private val totalInferenceNanos = AtomicLong(0L)
     private val lastResultProcessingMs = AtomicLong(0L)
     private val resultProcessingSamples = AtomicLong(0L)
+    private val rawTwoHandResults = AtomicLong(0L)
+    private val trackedTwoHandResults = AtomicLong(0L)
     private val totalResultProcessingNanos = AtomicLong(0L)
     private val lastMetricsPublishedAtMs = AtomicLong(0L)
     // Analyzer-thread confined: this signal is diagnostic only, not part of the tracking path.
@@ -177,6 +179,10 @@ class HandLandmarkerController(
             receivedFrames = receivedFrames.get(),
             submittedFrames = submittedFrames.get(),
             completedFrames = completedFrames.get(),
+            configuredMaxHands = maxHands,
+            rawTwoHandResults = rawTwoHandResults.get(),
+            trackedTwoHandResults = trackedTwoHandResults.get(),
+            totalInferenceNanos = totalInferenceNanos.get(),
             droppedBusyFrames = droppedBusyFrames.get(),
             droppedIntervalFrames = droppedIntervalFrames.get(),
             lastPreprocessingMs = lastPreprocessingMs.get(),
@@ -573,6 +579,8 @@ class HandLandmarkerController(
             val preprocessingMs = preprocessingNanos / NANOS_PER_MILLISECOND
 
             if (closed.get() || taskFailed.get() || !requestGate.isCurrent(ticket)) return
+            if (landmarkLists.size >= 2) rawTwoHandResults.incrementAndGet()
+            if (hands.size >= 2) trackedTwoHandResults.incrementAndGet()
             completedFrames.incrementAndGet()
             publishMetrics()
             val completedFrame = HandTrackingFrame(
