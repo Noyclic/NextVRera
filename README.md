@@ -10,6 +10,7 @@ A stereo playground, camera-based hand tracking, and an experimental OpenXR runt
 <p align="center">
   <a href="#quick-start"><strong>Try NextVRera</strong></a> ·
   <a href="#what-works"><strong>What works</strong></a> ·
+  <a href="#concept-gallery"><strong>Gallery</strong></a> ·
   <a href="#build-from-source"><strong>Build</strong></a> ·
   <a href="#documentation"><strong>Docs</strong></a> ·
   <a href="CHANGELOG.md"><strong>Changelog</strong></a>
@@ -34,20 +35,15 @@ A stereo playground, camera-based hand tracking, and an experimental OpenXR runt
 | **GVXRS Link** | A PC host and separate Android client can display a generated stereo test pattern. Live game capture and wireless PCVR are not implemented. |
 | **GVXRS Legacy** | Gear VR research with a host-tested lifecycle core. No VrApi shim or game compositor yet. |
 
-<details>
-<summary><strong>Concept gallery</strong> · Sandbox, hands, controls and OpenXR</summary>
+## Concept gallery
 
-| Sandbox | Hand tracking |
+| **01 / Stereo Sandbox** | **02 / Camera hand tracking** |
 | --- | --- |
-| ![Concept: a stereo Sandbox scene](docs/assets/sandbox.svg) | ![Concept: hand landmarks estimated from a camera image](docs/assets/hand-tracking.svg) |
+| [![A glowing Orbits sphere hovering in a stereo Sandbox scene](docs/assets/gallery/sandbox-orbits.svg)](docs/assets/gallery/sandbox-orbits.svg) | [![Camera viewfinder framing a hand with 21 landmark points](docs/assets/gallery/hand-landmarks.svg)](docs/assets/gallery/hand-landmarks.svg) |
+| **03 / Controller input** | **04 / OpenXR runtime** |
+| [![Two controller silhouettes with sticks and button clusters](docs/assets/gallery/controller-input.svg)](docs/assets/gallery/controller-input.svg) | [![Three modules showing the XR app, loader and EndXR runtime](docs/assets/gallery/openxr-flow.svg)](docs/assets/gallery/openxr-flow.svg) |
 
-| Controller input | Runtime flow |
-| --- | --- |
-| ![Concept: Joy-Con input](docs/assets/joycon-controls.svg) | ![Diagram: application, OpenXR Loader and GVXRS Mobile runtime](docs/assets/openxr-flow.svg) |
-
-These are concept illustrations, not screenshots or evidence of game compatibility.
-
-</details>
+Concept illustrations, not in-app screenshots. Select any panel to view it full-size.
 
 ## Build from source
 
