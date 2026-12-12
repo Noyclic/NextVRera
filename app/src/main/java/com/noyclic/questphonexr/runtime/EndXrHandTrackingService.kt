@@ -404,6 +404,7 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
         cancelPendingRecovery()
         recoveryPolicy.reset()
         readConfiguration(intent)
+        gameProfileActive = intent?.action == ACTION_GAME_TRACKING
         EndXrHandTrackingDiagnostics.begin(
             cameraWidthPx,
             cameraHeightPx,
@@ -444,7 +445,7 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
         // This camera service is explicitly enabled by the user and should recover
         // if Android reclaims the app process under memory pressure. A null restart
         // intent restores the last user-selected camera configuration below.
-        return START_STICKY
+        return if (gameProfileActive) START_REDELIVER_INTENT else START_STICKY
     }
 
     private fun readConfiguration(intent: Intent?) {
@@ -484,6 +485,18 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
         modelInputHeightPx = (intent?.getIntExtra(EXTRA_MODEL_INPUT_HEIGHT, savedModelInputHeight)
             ?: savedModelInputHeight).coerceIn(1, MAX_MODEL_INPUT_HEIGHT_PX)
             .coerceAtMost(cameraHeightPx)
+
+        if (intent?.action == ACTION_GAME_TRACKING) {
+            // Reserve the Adreno for the foreground game. Keep both hands and the
+            // selected lens, and limit CameraX conversion and bitmap copy work.
+            cameraWidthPx = minOf(cameraWidthPx, 320)
+            cameraHeightPx = minOf(cameraHeightPx, 240)
+            modelInputWidthPx = minOf(modelInputWidthPx, cameraWidthPx)
+            modelInputHeightPx = minOf(modelInputHeightPx, cameraHeightPx)
+            minimumInferenceIntervalMs = minOf(minimumInferenceIntervalMs, 33L)
+            preferGpuDelegate = false
+            return
+        }
 
         servicePreferences.edit()
             .putInt(EXTRA_WIDTH, cameraWidthPx)
@@ -1011,6 +1024,14 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
 
         @Volatile private var activeOrPending = false
 
+        private const val ACTION_GAME_TRACKING = "com.noyclic.questphonexr.action.GAME_TRACKING"
+        @Volatile private var gameProfileActive = false
+
+        private fun usesGameProfile(): Boolean = Build.MODEL.equals("23124RA7EO", ignoreCase = true)
+
+        fun canReuseForGame(): Boolean = isRunning() &&
+            (!usesGameProfile() || gameProfileActive) && diagnosticState() == "running"
+
         fun isRunning(): Boolean = activeOrPending
 
         fun isRtmposeRefinementEnabled(context: Context): Boolean =
@@ -1038,9 +1059,11 @@ class EndXrHandTrackingService : Service(), LifecycleOwner, SensorEventListener 
         }
 
         /** Restarts the user-configured camera pipeline with its last saved settings. */
-        fun createResumeIntent(context: Context): Intent {
+        fun createGameLaunchIntent(context: Context): Intent {
             activeOrPending = true
-            return Intent(context, EndXrHandTrackingService::class.java)
+            return Intent(context, EndXrHandTrackingService::class.java).apply {
+                if (usesGameProfile()) action = ACTION_GAME_TRACKING
+            }
         }
 
         fun diagnosticReport(): String = EndXrHandTrackingDiagnostics.report()

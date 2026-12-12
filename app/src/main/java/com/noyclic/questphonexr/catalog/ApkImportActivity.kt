@@ -1254,9 +1254,7 @@ class ApkImportActivity : ComponentActivity() {
             return
         }
 
-        if (EndXrHandTrackingService.isRunning() &&
-            EndXrHandTrackingService.diagnosticState() == "running"
-        ) {
+        if (EndXrHandTrackingService.canReuseForGame()) {
             updateEndXrPrepStep("camera", "Сервис трекинга активен; проверяем свежесть последнего кадра.")
             waitForEndXrCameraReady(pending, launchIntent, assessment, attempt = 0)
             return
@@ -1266,7 +1264,7 @@ class ApkImportActivity : ComponentActivity() {
         runCatching {
             ContextCompat.startForegroundService(
                 this,
-                EndXrHandTrackingService.createResumeIntent(this)
+                EndXrHandTrackingService.createGameLaunchIntent(this)
             )
         }.onFailure { error ->
             EndXrHandTrackingService.markStartFailed(
@@ -1694,6 +1692,10 @@ class ApkImportActivity : ComponentActivity() {
         }
 
         appendLine()
+        if (traceConsentGranted) {
+            appendLine("[HAND TRACKER AT RETURN]")
+            appendLine(EndXrHandTrackingService.diagnosticReport())
+        }
         appendLine("[ENDXR LOW-LEVEL TRACE]")
         when {
             !traceConsentGranted -> appendLine("Status: NOT ENABLED (separate opt-in)")
