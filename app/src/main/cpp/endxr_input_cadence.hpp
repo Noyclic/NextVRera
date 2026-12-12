@@ -24,6 +24,10 @@ struct InputCadenceWindow {
     unsigned rightPolls = 0;
     unsigned leftUpdates = 0;
     unsigned rightUpdates = 0;
+    unsigned oneHandUpdates = 0;
+    unsigned twoHandUpdates = 0;
+    std::int64_t oneHandMaxGapMs = 0;
+    std::int64_t twoHandMaxGapMs = 0;
     unsigned timedPipelineUpdates = 0;
     std::int64_t maxPipelineMs = 0;
     std::int64_t maxAgeMs = 0;
@@ -43,15 +47,18 @@ public:
         }
         if (!sample.read) {
             ++window_.readFailures;
+            lastSampleHandCount_ = 0;
             return;
         }
         if (sample.stale) {
             ++window_.stalePolls;
+            lastSampleHandCount_ = 0;
             return;
         }
         const unsigned handMask = sample.handMask & 3u;
         if (handMask == 0) {
             ++window_.noHandPolls;
+            lastSampleHandCount_ = 0;
             return;
         }
         if (handMask & 1u) ++window_.leftPolls;
@@ -63,6 +70,13 @@ public:
         }
         accumulateMaxMs(window_.maxAgeMs, nowNs - published);
         if (published > lastSampleNs_) {
+            const unsigned handCount = handMask == 3u ? 2u : 1u;
+            ++(handCount == 2 ? window_.twoHandUpdates : window_.oneHandUpdates);
+            if (lastSampleNs_ > 0 && lastSampleHandCount_ == handCount) {
+                accumulateMaxMs(handCount == 2 ? window_.twoHandMaxGapMs : window_.oneHandMaxGapMs,
+                    published - lastSampleNs_);
+            }
+            lastSampleHandCount_ = handCount;
             if (sample.pipelineLatencyMs > 0) {
                 ++window_.timedPipelineUpdates;
                 window_.maxPipelineMs = std::max(window_.maxPipelineMs, sample.pipelineLatencyMs);
@@ -94,6 +108,7 @@ private:
     InputCadenceWindow window_{};
     std::int64_t lastPollNs_ = 0;
     std::int64_t lastSampleNs_ = 0;
+    unsigned lastSampleHandCount_ = 0;
     std::array<std::int64_t, 2> lastHandSampleNs_{};
 };
 // These are requested/returned action-space poses, independent of producer and IPC counters.

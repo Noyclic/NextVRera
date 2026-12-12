@@ -33,6 +33,7 @@
 #include <jni.h>
 #include <time.h>
 #include "endxr_input_cadence.hpp"
+#include "endxr_worker_environment.hpp"
 #include "endxr_egl_config.hpp"
 #include "endxr_egl_draw_target.hpp"
 #include "endxr_godot_window.hpp"
@@ -2303,34 +2304,17 @@ std::int64_t elapsedRealtimeNs() {
         : 0LL;
 }
 
-bool refreshExternalControllerInputImpl(XrInstance_T* instance, endxr::InputPollSample& sample) {
-    if (instance == nullptr || !instance->androidExtensionEnabled ||
-        instance->applicationVm == nullptr || instance->applicationActivity == nullptr) {
-        return false;
-    }
-
-    // This function is called only by the per-instance polling worker. Binder
-    // and ContentProvider latency must never be paid by xrLocateViews,
-    // xrLocateSpace or xrSyncActions on an application's frame/input thread.
-    JNIEnv* env = nullptr;
-    bool attachedHere = false;
-    const jint envStatus = instance->applicationVm->GetEnv(
-        reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
-    if (envStatus == JNI_EDETACHED) {
-        if (instance->applicationVm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
-            endxrClearControllerInput();
-            endxrClearHeadOrientation();
-            endxrClearHandPoses();
-            return false;
-        }
-        attachedHere = true;
-    } else if (envStatus != JNI_OK || env == nullptr) {
+bool refreshExternalControllerInputImpl(
+    XrInstance_T* instance, JNIEnv* env, endxr::InputPollSample& sample
+) {
+    if (instance == nullptr || instance->applicationActivity == nullptr || env == nullptr) {
         endxrClearControllerInput();
         endxrClearHeadOrientation();
         endxrClearHandPoses();
         return false;
     }
-
+    // Called only by the per-instance polling worker; no Binder call is made
+    // by xrLocateSpace or xrSyncActions on the application's frame thread.
     struct InputJniCache {
         JavaVM* vm = nullptr;
         jobject controllerUri = nullptr;
@@ -2642,7 +2626,6 @@ bool refreshExternalControllerInputImpl(XrInstance_T* instance, endxr::InputPoll
         endxrClearHeadOrientation();
         endxrClearHandPoses();
     }
-    if (attachedHere) instance->applicationVm->DetachCurrentThread();
     return success;
 }
 #endif
@@ -3391,7 +3374,20 @@ bool startExternalControllerInputPolling(XrInstance_T* instance) {
     instance->stopExternalInputPollingRequested.store(false, std::memory_order_release);
     try {
         instance->externalInputPollThread = std::thread([instance]() {
+            endxr::WorkerEnvironment<JavaVM, JNIEnv> workerEnv(
+                *instance->applicationVm,
+                [](JavaVM& vm, JNIEnv*& env) {
+                    const auto status = vm.GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+                    if (status == JNI_OK) return endxr::WorkerEnvironmentState::Attached;
+                    if (status == JNI_EDETACHED) return endxr::WorkerEnvironmentState::Detached;
+                    return endxr::WorkerEnvironmentState::Unavailable;
+                },
+                [](JavaVM& vm, JNIEnv*& env) { return vm.AttachCurrentThread(&env, nullptr) == JNI_OK; },
+                [](JavaVM& vm) { vm.DetachCurrentThread(); }
+            );
             endxr::InputCadence inputCadence;
+            std::int64_t pollWorkTotalUs = 0;
+            std::int64_t pollWorkMaxUs = 0;
             auto windowStartedAt = std::chrono::steady_clock::now();
             for (;;) {
                 const bool stopping = instance->stopExternalInputPollingRequested.load(
@@ -3402,13 +3398,17 @@ bool startExternalControllerInputPolling(XrInstance_T* instance) {
                     endxr::InputPollSample sample;
                     const auto inputStartedAt = std::chrono::steady_clock::now();
                     try {
-                        inputSnapshotAvailable = refreshExternalControllerInputImpl(instance, sample);
+                        inputSnapshotAvailable = refreshExternalControllerInputImpl(instance, workerEnv.acquire(), sample);
                     } catch (...) {
                         // A failed snapshot must not terminate the game process.
                         endxrClearControllerInput();
                         endxrClearHeadOrientation();
                         endxrClearHandPoses();
                     }
+                    const auto workUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - inputStartedAt).count();
+                    pollWorkTotalUs += workUs;
+                    pollWorkMaxUs = std::max(pollWorkMaxUs, static_cast<std::int64_t>(workUs));
                     inputCadence.observe(sample, elapsedRealtimeNs());
                     const std::uint64_t pollCount =
                         instance->externalInputPollCount.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -3425,13 +3425,21 @@ bool startExternalControllerInputPolling(XrInstance_T* instance) {
                             "polls=%u;read_fail=%u;stale=%u;no_hand=%u;unknown_age=%u;"
                             "left_active=%u;right_active=%u;left_new=%u;right_new=%u;"
                             "window_ms=%lld;pipeline_samples=%u;max_pipeline_ms=%lld;"
-                            "max_publish_age_ms=%lld;max_sample_gap_ms=%lld;max_poll_gap_ms=%lld",
+                            "max_publish_age_ms=%lld;max_sample_gap_ms=%lld;max_poll_gap_ms=%lld;"
+                            "ipc_work_mean_us=%lld;ipc_work_max_us=%lld;"
+                            "one_new=%u;two_new=%u;one_gap_ms=%lld;two_gap_ms=%lld",
                             w.polls, w.readFailures, w.stalePolls, w.noHandPolls, w.unknownAgePolls,
                             w.leftPolls, w.rightPolls, w.leftUpdates, w.rightUpdates,
                             static_cast<long long>(windowMs), w.timedPipelineUpdates,
                             static_cast<long long>(w.maxPipelineMs), static_cast<long long>(w.maxAgeMs),
                             static_cast<long long>(w.maxSampleGapMs),
-                            static_cast<long long>(w.maxPollGapMs));
+                            static_cast<long long>(w.maxPollGapMs),
+                            static_cast<long long>(pollWorkTotalUs / std::max(1u, w.polls)),
+                            static_cast<long long>(pollWorkMaxUs), w.oneHandUpdates, w.twoHandUpdates,
+                            static_cast<long long>(w.oneHandMaxGapMs),
+                            static_cast<long long>(w.twoHandMaxGapMs));
+                        pollWorkTotalUs = 0;
+                        pollWorkMaxUs = 0;
                         enqueueRuntimeTrace(
                             instance, 0, "INPUT_IPC", "xrInputSnapshot",
                             inputSnapshotAvailable ? XR_SUCCESS : XR_ERROR_RUNTIME_FAILURE,

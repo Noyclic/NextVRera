@@ -1,4 +1,5 @@
 #include "endxr_openxr_runtime.hpp"
+#include "endxr_worker_environment.hpp"
 #include "endxr_input_cadence.hpp"
 #include <cstdint>
 #include <array>
@@ -68,6 +69,64 @@ void testPoseReadsTrackWhichGameRequestsActuallyReceiveFreshPoses() {
            "measure publication-to-read age only for timed valid poses and separate the hands");
     cadence.observe(0, true, true, false, 100 * ms, 150 * ms);
     expect(cadence.takeWindow()[0].repeated == 1, "retain source identity across windows");
+}
+
+void testInputCadenceSplitsOneHandAndTwoHandPublicationGaps() {
+    endxr::InputCadence cadence;
+    constexpr std::int64_t ms = 1000000;
+    cadence.observe({true, false, 1, 100 * ms}, 110 * ms);
+    cadence.observe({true, false, 1, 100 * ms}, 120 * ms);
+    cadence.observe({true, false, 2, 130 * ms}, 140 * ms);
+    cadence.observe({true, false, 3, 300 * ms}, 310 * ms);
+    cadence.observe({true, false, 3, 370 * ms}, 380 * ms);
+    cadence.observe({true, true, 0, 370 * ms}, 690 * ms);
+    cadence.observe({true, false, 3, 700 * ms}, 710 * ms);
+    const auto w = cadence.takeWindow();
+    expect(w.oneHandUpdates == 2 && w.twoHandUpdates == 3,
+           "count fresh publications by visible hand count, not repeated IPC polls");
+    expect(w.oneHandMaxGapMs == 30 && w.twoHandMaxGapMs == 70,
+           "avoid blending a hand-count switch or stale interval into same-count gaps");
+}
+void testInputWorkerKeepsOneOwnedAttachment() {
+    struct MockVM {
+        unsigned lookups = 0, attaches = 0, detaches = 0;
+        bool existing = false, reject = false;
+        int env = 42;
+    };
+    using Scope = endxr::WorkerEnvironment<MockVM, int>;
+    const auto lookup = [](MockVM& vm, int*& env) {
+        ++vm.lookups;
+        if (!vm.existing) return endxr::WorkerEnvironmentState::Detached;
+        env = &vm.env;
+        return endxr::WorkerEnvironmentState::Attached;
+    };
+    const auto attach = [](MockVM& vm, int*& env) {
+        ++vm.attaches;
+        if (vm.reject) return false;
+        env = &vm.env;
+        return true;
+    };
+    const auto detach = [](MockVM& vm) { ++vm.detaches; };
+
+    MockVM mock{};
+    {
+        Scope scope(mock, lookup, attach, detach);
+        mock.reject = true;
+        expect(scope.acquire() == nullptr, "a transient attach failure does not expose an environment");
+        mock.reject = false;
+        for (int i = 0; i < 50; ++i) expect(scope.acquire() == &mock.env, "all polls share one environment");
+        expect(mock.attaches == 2 && mock.lookups == 2 && mock.detaches == 0,
+               "one successful attach after failure; no attach/detach per poll");
+    }
+    expect(mock.detaches == 1, "detach exactly once at worker exit");
+
+    MockVM borrowed{};
+    borrowed.existing = true;
+    {
+        Scope scope(borrowed, lookup, attach, detach);
+        expect(scope.acquire() == &borrowed.env, "an existing attachment can be borrowed");
+    }
+    expect(borrowed.attaches == 0 && borrowed.detaches == 0, "borrowed VM ownership is preserved");
 }
 
 void setup(XrNegotiateLoaderInfo& loader, XrNegotiateRuntimeRequest& runtime) {
@@ -2380,6 +2439,8 @@ void testAndroidThreadAndTimespecExtensions() {
 int main() {
     testInputCadenceDistinguishesPollsFromNewPoses();
     testPoseReadsTrackWhichGameRequestsActuallyReceiveFreshPoses();
+    testInputWorkerKeepsOneOwnedAttachment();
+    testInputCadenceSplitsOneHandAndTwoHandPublicationGaps();
     testNegotiation();
     testInstanceApiVersionCompatibility();
     testExtensionEnumerationAndInstance();

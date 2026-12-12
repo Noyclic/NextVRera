@@ -215,6 +215,13 @@ The emulator navigation smoke test now treats the stable accessibility descripti
 ## Game hand-pose timing
 
 With detailed per-game tracing enabled, launch ZIPs include timing windows in the OpenXR trace.
+The IPC worker reuses one Java attachment for the whole instance, rather than attaching
+and detaching on each snapshot read. `ipc_work_mean_us` and `ipc_work_max_us`
+separate snapshot work from the interval between worker polls. `one_new` / `two_new`
+count distinct producer publications with one / two hands; corresponding gap fields
+only compare adjacent publications of the same hand count, excluding loss boundaries.
+These are transport measures, not game frame rate.
+
 The INPUT_IPC row reports worker gaps, observed publication cadence, and available tracker pipeline
 latency. The pipeline duration tracks provider processing and callback delivery. INPUT_POSE counts
 action-space reads for attributable hands, including invalid results, grip/aim, repeated publications
