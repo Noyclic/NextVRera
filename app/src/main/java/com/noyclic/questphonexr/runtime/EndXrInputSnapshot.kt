@@ -107,20 +107,26 @@ internal data class EndXrHandPoseSample(
 }
 
 /**
- * Compact OpenXR joint buffer. Four floats per joint: palm-local position XYZ
- * and collision radius. Native runtime composes each point with the current palm
- * pose and supplies its orientation. The payload is fixed-size for cheap IPC.
+ * Compact OpenXR joint buffer: palm-local position XYZ, radius and quaternion.
+ * Copies at the input and output boundaries keep this sample immutable while
+ * concurrent IPC polls share the cost of serializing it.
  */
-internal data class EndXrHandJointSample(
-    val active: Boolean = false,
-    val values: FloatArray = FloatArray(FLOAT_COUNT)
+internal class EndXrHandJointSample private constructor(
+    val active: Boolean,
+    private val normalizedValues: FloatArray
 ) {
-    fun toBlob(): ByteArray {
-        val buffer = ByteBuffer.allocate(BLOB_SIZE).order(ByteOrder.nativeOrder())
-        val source = if (active && values.size == FLOAT_COUNT) values else FloatArray(FLOAT_COUNT)
-        source.forEach { buffer.putFloat(if (it.isFinite()) it else 0f) }
-        return buffer.array()
+    val values: FloatArray get() = normalizedValues.copyOf()
+    private val serialized by lazy {
+        if (!active) ByteArray(BLOB_SIZE) else {
+            val buffer = ByteBuffer.allocate(BLOB_SIZE).order(ByteOrder.nativeOrder())
+            buffer.asFloatBuffer().put(normalizedValues)
+            buffer.array()
+        }
     }
+
+    // MatrixCursor can return an array by reference to in-process callers.
+    // Always give it its own bytes, not our cached canonical payload.
+    fun toBlob(): ByteArray = serialized.copyOf()
 
     companion object {
         const val JOINT_COUNT = 26
@@ -128,10 +134,12 @@ internal data class EndXrHandJointSample(
         const val FLOAT_COUNT = JOINT_COUNT * FLOATS_PER_JOINT
         const val BLOB_SIZE = FLOAT_COUNT * Float.SIZE_BYTES
 
-        val EMPTY = EndXrHandJointSample()
+        val EMPTY = EndXrHandJointSample(false, FloatArray(FLOAT_COUNT))
 
-        fun fromValues(values: FloatArray): EndXrHandJointSample {
-            if (values.size != FLOAT_COUNT || !values.all(Float::isFinite)) return EMPTY
+        fun fromValues(source: FloatArray): EndXrHandJointSample {
+            if (source.size != FLOAT_COUNT) return EMPTY
+            val values = source.copyOf()
+            if (!values.all(Float::isFinite)) return EMPTY
             for (index in 0 until JOINT_COUNT) {
                 val offset = index * FLOATS_PER_JOINT
                 if (kotlin.math.abs(values[offset]) > 0.24f ||
@@ -153,7 +161,7 @@ internal data class EndXrHandJointSample(
                 values[offset + 6] = (qz / magnitude).toFloat()
                 values[offset + 7] = (qw / magnitude).toFloat()
             }
-            return EndXrHandJointSample(true, values.copyOf())
+            return EndXrHandJointSample(true, values)
         }
 
         fun fromBlob(bytes: ByteArray?): EndXrHandJointSample {

@@ -156,6 +156,31 @@ class EndXrInputSnapshotTest {
     }
 
     @Test
+    fun serializedJointSampleIsStableAcrossReadsAndCannotBeChangedByCallers() {
+        val raw = FloatArray(EndXrHandJointSample.FLOAT_COUNT)
+        for (index in 0 until EndXrHandJointSample.JOINT_COUNT) {
+            val offset = index * EndXrHandJointSample.FLOATS_PER_JOINT
+            raw[offset] = 0.02f
+            raw[offset + 3] = 0.009f
+            raw[offset + 7] = 1.2f
+        }
+        val sample = EndXrHandJointSample.fromValues(raw)
+        assertTrue(sample.active)
+        assertEquals(1.2f, raw[7])
+        val first = sample.toBlob()
+        val expected = first.copyOf()
+        raw.fill(0f)
+        sample.values.fill(0f)
+        first.fill(0)
+        assertTrue(expected.contentEquals(sample.toBlob()))
+        assertEquals(0.02f, sample.values[0])
+        assertEquals(1f, sample.values[7])
+        val neutral = EndXrHandJointSample.EMPTY.toBlob()
+        neutral[0] = 1
+        assertTrue(EndXrHandJointSample.EMPTY.toBlob().all { it == 0.toByte() })
+    }
+
+    @Test
     fun handJointBufferRoundTripsAndExpiresWithItsPalmPose() {
         val pose = EndXrHandPoseSample.fromCameraPose(
             x = 0.1f, y = 0.05f, z = -2.5f,
