@@ -903,6 +903,10 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
             // Stable accessibility anchor for instrumentation and assistive technology.
             contentDescription = "Sandbox settings panel"
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            // Bottom diagnostics float above the scene. The open settings sheet
+            // must receive taps first where its scrolling content overlaps them.
+            elevation = dp(8).toFloat()
+            isClickable = true
             visibility = View.VISIBLE
         }
         browserSettingsPanel = topPanel
@@ -1306,6 +1310,8 @@ class SandboxActivity : ComponentActivity(), SensorEventListener, InputManager.I
         }.apply {
             contentDescription = "Hide sandbox settings"
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            // Keep the control for closing the sheet reachable on compact screens.
+            elevation = dp(10).toFloat()
         }
         sandboxSettingsToggle = settingsToggle
         root.addView(

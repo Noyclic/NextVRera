@@ -356,7 +356,14 @@ class AppNavigationSmokeTest {
         assertTrue("Sandbox games menu button is missing", device.hasObject(gamesButton))
         device.findObject(gamesButton).click()
         val orbitMode = By.text("Орбиты · пять доставок")
-        assertTrue("Playable Orbits entry is missing", device.wait(Until.hasObject(orbitMode), 5_000))
+        val orbitMenuOpened = device.wait(Until.hasObject(orbitMode), 10_000)
+        if (!orbitMenuOpened) {
+            saveScreenshot(context, device, "sandbox-orbits-menu-missing.png")
+            val hierarchy = File(context.cacheDir, "sandbox-orbits-menu-hierarchy.xml")
+            device.dumpWindowHierarchy(hierarchy)
+            publishCiArtifact(context, hierarchy, "sandbox-orbits-menu-hierarchy.xml", "application/xml")
+        }
+        assertTrue("Playable Orbits entry is missing after tapping Games", orbitMenuOpened)
         device.findObject(orbitMode).click()
         val orbitHud = By.textContains("ОРБИТЫ · 0/5")
         assertTrue("Orbits did not start or show its score", device.wait(Until.hasObject(orbitHud), 5_000))
