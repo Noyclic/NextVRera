@@ -38,6 +38,37 @@ class ImportedRtmposeProbeTest {
         assertThrows(IllegalArgumentException::class.java) { store.verifiedSelection() }
     }
 
+    @Test fun removalOnlyClearsProbeOwnedModelFiles() {
+        val directory = folder.newFolder()
+        val store = ImportedRtmposeModelStore(directory)
+        val selected = store.importModel(ByteArrayInputStream(payload()))
+        val other = java.io.File(directory, "notes.txt").apply { writeText("keep") }
+        assertTrue(store.hasSelection())
+        store.clearSelection()
+        assertFalse(store.hasSelection())
+        assertNull(store.verifiedSelection())
+        assertFalse(selected.file.exists())
+        assertTrue(other.exists())
+        store.clearSelection()
+    }
+
+    @Test fun reportDoesNotEquateDelegateAcceptanceWithVerifiedDspPlacement() {
+        val stats = LatencyStatistics.fromNanos(longArrayOf(1_000_000L, 2_000_000L))
+        val cpu = ProbeModelResult("model", ProbeMode.CPU_REFERENCE_CONTROL, ProbeVerdict.PASS,
+            null, emptyList(), stats, "", BackendEvidence.NOT_VERIFIED)
+        val dsp = cpu.copy(mode = ProbeMode.STRICT_QNN_DSP,
+            backendEvidence = BackendEvidence.INVOCATION_COMPLETED)
+        val incomplete = rtmposeComparisonReport("test-model-sha", cpu, dsp)
+        assertTrue(incomplete.contains("dsp_placement_verified=false"))
+        assertTrue(incomplete.contains("speedup=NOT_REPORTED"))
+        val verified = rtmposeComparisonReport("test-model-sha", cpu,
+            dsp.copy(backendEvidence = BackendEvidence.PLACEMENT_VERIFIED))
+        assertTrue(verified.contains("speedup_cpu_over_dsp=1.000"))
+        val failed = rtmposeComparisonReport("test-model-sha", cpu, null)
+        assertTrue(failed.contains("dsp=NOT_COMPLETED"))
+        assertTrue(failed.contains("automatic_cpu_fallback=false"))
+    }
+
     @Test fun preflightRejectsUnrelatedQuantizedModelsAndBadScales() {
         val input = TensorSnapshot(0, "input", listOf(1, 3, 256, 256), "INT8", 196608, 0.02f)
         val x = TensorSnapshot(0, "simcc_x", listOf(1, 21, 512), "INT8", 10752, 0.02f)

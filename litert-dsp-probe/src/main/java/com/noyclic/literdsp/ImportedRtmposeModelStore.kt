@@ -95,6 +95,16 @@ internal class ImportedRtmposeModelStore(
         return ImportedRtmposeModel(file, expected)
     }
 
+    fun hasSelection(): Boolean = selection.isFile
+
+    /** Remove the private selection, not the user's source document or bundled models. */
+    fun clearSelection() {
+        Files.deleteIfExists(selection.toPath())
+        directory.listFiles().orEmpty().filter {
+            it.isFile && it.name.endsWith(".tflite") && digestPattern.matches(it.nameWithoutExtension)
+        }.forEach { Files.deleteIfExists(it.toPath()) }
+    }
+
     private fun modelFile(sha256: String) = File(directory, "$sha256.tflite")
     private fun move(from: File, to: File) {
         Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -131,5 +141,43 @@ internal object RtmposeDspModelContract {
         }) { "RTMPose-M Hand expects two [1,21,512] 8-bit SimCC outputs." }
         val io = QnnDspTensorCompatibility(inputs, outputs)
         require(io.isCompatible) { "Invalid RTMPose INT8/UINT8 quantization. ${io.summary()}" }
+    }
+}
+
+
+internal fun rtmposeComparisonReport(
+    sha256: String,
+    cpu: ProbeModelResult?,
+    dsp: ProbeModelResult?
+): String = buildString {
+    fun fmt(ms: Double) = String.format(java.util.Locale.ROOT, "%.3f", ms)
+    fun summary(key: String, result: ProbeModelResult?) {
+        appendLine("$key=${result?.verdict?.name ?: "NOT_COMPLETED"}")
+        appendLine("${key}_evidence=${result?.backendEvidence?.name ?: "NONE"}")
+        result?.latency?.let {
+            appendLine("${key}_samples=${it.sampleCount}")
+            appendLine("${key}_median_ms=${fmt(it.medianMs)}")
+            appendLine("${key}_p95_ms=${fmt(it.p95Ms)}")
+        }
+    }
+
+    appendLine("model_sha256=$sha256")
+    appendLine("input=IDENTICAL_DETERMINISTIC_TENSOR")
+    appendLine("scope=SYNTHETIC_TENSOR_ONLY; camera=false; accuracy=NOT_TESTED")
+    appendLine("automatic_cpu_fallback=false")
+    summary("cpu", cpu)
+    summary("dsp", dsp)
+    val placed = dsp?.mode == ProbeMode.STRICT_QNN_DSP &&
+        dsp.verdict == ProbeVerdict.PASS && dsp.backendEvidence == BackendEvidence.PLACEMENT_VERIFIED
+    appendLine("dsp_placement_verified=$placed")
+    val cpuLatency = cpu?.latency
+    val dspLatency = dsp?.latency
+    if (placed && cpu?.mode == ProbeMode.CPU_REFERENCE_CONTROL && cpu.verdict == ProbeVerdict.PASS &&
+        cpuLatency != null && dspLatency != null && cpuLatency.sampleCount == dspLatency.sampleCount &&
+        dspLatency.medianMs > 0.0
+    ) {
+        appendLine("speedup_cpu_over_dsp=${fmt(cpuLatency.medianMs / dspLatency.medianMs)}")
+    } else {
+        appendLine("speedup=NOT_REPORTED")
     }
 }

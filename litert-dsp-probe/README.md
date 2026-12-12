@@ -130,3 +130,10 @@ The control uses the same deterministic byte pattern as the old hardware probe a
 Проверка не подтверждает качество landmarks, обработку живой камеры, итоговое
 качество жестов, фактическое размещение каждого оператора или готовность
 LiteRT Standalone в NextVRera. Импортированный файл не добавляется в ZIP.
+
+Use **СРАВНИТЬ CPU И QNN DSP** to run both paths on the same verified file
+and deterministic input. The report keeps the CPU baseline separately and
+does not publish a speedup when DSP placement is unverified. A CPU result is
+not an automatic fallback for a strict DSP run. **УДАЛИТЬ КОПИЮ ИЗ ПРОБНИКА**
+only removes the private staging copy; it does not change the original document
+or bundled reference models.

@@ -1,6 +1,7 @@
 package com.noyclic.literdsp
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -35,6 +36,9 @@ class ProbeActivity : Activity() {
     private lateinit var reference: Button
     private lateinit var export: Button
     private lateinit var importRtmpose: Button
+    private lateinit var removeRtmpose: Button
+    private lateinit var compareRtmpose: Button
+    private lateinit var rtmposeSelectionLabel: TextView
     private lateinit var probeRtmposeDsp: Button
     private lateinit var probeRtmposeCpu: Button
     private val rtmposeStore by lazy {
@@ -42,6 +46,8 @@ class ProbeActivity : Activity() {
     }
     @Volatile private var modelsReady = false
     @Volatile private var rtmposeReady = false
+    @Volatile private var rtmposeHasSelection = false
+    @Volatile private var rtmposeSelectionStatus = "Проверяю сохранённую модель…"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -108,6 +114,21 @@ class ProbeActivity : Activity() {
             setOnClickListener { requestRtmposeImport() }
         }
         page.addView(importRtmpose)
+        rtmposeSelectionLabel = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 13f
+        }
+        page.addView(rtmposeSelectionLabel)
+        removeRtmpose = Button(this).apply {
+            text = "УДАЛИТЬ КОПИЮ ИЗ ПРОБНИКА"
+            setOnClickListener { confirmRtmposeRemoval() }
+        }
+        page.addView(removeRtmpose)
+        compareRtmpose = Button(this).apply {
+            text = "СРАВНИТЬ CPU И QNN DSP"
+            setOnClickListener { compareImportedRtmpose() }
+        }
+        page.addView(compareRtmpose)
         probeRtmposeDsp = Button(this).apply {
             text = "RTMPOSE INT8 · QNN DSP"
             setOnClickListener { runImportedRtmpose(useDsp = true) }
@@ -351,11 +372,84 @@ class ProbeActivity : Activity() {
 
     private fun refreshImportedRtmpose() {
         worker.execute {
-            rtmposeReady = runCatching { rtmposeStore.verifiedSelection() != null }
-                .onFailure { journal.info("rtmpose.selection", "Invalid after restart; re-import the model.") }
-                .getOrDefault(false)
+            refreshRtmposeSelectionState()
             runOnUiThread { if (!isFinishing && !isDestroyed) updateButtons() }
         }
+    }
+
+    private fun refreshRtmposeSelectionState() {
+        rtmposeHasSelection = rtmposeStore.hasSelection()
+        try {
+            val model = rtmposeStore.verifiedSelection()
+            if (model == null) {
+                rtmposeReady = false
+                rtmposeSelectionStatus = "Модель RTMPose не выбрана."
+                return
+            }
+            showVerifiedRtmposeSelection(model)
+        } catch (error: Exception) {
+            rtmposeReady = false
+            rtmposeSelectionStatus = "Выбранная копия не прошла проверку. Замени или удали её."
+            journal.info("rtmpose.selection", error.message ?: "Verification failed.")
+        }
+    }
+
+    private fun showVerifiedRtmposeSelection(model: ImportedRtmposeModel) {
+        rtmposeHasSelection = true
+        rtmposeReady = true
+        rtmposeSelectionStatus = "Выбрана модель RTMPose · SHA-256 ${model.sha256.take(12)}…\n" +
+            "Целостность файла проверена. Тензоры проверяются перед запуском."
+    }
+
+    private fun confirmRtmposeRemoval() {
+        AlertDialog.Builder(this)
+            .setTitle("Удалить копию модели из пробника?")
+            .setMessage("Исходный .tflite в твоих файлах и встроенные модели не изменятся.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить") { _, _ ->
+                executeExclusive("RTMPOSE_REMOVE", "Удаляю импортированную копию…") {
+                    try {
+                        rtmposeStore.clearSelection()
+                        journal.info("rtmpose.remove", "Local imported selection cleared.")
+                    } finally {
+                        refreshRtmposeSelectionState()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun compareImportedRtmpose() {
+        executeExclusive("RTMPOSE_COMPARE", "Проверяю одну модель на CPU и DSP…") {
+            journal.begin()
+            val model = currentRtmposeModel()
+            val cpu = try {
+                ReferenceInterpreterProbe(this, model.file, journal, rtmposeHand = true).use { it.run() }
+            } catch (error: Exception) {
+                journal.failure("RTMPOSE_COMPARE_CPU", error)
+                null
+            }
+            // Store CPU evidence before entering the native DSP path. A fatal
+            // vendor crash cannot return, but this phase remains in the journal.
+            journal.appendBlock("RTMPOSE_COMPARISON_CPU_BASELINE",
+                rtmposeComparisonReport(model.sha256, cpu, null))
+            val dsp = try {
+                DspModelProbe(this, model.file, journal, rtmposeHand = true).use { it.run() }
+            } catch (error: Exception) {
+                journal.failure("RTMPOSE_COMPARE_DSP", error)
+                null
+            }
+            journal.appendBlock("RTMPOSE_COMPARISON",
+                rtmposeComparisonReport(model.sha256, cpu, dsp))
+        }
+    }
+
+    private fun currentRtmposeModel(): ImportedRtmposeModel = try {
+        checkNotNull(rtmposeStore.verifiedSelection()) { "Сначала выбери RTMPose INT8 .tflite." }
+            .also(::showVerifiedRtmposeSelection)
+    } catch (error: Exception) {
+        refreshRtmposeSelectionState()
+        throw error
     }
 
     private fun requestRtmposeImport() {
@@ -372,7 +466,7 @@ class ProbeActivity : Activity() {
         executeExclusive("RTMPOSE_IMPORT", "Проверяю и копирую RTMPose в хранилище пробника…") {
             val model = (contentResolver.openInputStream(uri)
                 ?: error("Не удалось прочитать выбранный файл.")).use(rtmposeStore::importModel)
-            rtmposeReady = true
+            showVerifiedRtmposeSelection(model)
             journal.info("rtmpose.import", "bytes=${model.file.length()}; sha256=${model.sha256}; tensor preflight runs before inference")
         }
     }
@@ -381,12 +475,7 @@ class ProbeActivity : Activity() {
         val backend = if (useDsp) "QNN_DSP" else "CPU_REFERENCE_NO_DELEGATE"
         executeExclusive("RTMPOSE_RUN", "Запускаю отдельный RTMPose INT8 тест: $backend") {
             journal.begin()
-            val model = try {
-                checkNotNull(rtmposeStore.verifiedSelection()) { "Сначала выбери RTMPose INT8 .tflite." }
-            } catch (error: Exception) {
-                rtmposeReady = false
-                throw error
-            }
+            val model = currentRtmposeModel()
             journal.stage("RTMPOSE_INT8_RUN", "backend=$backend; bytes=${model.file.length()}; sha256=${model.sha256}")
             journal.info("rtmpose.evidence", "SYNTHETIC_TENSOR_BENCHMARK_ONLY; camera=false; accuracy=NOT_TESTED")
             if (useDsp) {
@@ -447,6 +536,8 @@ class ProbeActivity : Activity() {
                 reference.isEnabled = !value && modelsReady
                 export.isEnabled = !value
                 importRtmpose.isEnabled = !value
+                removeRtmpose.isEnabled = !value && rtmposeHasSelection
+                compareRtmpose.isEnabled = !value && rtmposeReady
                 probeRtmposeDsp.isEnabled = !value && rtmposeReady
                 probeRtmposeCpu.isEnabled = !value && rtmposeReady
             }
@@ -461,6 +552,9 @@ class ProbeActivity : Activity() {
         reference.isEnabled = enabled && modelsReady
         export.isEnabled = enabled
         importRtmpose.isEnabled = enabled
+        removeRtmpose.isEnabled = enabled && rtmposeHasSelection
+        compareRtmpose.isEnabled = enabled && rtmposeReady
+        rtmposeSelectionLabel.text = rtmposeSelectionStatus
         probeRtmposeDsp.isEnabled = enabled && rtmposeReady
         probeRtmposeCpu.isEnabled = enabled && rtmposeReady
     }
