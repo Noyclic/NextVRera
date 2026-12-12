@@ -168,6 +168,43 @@ jobs:
       - name: Build isolated Qualcomm LiteRT DSP probe APK
         run: gradle --no-daemon :litert-dsp-probe:assembleDebug
 
+      - name: Sign installable test builds with the persistent key
+        id: test-signing
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dot/nextvrera-night-cycle-20261211')
+        env:
+          NEXTVRERA_TEST_KEYSTORE_BASE64: ${{ secrets.NEXTVRERA_TEST_KEYSTORE_BASE64 }}
+          NEXTVRERA_TEST_KEYSTORE_PASSWORD: ${{ secrets.NEXTVRERA_TEST_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$NEXTVRERA_TEST_KEYSTORE_BASE64" && -z "$NEXTVRERA_TEST_KEYSTORE_PASSWORD" ]]; then
+            echo "::notice::Persistent testing key is not configured. APKs use the runner debug key."
+            exit 0
+          fi
+          : "${NEXTVRERA_TEST_KEYSTORE_BASE64:?Missing test keystore}"
+          : "${NEXTVRERA_TEST_KEYSTORE_PASSWORD:?Missing test keystore password}"
+
+          umask 077
+          keystore="$(mktemp "$RUNNER_TEMP/nextvrera-signing.XXXXXX")"
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$NEXTVRERA_TEST_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          app="app/build/outputs/apk/debug/app-debug.apk"
+          probe="runtime-client-probe/build/outputs/apk/debug/runtime-client-probe-debug.apk"
+
+          for apk in "$app" "$probe"; do
+            "$apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias nextvrera-test \
+              --ks-pass env:NEXTVRERA_TEST_KEYSTORE_PASSWORD --v4-signing-enabled false \
+              --out "$apk.signed" "$apk"
+            "$apksigner" verify --print-certs "$apk.signed" > "$apk.cert"
+          done
+          app_cert="$(awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}' "$app.cert")"
+          probe_cert="$(awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}' "$probe.cert")"
+          [[ "$app_cert" =~ ^[0-9a-f]{64}$ && "$app_cert" == "$probe_cert" ]]
+          mv -- "$app.signed" "$app"
+          mv -- "$probe.signed" "$probe"
+          echo "Persistent test certificate SHA-256: $app_cert"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
       - name: Validate APK package and required payload
         run: |
           set -euo pipefail
@@ -244,10 +281,10 @@ jobs:
           retention-days: 14
 
       - name: Upload external runtime client probe APK
-        if: always() && !cancelled() && hashFiles('runtime-client-probe/build/outputs/apk/debug/runtime-client-probe-debug.apk') != ''
+        if: always() && !cancelled() && steps.test-signing.outcome != 'failure' && hashFiles('runtime-client-probe/build/outputs/apk/debug/runtime-client-probe-debug.apk') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: QuestPhoneXR-external-client-probe-apk
+          name: ${{ steps.test-signing.outputs.signed == 'true' && 'NextVRera-signed-external-client-probe-apk' || 'QuestPhoneXR-external-client-probe-apk' }}
           path: runtime-client-probe/build/outputs/apk/debug/runtime-client-probe-debug.apk
           if-no-files-found: warn
           retention-days: 14
@@ -274,10 +311,10 @@ jobs:
       # whenever the build and validation steps produced it, even if the
       # later connected-device smoke test fails.
       - name: Upload debug APK
-        if: always() && !cancelled() && hashFiles('app/build/outputs/apk/debug/app-debug.apk') != ''
+        if: always() && !cancelled() && steps.test-signing.outcome != 'failure' && hashFiles('app/build/outputs/apk/debug/app-debug.apk') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: QuestPhoneXR-debug-apk
+          name: ${{ steps.test-signing.outputs.signed == 'true' && 'NextVRera-signed-test-apk' || 'QuestPhoneXR-debug-apk' }}
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
