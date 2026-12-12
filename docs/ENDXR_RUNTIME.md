@@ -211,6 +211,13 @@ When the APK manager is opened from the Shell, it receives an explicit return-to
 
 The APK manager report now separates accepted Android dispatch, the manager's own pause/stop/resume timing, and independently confirmed EndXR lifecycle. A prompt return with no new EndXR event narrows the observed outcome, but does not distinguish an early Unity exit from a different/unreached XR provider. No foreign process exit reason or Unity log is inferred.
 
+Imported APK cards keep only the structured result of the last attempt for that import. Installation/version, Android dispatch, verified EndXR session, compositor output, and input permission stay separate. The copyable summary omits private trace and input data. Visible stereo and actual use of input still need a user check.
+
+| Phone test (Redmi Note 13 4G, 2026-12-12) | Observed | Not established |
+| --- | --- | --- |
+| BoredSaber 0.7.67 | EndXR reported composition; the tester saw the stereo menu and head movement. Later saber movement was visible but lagged and jumped. | Sustained playability and smooth two-hand tracking. |
+| Baldi’s Basics VR 1.02 | Android accepted launch; the tester reported a return to the launcher. No fresh package-scoped EndXR event was present in that report. | Which provider Unity chose, why the game returned, and whether it opened an XR session. |
+
 On every Shell resume, its home ScrollView returns to the top. This keeps the home actions immediately visible after returning from the secondary Mode Selector, APK management, or a third-party game task; it does not change task ownership or launch behavior.
 
 The emulator navigation smoke test now treats the stable accessibility description nextvrera:quest-apk-import as the contract for the APK import action, rather than coupling the test to a Russian display label that may be revised.

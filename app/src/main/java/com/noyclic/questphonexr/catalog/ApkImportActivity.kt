@@ -59,6 +59,8 @@ class ApkImportActivity : ComponentActivity() {
     private val importExecutor = Executors.newSingleThreadExecutor()
     private val pendingAuditIds = mutableSetOf<String>()
     private val launchDiagnosticExport by viewModels<LaunchDiagnosticExportState>()
+    private val lastLaunchCards by lazy { getSharedPreferences("apk_launch_cards", MODE_PRIVATE) }
+    private var pendingLaunchCardInfoId: String? = null
     private var pendingLaunchReport: String? = null
     private var androidLaunchObservation: AndroidLaunchObservation? = null
     private var pendingLaunchTitle: String = "Диагностика запуска Quest APK"
@@ -460,7 +462,7 @@ class ApkImportActivity : ComponentActivity() {
             ImportedApkInstallMatch.NOT_INSTALLED ->
                 "Android: не установлено · APK пока только импортирован в NextVRera"
             ImportedApkInstallMatch.MATCHES_IMPORTED_VERSION ->
-                "Android: установлена та же версия · можно запускать"
+                "Android: установлена та же версия · совпадение APK проверяется перед запуском"
             ImportedApkInstallMatch.DIFFERENT_VERSION ->
                 "Android: установлена версия $installedVersionCode, импортирована ${info.versionCode}"
         }
@@ -471,9 +473,19 @@ class ApkImportActivity : ComponentActivity() {
             Typeface.BOLD
         ).apply { setPadding(0, dp(7), 0, dp(3)) })
         val hasLauncherActivity = packageManager.getLaunchIntentForPackage(info.packageName) != null
-        val canLaunchImportedVersion =
-            installMatch == ImportedApkInstallMatch.MATCHES_IMPORTED_VERSION &&
-                hasLauncherActivity && runtimeAssessment != null
+        val launchAvailability = ApkLaunchAvailability.evaluate(
+            installMatch, hasLauncherActivity, runtimeAssessment != null,
+            File(filesDir, "imported-apks/${info.fileName}").isFile
+        )
+        val canLaunchImportedVersion = launchAvailability == ApkLaunchAvailability.READY
+        card.addView(text(launchAvailability.explanation, 12f, 0xFFD0D7E2.toInt())
+            .apply { setPadding(0, dp(4), 0, dp(6)) })
+        ApkLaunchCardResult.decode(lastLaunchCards.getString(info.id, null))?.let { result ->
+            card.addView(text(result.lines()[1], 12f, 0xFF9BC7F5.toInt(), Typeface.BOLD))
+            card.addView(button("Последняя попытка · открыть итог").apply {
+                setOnClickListener { showLaunchCardSummary(info, result) }
+            })
+        }
         card.addView(text(
             "Android API: минимум ${info.minSdk}, target ${info.targetSdk}",
             12f, 0xFFB8C7DB.toInt()
@@ -670,10 +682,8 @@ class ApkImportActivity : ComponentActivity() {
                 "Обычный запуск Android · без EndXR"
             } else if (canLaunchImportedVersion) {
                 "Открыть установленное приложение"
-            } else if (installMatch == ImportedApkInstallMatch.MATCHES_IMPORTED_VERSION && hasLauncherActivity) {
-                "Анализ APK…"
             } else {
-                "Сначала установи импортированную версию APK"
+                launchAvailability.disabledLabel
             }
         ).apply {
             isEnabled = canLaunchImportedVersion
@@ -684,7 +694,7 @@ class ApkImportActivity : ComponentActivity() {
                 if (canLaunchImportedVersion) {
                     "Запустить через NextVRera + EndXR"
                 } else {
-                    "EndXR запуск: сначала установи APK"
+                    "EndXR: " + launchAvailability.disabledLabel
                 }
             ).apply {
                 isEnabled = canLaunchImportedVersion
@@ -692,6 +702,7 @@ class ApkImportActivity : ComponentActivity() {
             })
         }
         card.addView(button("Установить на Android").apply {
+            isEnabled = launchAvailability != ApkLaunchAvailability.IMPORT_AGAIN
             setOnClickListener { installOnAndroid(info) }
         })
         card.addView(button("Удалить импорт").apply {
@@ -702,6 +713,7 @@ class ApkImportActivity : ComponentActivity() {
                     .setNegativeButton("Отмена", null)
                     .setPositiveButton("Удалить") { _, _ ->
                         store.remove(info.id)
+                        lastLaunchCards.edit().remove(info.id).apply()
                         renderEntries()
                         statusView.text = "Локальный APK удалён."
                     }
@@ -795,6 +807,7 @@ class ApkImportActivity : ComponentActivity() {
                 "Android принял запрос startActivity.", installedIdentity = identity
             )
             startActivity(launchIntent)
+            saveLaunchCard(info.id, ApkLaunchCardResult(false, true, false, null))
             androidLaunchObservation = AndroidLaunchObservation(SystemClock.uptimeMillis())
             val message = when {
                 identity.status == InstalledApkIdentityStatus.DIFFERENT_BASE ->
@@ -807,6 +820,7 @@ class ApkImportActivity : ComponentActivity() {
             statusView.text = message
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }.onFailure { error ->
+            saveLaunchCard(info.id, ApkLaunchCardResult(false, false, false, null), refresh = true)
             pendingLaunchReport = null
             androidLaunchObservation = null
             val message = error.message ?: error.javaClass.simpleName
@@ -1434,6 +1448,8 @@ class ApkImportActivity : ComponentActivity() {
             ) + launchDetails
             updateEndXrPrepStep("launch", "Передаём запрос запуска в Android…")
             startActivity(launchIntent)
+            pendingLaunchCardInfoId = info.id
+            saveLaunchCard(info.id, ApkLaunchCardResult(true, true, pending.inputIpcGranted, null))
             androidLaunchObservation = AndroidLaunchObservation(SystemClock.uptimeMillis())
             updateEndXrPrepStep(
                 "launch",
@@ -1461,6 +1477,8 @@ class ApkImportActivity : ComponentActivity() {
             )
             pendingLaunchReport = null
             androidLaunchObservation = null
+            pendingLaunchCardInfoId = null
+            saveLaunchCard(info.id, ApkLaunchCardResult(true, false, pending.inputIpcGranted, null), refresh = true)
             runtimeTelemetryCheckGeneration += 1L
             pendingRuntimeTelemetryPackage = null
             pendingRuntimeTelemetryBaselineSequence = null
@@ -1611,10 +1629,35 @@ class ApkImportActivity : ComponentActivity() {
             trace,
             traceConsentGranted = pendingRuntimeTraceGranted
         )
+        pendingLaunchCardInfoId?.let { id ->
+            ApkLaunchCardResult.decode(lastLaunchCards.getString(id, null))?.let { current ->
+                if (current.managed && current.accepted) {
+                    saveLaunchCard(id, current.copy(capture = capture), refresh = true)
+                }
+            }
+        }
+        pendingLaunchCardInfoId = null
         showLaunchDiagnostic(title, report + telemetryReport, capture, trace, androidEvidence)
         pendingRuntimeTelemetryPackage = null
         pendingRuntimeTelemetryBaselineSequence = null
         pendingRuntimeTraceGranted = false
+    }
+
+    private fun saveLaunchCard(id: String, result: ApkLaunchCardResult, refresh: Boolean = false) {
+        lastLaunchCards.edit().putString(id, result.encode()).apply()
+        if (refresh) renderEntries()
+    }
+
+    private fun showLaunchCardSummary(info: ImportedApkInfo, result: ApkLaunchCardResult) {
+        val summary = result.lines().joinToString("\n")
+        AlertDialog.Builder(this)
+            .setTitle("Последняя попытка · ${info.displayName}")
+            .setMessage(summary)
+            .setPositiveButton("Закрыть", null)
+            .setNeutralButton("Скопировать итог") { _, _ ->
+                copyDevelopmentReport("NextVRera · итог запуска", summary, "Краткий итог скопирован.")
+            }
+            .show()
     }
 
     private fun readLatestRuntimeTelemetry(): Result<RuntimeTelemetrySnapshot?> {
